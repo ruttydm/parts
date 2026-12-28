@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "din912/m4x12"
+label = "M4×12 Socket Head Cap Screw"
+category = "screw"
+material = "12.9 Oxide Steel"
+density_g_cm3 = 7.85
+unit_cost_eur = 0.18
+color = [0.22, 0.24, 0.28]
+
+[dimensions]
+od_mm = { nominal = 4.00, min = 3.82, max = 4.00 }
+id_mm = { nominal = 0.00, min = 0.00, max = 0.00 }
+length_mm = { nominal = 12.00, min = 11.65, max = 12.35 }
+head_d_mm = { nominal = 7.00, min = 6.78, max = 7.00 }
+head_h_mm = { nominal = 4.00, min = 3.82, max = 4.00 }
+
+[mating.fdm_bore]
+fit_class = "clearance"
+recommended_bore_mm = { nominal = 4.35, min = 4.15, max = 4.65 }
+min_depth_mm = 5.0
+lead_in_chamfer_mm = 0.4
+min_surrounding_wall_mm = 1.8
+tool_access_mm = 30.0

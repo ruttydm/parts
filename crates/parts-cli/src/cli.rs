@@ -3,9 +3,10 @@ use crate::state::{
 };
 use crate::theme::ThemePreset;
 use crate::ui;
+use parts_fab::{InfillPattern, PrinterFlavor, PrinterTarget, SliceOptions};
 use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, SidecarView};
-use parts_proof::Severity;
+use parts_proof::{BoreCalibration, CalibrationProfile, ProofOptions, Severity};
 use parts_view::{
     CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
 };
@@ -25,12 +26,21 @@ parts — calm Omarchy-native CAD review studio & verification CLI
 
 USAGE:
   parts [file] [--theme omarchy|graphite|gruvbox|latte|rose-pine]
-  parts check <file> [--strict] [--json] [--param k=v ...]
+  parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--json] [--param k=v ...]
   parts inspect <file> [face] [--json]
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
   parts render <file> [options] -o <out.png>
   parts build <file> --format step|3mf|stl [--param k=v ...] [-o <out>]
+  parts calibrate generate|record|show [options]
+  parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20]
+                     [--supports|--no-supports] [--seam-away <face>...]
+                     [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]
+  parts bom <file> [--format toml|csv|md] [--param k=v ...] [-o <path>]
+  parts dispatch <file> (--bambu <host> --access-code <code> --serial <sn> | --klipper <url> [--api-key <key>])
+                        [--start] [--dry-run] [--infill gyroid|grid] [--json]
+  parts bundle <file> [--cal <cal.toml>] [--param k=v ...] [-o <out_dir>] [--json]
+  parts packs [--dir <path>] [--json]
   parts snap [file] [options] -o <app.png>
   parts skill --install [--target repo|claude|codex|opencode|cursor|all] | --tokens | --print
   parts mcp
@@ -40,6 +50,16 @@ BUILT-IN MODELS (usable as <file>):
   bearing-block          608-2RS Bearing Block
   cable-clip             PETG Desk Cable Clip
   electronics-enclosure  ESP32 Sensor Enclosure
+
+CALIBRATE SUBCOMMANDS:
+  parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>]
+                           [--format 3mf|step|stl|gcode] [-o <path>]
+  parts calibrate record   --printer <name> --material <mat> [--nozzle 0.4] [--layer 0.20]
+                           --vertical-undersize <mm> [--vertical-rep 0.04]
+                           [--horizontal-undersize <mm>] [--horizontal-rep 0.06]
+                           [--angled-undersize <mm>] [--angled-rep 0.05]
+                           [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]
+  parts calibrate show     [<cal.toml>] [--json]
 
 DIFF OPTIONS:
   --against <path|HEAD>              Baseline .parts/.part/.step/.3mf/.stl file or Git HEAD
@@ -142,6 +162,12 @@ where
         "notes" => cmd_notes(&tail[1..]),
         "render" => cmd_render(&tail[1..]),
         "build" => cmd_build(&tail[1..]),
+        "calibrate" => cmd_calibrate(&tail[1..]),
+        "slice" => cmd_slice(&tail[1..]),
+        "bom" => cmd_bom(&tail[1..]),
+        "dispatch" => cmd_dispatch(&tail[1..]),
+        "bundle" => cmd_bundle(&tail[1..]),
+        "packs" => cmd_packs(&tail[1..]),
         "snap" => cmd_snap(&tail[1..]),
         "skill" => crate::skill::run_skill_command(&tail[1..]),
         "mcp" => crate::mcp::serve_stdio(),
@@ -409,15 +435,55 @@ fn parse_param_kv(raw: &str) -> Result<(String, f32), String> {
 fn cmd_check(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut strict = false;
+    let mut require_exact = false;
+    let mut cal_path: Option<PathBuf> = None;
     let mut json = false;
     let mut overrides = BTreeMap::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--cal=") {
+            cal_path = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--param=") {
+            match parse_param_kv(val) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        match arg {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--json] [--param k=v ...]"
+                );
+                return 0;
+            }
             "--strict" => {
                 strict = true;
                 i += 1;
+            }
+            "--require-exact" => {
+                require_exact = true;
+                i += 1;
+            }
+            "--cal" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --cal requires a path to a calibration TOML file");
+                    return 2;
+                };
+                cal_path = Some(PathBuf::from(v));
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -456,7 +522,9 @@ fn cmd_check(args: &[String]) -> i32 {
     }
 
     let Some(file) = file else {
-        eprintln!("usage: parts check <file> [--strict] [--json] [--param k=v ...]");
+        eprintln!(
+            "usage: parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--json] [--param k=v ...]"
+        );
         return 2;
     };
 
@@ -472,8 +540,21 @@ fn cmd_check(args: &[String]) -> i32 {
     for (k, v) in &overrides {
         effective.insert(k.clone(), *v);
     }
-    let cal = parts_proof::default_calibration();
-    let report = parts_proof::evaluate(&doc, &mesh, &effective, &cal);
+    let cal = match cal_path {
+        Some(ref p) => match parts_proof::load_calibration(p) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        },
+        None => parts_proof::default_calibration(),
+    };
+    let proof_opts = ProofOptions {
+        require_exact_brep: require_exact,
+        ..ProofOptions::default()
+    };
+    let report = parts_proof::evaluate_with_options(&doc, &mesh, &effective, &cal, &proof_opts);
 
     if json {
         match serde_json::to_string_pretty(&report) {
@@ -1531,9 +1612,12 @@ fn cmd_snap(args: &[String]) -> i32 {
 /// Renders a full headless Rune desktop window screenshot into PNG bytes.
 pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     let mut state = AppState::from_target(opts.file.as_deref(), opts.theme)?;
-    state.tab = opts.tab;
+    state.set_tab(opts.tab);
     for (k, v) in &opts.params {
         state.set_param_exact(k, *v);
+    }
+    if opts.tab == Tab::BuildIt {
+        state.refresh_slicer_preview();
     }
     state.set_render_mode(opts.mode);
     if let Ok(mut vp) = state.viewport.lock() {
@@ -1692,4 +1776,1601 @@ fn write_output_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
     std::fs::write(path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+// ============================================================================
+// Phase 2 Fabrication & Calibration CLI Subcommands
+// ============================================================================
+
+fn parse_infill_pattern(raw: &str) -> Result<InfillPattern, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gyroid" => Ok(InfillPattern::Gyroid),
+        "grid" => Ok(InfillPattern::Grid),
+        other => Err(format!(
+            "unknown --infill '{other}' (expected gyroid|grid)"
+        )),
+    }
+}
+
+fn parse_printer_flavor(raw: &str) -> Result<PrinterFlavor, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "bambu" | "bambu-p1s" | "p1s" => Ok(PrinterFlavor::BambuP1S),
+        "klipper" | "moonraker" | "voron" => Ok(PrinterFlavor::Klipper),
+        other => Err(format!(
+            "unknown --printer '{other}' (expected bambu|klipper)"
+        )),
+    }
+}
+
+fn infill_label(pattern: InfillPattern) -> &'static str {
+    match pattern {
+        InfillPattern::Gyroid => "gyroid",
+        InfillPattern::Grid => "grid",
+    }
+}
+
+fn flavor_label(flavor: PrinterFlavor) -> &'static str {
+    match flavor {
+        PrinterFlavor::BambuP1S => "bambu",
+        PrinterFlavor::Klipper => "klipper",
+    }
+}
+
+fn apply_cal_to_slice_options(opts: &mut SliceOptions, cal: &CalibrationProfile) {
+    opts.nozzle_mm = cal.nozzle_mm.clamp(0.2, 1.2);
+    opts.layer_height_mm = cal.layer_mm.clamp(0.05, 0.6);
+    opts.vertical_bore_undersize_mm = cal
+        .vertical_bore
+        .map(|b| b.undersize_mm)
+        .unwrap_or(cal.xy_hole_shrink_mm);
+}
+
+fn today_iso_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // Howard Hinnant civil-from-days algorithm (UTC, zero external dependencies).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn slugify_coupon_token(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+fn coupon_part_doc(printer: &str, material: &str, nozzle_mm: f32) -> PartDoc {
+    PartDoc {
+        source_path: None,
+        title: format!("5-Minute Calibration Coupon ({printer})"),
+        model_kind: ModelKind::Declarative,
+        source: format!(
+            "parts 1\nname = \"5-Minute Calibration Coupon\"\nprinter = \"{printer}\"\nmaterial = \"{material}\"\nnozzle = {nozzle_mm:.2} mm\nlayer = 0.20 mm\n"
+        ),
+        params: Vec::new(),
+        bought: Vec::new(),
+        must_rules: Vec::new(),
+        printer_profile: printer.to_string(),
+        material: material.to_string(),
+        nozzle_mm,
+        layer_mm: 0.20,
+        face_source_lines: BTreeMap::new(),
+        unit_errors: Vec::new(),
+        ref_errors: Vec::new(),
+    }
+}
+
+fn cmd_calibrate(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("usage: parts calibrate generate|record|show [options]");
+        return 2;
+    };
+    match sub {
+        "-h" | "--help" => {
+            println!(
+                "usage:\n  parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>] [--format 3mf|step|stl|gcode] [-o <path>]\n  parts calibrate record --printer <name> --material <mat> [--nozzle 0.4] [--layer 0.20] --vertical-undersize <mm> [--vertical-rep 0.04] [--horizontal-undersize <mm>] [--horizontal-rep 0.06] [--angled-undersize <mm>] [--angled-rep 0.05] [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]\n  parts calibrate show [<cal.toml>] [--json]"
+            );
+            0
+        }
+        "generate" => cmd_calibrate_generate(&args[1..]),
+        "record" => cmd_calibrate_record(&args[1..]),
+        "show" => cmd_calibrate_show(&args[1..]),
+        other => {
+            eprintln!(
+                "error: unknown calibrate subcommand '{other}' (expected generate|record|show)"
+            );
+            2
+        }
+    }
+}
+
+fn cmd_calibrate_generate(args: &[String]) -> i32 {
+    let mut printer = "Bambu Lab P1S".to_string();
+    let mut material = "PETG".to_string();
+    let mut nozzle_mm = 0.4_f32;
+    let mut format: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(v) = arg.strip_prefix("--printer=") {
+            printer = v.to_string();
+            i += 1;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--material=") {
+            material = v.to_string();
+            i += 1;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--nozzle=") {
+            match v.parse::<f32>() {
+                Ok(n) if n.is_finite() && n > 0.1 => nozzle_mm = n,
+                _ => {
+                    eprintln!("error: invalid --nozzle '{v}'");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--format=") {
+            format = Some(v.to_ascii_lowercase());
+            i += 1;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--out=") {
+            out_path = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+
+        match arg {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>] [--format 3mf|step|stl|gcode] [-o <path>]"
+                );
+                return 0;
+            }
+            "--printer" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --printer requires a value");
+                    return 2;
+                };
+                printer = v.clone();
+                i += 2;
+            }
+            "--material" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --material requires a value");
+                    return 2;
+                };
+                material = v.clone();
+                i += 2;
+            }
+            "--nozzle" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --nozzle requires a float in mm");
+                    return 2;
+                };
+                match v.parse::<f32>() {
+                    Ok(n) if n.is_finite() && n > 0.1 => nozzle_mm = n,
+                    _ => {
+                        eprintln!("error: invalid --nozzle '{v}'");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--format" | "-f" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --format requires 3mf|step|stl|gcode");
+                    return 2;
+                };
+                format = Some(v.to_ascii_lowercase());
+                i += 2;
+            }
+            "-o" | "--out" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: -o requires an output path");
+                    return 2;
+                };
+                out_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unknown option '{other}' for calibrate generate");
+                return 2;
+            }
+        }
+    }
+
+    let fmt = format
+        .or_else(|| {
+            out_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "3mf".into());
+
+    let out_path = out_path.unwrap_or_else(|| {
+        PathBuf::from("exports").join(format!("calibration-coupon.{fmt}"))
+    });
+
+    let mesh = parts_proof::build_calibration_coupon(&printer, nozzle_mm);
+
+    if fmt == "gcode" {
+        let doc = coupon_part_doc(&printer, &material, nozzle_mm);
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.nozzle_mm = nozzle_mm.clamp(0.2, 1.2);
+        opts.supports = false; // Calibration coupon tests native 14 mm bridging support-free
+        let build = parts_fab::slice_model(&doc, &mesh, &opts);
+        if let Err(e) = write_output_file(&out_path, build.gcode.as_bytes()) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        println!(
+            "Generated calibration coupon G-code ({printer} · {material} · {nozzle_mm:.2} mm) -> {}",
+            out_path.display()
+        );
+        println!(
+            "  {} layers · {} G2/G3 arcs · arc err {:.5} mm · {:.1} g · oracle: {}",
+            build.total_layers,
+            build.oracle.g2_g3_arcs,
+            build.oracle.max_arc_error_mm,
+            build.total_mass_g,
+            if build.oracle.passed { "PASS" } else { "FAIL" }
+        );
+        return if build.oracle.passed { 0 } else { 1 };
+    }
+
+    if let Err(e) = export_mesh_to_path(&mesh, &fmt, &out_path) {
+        eprintln!("error: failed to export calibration coupon: {e}");
+        return 2;
+    }
+    println!(
+        "Generated calibration coupon ({printer} · {material} · {nozzle_mm:.2} mm · {}) -> {}",
+        fmt.to_ascii_uppercase(),
+        out_path.display()
+    );
+    0
+}
+
+fn cmd_calibrate_record(args: &[String]) -> i32 {
+    let mut printer: Option<String> = None;
+    let mut material: Option<String> = None;
+    let mut nozzle_mm = 0.4_f32;
+    let mut layer_mm = 0.20_f32;
+    let mut vertical_undersize: Option<f32> = None;
+    let mut vertical_rep = 0.04_f32;
+    let mut horizontal_undersize: Option<f32> = None;
+    let mut horizontal_rep = 0.06_f32;
+    let mut angled_undersize: Option<f32> = None;
+    let mut angled_rep = 0.05_f32;
+    let mut outer_offset = 0.04_f32;
+    let mut date: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut json = false;
+
+    let parse_f32_flag = |flag: &str, raw: &str| -> Result<f32, String> {
+        let v = raw
+            .parse::<f32>()
+            .map_err(|_| format!("invalid float '{raw}' for {flag}"))?;
+        if !v.is_finite() {
+            return Err(format!("non-finite float '{raw}' for {flag}"));
+        }
+        Ok(v)
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts calibrate record --printer <name> --material <mat> [--nozzle 0.4] [--layer 0.20] --vertical-undersize <mm> [--vertical-rep 0.04] [--horizontal-undersize <mm>] [--horizontal-rep 0.06] [--angled-undersize <mm>] [--angled-rep 0.05] [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]"
+                );
+                return 0;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--printer" => match take_val("--printer", &mut i) {
+                Ok(v) => printer = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--material" => match take_val("--material", &mut i) {
+                Ok(v) => material = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--nozzle" => match take_val("--nozzle", &mut i)
+                .and_then(|v| parse_f32_flag("--nozzle", &v))
+            {
+                Ok(v) => nozzle_mm = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--layer" => match take_val("--layer", &mut i)
+                .and_then(|v| parse_f32_flag("--layer", &v))
+            {
+                Ok(v) => layer_mm = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--vertical-undersize" => match take_val("--vertical-undersize", &mut i)
+                .and_then(|v| parse_f32_flag("--vertical-undersize", &v))
+            {
+                Ok(v) => vertical_undersize = Some(v.abs()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--vertical-rep" => match take_val("--vertical-rep", &mut i)
+                .and_then(|v| parse_f32_flag("--vertical-rep", &v))
+            {
+                Ok(v) => vertical_rep = v.abs(),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--horizontal-undersize" => match take_val("--horizontal-undersize", &mut i)
+                .and_then(|v| parse_f32_flag("--horizontal-undersize", &v))
+            {
+                Ok(v) => horizontal_undersize = Some(v.abs()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--horizontal-rep" => match take_val("--horizontal-rep", &mut i)
+                .and_then(|v| parse_f32_flag("--horizontal-rep", &v))
+            {
+                Ok(v) => horizontal_rep = v.abs(),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--angled-undersize" => match take_val("--angled-undersize", &mut i)
+                .and_then(|v| parse_f32_flag("--angled-undersize", &v))
+            {
+                Ok(v) => angled_undersize = Some(v.abs()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--angled-rep" => match take_val("--angled-rep", &mut i)
+                .and_then(|v| parse_f32_flag("--angled-rep", &v))
+            {
+                Ok(v) => angled_rep = v.abs(),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--outer-offset" => match take_val("--outer-offset", &mut i)
+                .and_then(|v| parse_f32_flag("--outer-offset", &v))
+            {
+                Ok(v) => outer_offset = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--date" => match take_val("--date", &mut i) {
+                Ok(v) => date = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("error: unknown option '{other}' for calibrate record");
+                return 2;
+            }
+        }
+    }
+
+    let Some(printer) = printer else {
+        eprintln!("error: --printer is required for `parts calibrate record`");
+        return 2;
+    };
+    let Some(material) = material else {
+        eprintln!("error: --material is required for `parts calibrate record`");
+        return 2;
+    };
+    let Some(v_under) = vertical_undersize else {
+        eprintln!("error: --vertical-undersize is required for `parts calibrate record`");
+        return 2;
+    };
+
+    let calibrated_date = date.unwrap_or_else(today_iso_date);
+    let nozzle_code = (nozzle_mm * 10.0).round() as u32;
+    let date_compact: String = calibrated_date.chars().filter(char::is_ascii_digit).collect();
+    let coupon_id = format!(
+        "{}-{}-{:02}-{}",
+        slugify_coupon_token(&printer),
+        slugify_coupon_token(&material),
+        nozzle_code,
+        date_compact
+    );
+
+    // Strict non-inheritance: horizontal_bore & angled_bore remain `None` unless explicitly recorded!
+    let cal = CalibrationProfile {
+        name: format!("{printer} · {material} · {nozzle_mm:.2} mm"),
+        printer,
+        material,
+        nozzle_mm,
+        layer_mm,
+        xy_hole_shrink_mm: v_under,
+        xy_outer_growth_mm: outer_offset,
+        z_layer_step_mm: layer_mm,
+        min_wall_mm: (nozzle_mm * 4.0).max(1.2),
+        max_overhang_deg: 48.0,
+        calibrated_date,
+        vertical_bore: Some(BoreCalibration::new(v_under, vertical_rep)),
+        horizontal_bore: horizontal_undersize.map(|u| BoreCalibration::new(u, horizontal_rep)),
+        angled_bore: angled_undersize.map(|u| BoreCalibration::new(u, angled_rep)),
+        coupon_id,
+    };
+
+    let out_path = out_path.unwrap_or_else(|| PathBuf::from("calibration.toml"));
+    if let Err(e) = parts_proof::save_calibration(&cal, &out_path) {
+        eprintln!("error: {e}");
+        return 2;
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&cal) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize calibration: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!("Recorded calibration coupon -> {}", out_path.display());
+        print_calibration_summary(&cal);
+    }
+    0
+}
+
+fn cmd_calibrate_show(args: &[String]) -> i32 {
+    let mut path: Option<PathBuf> = None;
+    let mut json = false;
+
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("usage: parts calibrate show [<cal.toml>] [--json]");
+                return 0;
+            }
+            "--json" => json = true,
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for calibrate show");
+                return 2;
+            }
+            pos => {
+                if path.is_none() {
+                    path = Some(PathBuf::from(pos));
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+            }
+        }
+    }
+
+    let cal = match path {
+        Some(ref p) => match parts_proof::load_calibration(p) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        },
+        None => parts_proof::default_calibration(),
+    };
+
+    if json {
+        match serde_json::to_string_pretty(&cal) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize calibration: {e}");
+                return 2;
+            }
+        }
+    } else {
+        print_calibration_summary(&cal);
+    }
+    0
+}
+
+fn print_calibration_summary(cal: &CalibrationProfile) {
+    let fmt_bore = |b: Option<BoreCalibration>| -> String {
+        match b {
+            Some(c) => format!("-{:.3} mm (±{:.3} mm)", c.undersize_mm, c.repeatability_mm),
+            None => "not calibrated (strict: no cross-orientation inheritance)".into(),
+        }
+    };
+    println!("Profile:         {}", cal.name);
+    if !cal.coupon_id.is_empty() {
+        println!("Coupon ID:       {}", cal.coupon_id);
+    }
+    println!(
+        "Machine:         {} · {} · Ø{:.2} mm nozzle · {:.2} mm layer",
+        cal.printer, cal.material, cal.nozzle_mm, cal.layer_mm
+    );
+    println!("Measured Date:   {}", cal.calibrated_date);
+    println!("Vertical Bore:   {}", fmt_bore(cal.vertical_bore));
+    println!("Horizontal Bore: {}", fmt_bore(cal.horizontal_bore));
+    println!("Angled Bore:     {}", fmt_bore(cal.angled_bore));
+    println!("Outer XY Offset: {:+.3} mm", cal.xy_outer_growth_mm);
+    println!(
+        "Print Limits:    min wall ≥ {:.2} mm · max overhang ≤ {:.0}°",
+        cal.min_wall_mm, cal.max_overhang_deg
+    );
+}
+
+#[derive(Serialize)]
+struct SliceCliJson<'a> {
+    file: &'a str,
+    title: &'a str,
+    out: Option<String>,
+    infill_pattern: &'static str,
+    infill_density: f32,
+    wall_loops: usize,
+    layer_height_mm: f32,
+    supports: bool,
+    printer_flavor: &'static str,
+    total_layers: usize,
+    plate_count: usize,
+    plates: &'a [parts_fab::PlateLayout],
+    total_arcs: usize,
+    g2_g3_arcs: usize,
+    max_arc_error_mm: f32,
+    peak_flow_mm3_s: f32,
+    total_mass_g: f32,
+    est_print_time_sec: f32,
+    gcode_bytes: usize,
+    passed: bool,
+    oracle: &'a parts_fab::GcodeOracleReport,
+}
+
+fn cmd_slice(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut infill: Option<InfillPattern> = None;
+    let mut density: Option<f32> = None;
+    let mut walls: Option<usize> = None;
+    let mut layer: Option<f32> = None;
+    let mut supports: Option<bool> = None;
+    let mut seam_away: Vec<String> = Vec::new();
+    let mut printer_flavor: Option<PrinterFlavor> = None;
+    let mut cal_path: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--seam-away <face>...] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
+                );
+                return 0;
+            }
+            "--infill" => match take_val("--infill", &mut i).and_then(|v| parse_infill_pattern(&v))
+            {
+                Ok(p) => infill = Some(p),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--density" => match take_val("--density", &mut i) {
+                Ok(v) => {
+                    let cleaned = v.trim().trim_end_matches('%');
+                    match cleaned.parse::<f32>() {
+                        Ok(d) if d.is_finite() && d >= 0.0 => {
+                            let frac = if v.trim().ends_with('%') || d > 1.0 {
+                                d / 100.0
+                            } else {
+                                d
+                            };
+                            density = Some(frac.clamp(0.0, 1.0));
+                        }
+                        _ => {
+                            eprintln!("error: invalid --density '{v}'");
+                            return 2;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--walls" => match take_val("--walls", &mut i) {
+                Ok(v) => match v.parse::<usize>() {
+                    Ok(w) if w >= 1 => walls = Some(w),
+                    _ => {
+                        eprintln!("error: invalid --walls '{v}' (expected positive integer)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--layer" => match take_val("--layer", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(l) if l.is_finite() && l >= 0.05 => layer = Some(l.clamp(0.05, 0.6)),
+                    _ => {
+                        eprintln!("error: invalid --layer '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--supports" => {
+                supports = Some(true);
+                i += 1;
+            }
+            "--no-supports" => {
+                supports = Some(false);
+                i += 1;
+            }
+            "--seam-away" => match take_val("--seam-away", &mut i) {
+                Ok(v) => seam_away.push(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--printer" => {
+                match take_val("--printer", &mut i).and_then(|v| parse_printer_flavor(&v)) {
+                    Ok(f) => printer_flavor = Some(f),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--cal" => match take_val("--cal", &mut i) {
+                Ok(v) => cal_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for slice");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--seam-away <face>...] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let mut opts = SliceOptions::for_doc(&doc);
+    if let Some(ref cp) = cal_path {
+        let cal = match parts_proof::load_calibration(cp) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        };
+        apply_cal_to_slice_options(&mut opts, &cal);
+    }
+    if let Some(p) = infill {
+        opts.infill_pattern = p;
+    }
+    if let Some(d) = density {
+        opts.infill_density = d;
+    }
+    if let Some(w) = walls {
+        opts.wall_loops = w;
+    }
+    if let Some(l) = layer {
+        opts.layer_height_mm = l;
+    }
+    if let Some(s) = supports {
+        opts.supports = s;
+    }
+    if let Some(f) = printer_flavor {
+        opts.printer_flavor = f;
+    }
+    for face in seam_away {
+        if !opts
+            .protected_seam_faces
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&face))
+        {
+            opts.protected_seam_faces.push(face);
+        }
+    }
+
+    let build = parts_fab::slice_model(&doc, &mesh, &opts);
+
+    if let Some(ref out_p) = out_path
+        && let Err(e) = write_output_file(out_p, build.gcode.as_bytes())
+    {
+        eprintln!("error: {e}");
+        return 2;
+    }
+
+    if json {
+        let payload = SliceCliJson {
+            file: &file,
+            title: &doc.title,
+            out: out_path.as_ref().map(|p| p.display().to_string()),
+            infill_pattern: infill_label(opts.infill_pattern),
+            infill_density: opts.infill_density,
+            wall_loops: opts.wall_loops,
+            layer_height_mm: opts.layer_height_mm,
+            supports: opts.supports,
+            printer_flavor: flavor_label(opts.printer_flavor),
+            total_layers: build.total_layers,
+            plate_count: build.plates.len(),
+            plates: &build.plates,
+            total_arcs: build.total_arcs,
+            g2_g3_arcs: build.oracle.g2_g3_arcs,
+            max_arc_error_mm: build.oracle.max_arc_error_mm,
+            peak_flow_mm3_s: build.oracle.peak_flow_mm3_s,
+            total_mass_g: build.total_mass_g,
+            est_print_time_sec: build.est_print_time_sec,
+            gcode_bytes: build.gcode.len(),
+            passed: build.oracle.passed,
+            oracle: &build.oracle,
+        };
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize slice report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        let mins = (build.est_print_time_sec / 60.0).round() as u32;
+        println!(
+            "Sliced {} ({} · {} · {:.0}% infill · {} walls)",
+            doc.title,
+            flavor_label(opts.printer_flavor),
+            infill_label(opts.infill_pattern),
+            opts.infill_density * 100.0,
+            opts.wall_loops
+        );
+        println!("  Layers:     {} ({:.2} mm) across {} plate(s)", build.total_layers, opts.layer_height_mm, build.plates.len());
+        println!(
+            "  Arcs:       {} G2/G3 arcs (max radial error {:.5} mm)",
+            build.oracle.g2_g3_arcs, build.oracle.max_arc_error_mm
+        );
+        println!(
+            "  Flow/Mass:  peak {:.2} mm³/s · {:.1} g · ~{} min ({:.0} s)",
+            build.oracle.peak_flow_mm3_s, build.total_mass_g, mins, build.est_print_time_sec
+        );
+        println!(
+            "  Oracle:     {} (bounds={}, exclusion={}, flow={}, seam={})",
+            if build.oracle.passed { "PASS" } else { "FAIL" },
+            build.oracle.bed_bounds_violations,
+            build.oracle.exclusion_zone_violations,
+            build.oracle.flow_violations,
+            build.oracle.protected_seam_violations
+        );
+        if !build.oracle.errors.is_empty() {
+            for err in build.oracle.errors.iter().take(8) {
+                eprintln!("  oracle error: {err}");
+            }
+        }
+        if let Some(ref out_p) = out_path {
+            println!("  Output:     {} ({} bytes)", out_p.display(), build.gcode.len());
+        }
+    }
+
+    if build.oracle.passed { 0 } else { 1 }
+}
+
+fn cmd_bom(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut format: Option<String> = None;
+    let mut overrides = BTreeMap::new();
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        if let Some(v) = raw_arg.strip_prefix("--format=") {
+            format = Some(v.to_ascii_lowercase());
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--param=") {
+            match parse_param_kv(v) {
+                Ok((k, val)) => {
+                    overrides.insert(k, val);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--out=") {
+            out_path = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+
+        match raw_arg {
+            "-h" | "--help" => {
+                println!("usage: parts bom <file> [--format toml|csv|md] [--param k=v ...] [-o <path>]");
+                return 0;
+            }
+            "--format" | "-f" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --format requires toml|csv|md");
+                    return 2;
+                };
+                format = Some(v.to_ascii_lowercase());
+                i += 2;
+            }
+            "--param" => {
+                let Some(kv) = args.get(i + 1) else {
+                    eprintln!("error: --param requires k=v");
+                    return 2;
+                };
+                match parse_param_kv(kv) {
+                    Ok((k, val)) => {
+                        overrides.insert(k, val);
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "-o" | "--out" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: -o requires an output path");
+                    return 2;
+                };
+                out_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for bom");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!("usage: parts bom <file> [--format toml|csv|md] [--param k=v ...] [-o <path>]");
+        return 2;
+    };
+
+    let fmt = format
+        .or_else(|| {
+            out_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "toml".into());
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let fab = parts_fab::plan_build(&doc, &mesh, 0.5);
+    let body = match fmt.as_str() {
+        "toml" => parts_fab::export_bom_toml(&fab, &doc),
+        "csv" => parts_fab::export_bom_csv(&fab),
+        "md" | "markdown" => parts_fab::export_bom_markdown(&fab, &doc),
+        other => {
+            eprintln!("error: unsupported BOM format '{other}' (expected toml|csv|md)");
+            return 2;
+        }
+    };
+
+    if let Some(ref out_p) = out_path {
+        if let Err(e) = write_output_file(out_p, body.as_bytes()) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        println!(
+            "Wrote BOM ({} · {} items · €{:.2}) -> {}",
+            fmt.to_ascii_uppercase(),
+            fab.bom.len(),
+            fab.total_cost_eur,
+            out_p.display()
+        );
+    } else {
+        print!("{body}");
+    }
+    0
+}
+
+fn cmd_dispatch(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut bambu_host: Option<String> = None;
+    let mut access_code: Option<String> = None;
+    let mut serial: Option<String> = None;
+    let mut klipper_url: Option<String> = None;
+    let mut api_key: Option<String> = None;
+    let mut start_print = false;
+    let mut dry_run = false;
+    let mut infill: Option<InfillPattern> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts dispatch <file> (--bambu <host> --access-code <code> --serial <sn> | --klipper <url> [--api-key <key>]) [--start] [--dry-run] [--infill gyroid|grid] [--json]"
+                );
+                return 0;
+            }
+            "--bambu" => match take_val("--bambu", &mut i) {
+                Ok(v) => bambu_host = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--access-code" => match take_val("--access-code", &mut i) {
+                Ok(v) => access_code = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--serial" => match take_val("--serial", &mut i) {
+                Ok(v) => serial = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--klipper" => match take_val("--klipper", &mut i) {
+                Ok(v) => klipper_url = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--api-key" => match take_val("--api-key", &mut i) {
+                Ok(v) => api_key = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--start" => {
+                start_print = true;
+                i += 1;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            "--infill" => match take_val("--infill", &mut i).and_then(|v| parse_infill_pattern(&v))
+            {
+                Ok(p) => infill = Some(p),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for dispatch");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts dispatch <file> (--bambu <host> --access-code <code> --serial <sn> | --klipper <url> [--api-key <key>]) [--start] [--dry-run] [--infill gyroid|grid] [--json]"
+        );
+        return 2;
+    };
+
+    let target = match (bambu_host, klipper_url) {
+        (Some(_), Some(_)) => {
+            eprintln!("error: specify either --bambu or --klipper, not both");
+            return 2;
+        }
+        (Some(host), None) => {
+            let Some(code) = access_code else {
+                eprintln!("error: --bambu requires --access-code <code>");
+                return 2;
+            };
+            let Some(sn) = serial else {
+                eprintln!("error: --bambu requires --serial <sn>");
+                return 2;
+            };
+            PrinterTarget::BambuLan {
+                host,
+                access_code: code,
+                serial: sn,
+            }
+        }
+        (None, Some(base_url)) => PrinterTarget::KlipperMoonraker { base_url, api_key },
+        (None, None) => {
+            eprintln!("error: dispatch requires either --bambu <host> or --klipper <url>");
+            return 2;
+        }
+    };
+
+    let (filename, gcode) = if file.to_ascii_lowercase().ends_with(".gcode") {
+        let content = match std::fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read G-code file '{file}': {e}");
+                return 2;
+            }
+        };
+        let fname = Path::new(&file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("model.gcode")
+            .to_string();
+        (fname, content)
+    } else {
+        let (doc, mesh, _) = match load_model_for_cli(&file, &BTreeMap::new()) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        };
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.printer_flavor = match &target {
+            PrinterTarget::BambuLan { .. } => PrinterFlavor::BambuP1S,
+            PrinterTarget::KlipperMoonraker { .. } => PrinterFlavor::Klipper,
+        };
+        if let Some(p) = infill {
+            opts.infill_pattern = p;
+        }
+        let build = parts_fab::slice_model(&doc, &mesh, &opts);
+        if !build.oracle.passed {
+            if json {
+                let payload = serde_json::json!({
+                    "dispatched": false,
+                    "oracle_passed": false,
+                    "errors": build.oracle.errors,
+                });
+                if let Ok(s) = serde_json::to_string_pretty(&payload) {
+                    println!("{s}");
+                }
+            } else {
+                eprintln!(
+                    "error: G-code oracle failed ({} error(s)); aborting dispatch",
+                    build.oracle.errors.len()
+                );
+                for err in build.oracle.errors.iter().take(6) {
+                    eprintln!("  {err}");
+                }
+            }
+            return 1;
+        }
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model");
+        (format!("{stem}.gcode"), build.gcode)
+    };
+
+    let result = match parts_fab::dispatch_gcode(&target, &filename, &gcode, start_print, dry_run) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: dispatch failed: {e}");
+            return 1;
+        }
+    };
+
+    if json {
+        match serde_json::to_string_pretty(&result) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize dispatch result: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Dispatched {} -> {} ({})",
+            result.filename, result.endpoint, result.target_kind
+        );
+        println!(
+            "  bytes={} · dry_run={} · status={}",
+            result.bytes_sent, result.dry_run, result.status
+        );
+    }
+    0
+}
+
+#[derive(Serialize)]
+struct BundleCliJson {
+    out_dir: String,
+    #[serde(flatten)]
+    manifest: parts_fab::BuildBundleManifest,
+}
+
+fn cmd_bundle(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut cal_path: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut out_dir: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        if let Some(v) = raw_arg.strip_prefix("--cal=") {
+            cal_path = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--param=") {
+            match parse_param_kv(v) {
+                Ok((k, val)) => {
+                    overrides.insert(k, val);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--out=") {
+            out_dir = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+
+        match raw_arg {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts bundle <file> [--cal <cal.toml>] [--param k=v ...] [-o <out_dir>] [--json]"
+                );
+                return 0;
+            }
+            "--cal" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --cal requires a path");
+                    return 2;
+                };
+                cal_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--param" => {
+                let Some(kv) = args.get(i + 1) else {
+                    eprintln!("error: --param requires k=v");
+                    return 2;
+                };
+                match parse_param_kv(kv) {
+                    Ok((k, val)) => {
+                        overrides.insert(k, val);
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "-o" | "--out" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: -o requires an output directory");
+                    return 2;
+                };
+                out_dir = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for bundle");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts bundle <file> [--cal <cal.toml>] [--param k=v ...] [-o <out_dir>] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let cal = match cal_path {
+        Some(ref cp) => match parts_proof::load_calibration(cp) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        },
+        None => parts_proof::default_calibration(),
+    };
+
+    let mut effective = doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+    let proof = parts_proof::evaluate(&doc, &mesh, &effective, &cal);
+    let proof_json = match serde_json::to_string_pretty(&proof) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to serialize proof report: {e}");
+            return 2;
+        }
+    };
+
+    let fab = parts_fab::plan_build(&doc, &mesh, 0.5);
+    let mut opts = SliceOptions::for_doc(&doc);
+    apply_cal_to_slice_options(&mut opts, &cal);
+    let build = parts_fab::slice_model(&doc, &mesh, &opts);
+
+    let out_dir = out_dir.unwrap_or_else(|| {
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model");
+        PathBuf::from("exports").join(format!("{stem}-bundle"))
+    });
+
+    let manifest =
+        match parts_fab::export_build_bundle(&out_dir, &doc, &mesh, &fab, &build, &proof_json) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: bundle export failed: {e}");
+                return 2;
+            }
+        };
+
+    if json {
+        let payload = BundleCliJson {
+            out_dir: out_dir.display().to_string(),
+            manifest,
+        };
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize bundle manifest: {e}");
+                return 2;
+            }
+        }
+        return if payload.manifest.proof_passed && payload.manifest.gcode_oracle_passed {
+            0
+        } else {
+            1
+        };
+    }
+
+    println!(
+        "Exported offline {} bundle -> {}",
+        manifest.schema,
+        out_dir.display()
+    );
+    println!("  Model:  {}", manifest.model_title);
+    println!("  Files:  {}", manifest.files.join(", "));
+    println!(
+        "  Totals: {:.1} g · €{:.2} · proof={} · gcode_oracle={}",
+        manifest.total_mass_g,
+        manifest.total_cost_eur,
+        if manifest.proof_passed { "PASS" } else { "FAIL" },
+        if manifest.gcode_oracle_passed { "PASS" } else { "FAIL" }
+    );
+    if manifest.proof_passed && manifest.gcode_oracle_passed {
+        0
+    } else {
+        1
+    }
+}
+
+fn cmd_packs(args: &[String]) -> i32 {
+    let mut dir: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        if let Some(v) = raw_arg.strip_prefix("--dir=") {
+            dir = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+        match raw_arg {
+            "-h" | "--help" => {
+                println!("usage: parts packs [--dir <path>] [--json]");
+                return 0;
+            }
+            "--dir" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --dir requires a directory path");
+                    return 2;
+                };
+                dir = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for packs");
+                return 2;
+            }
+            other => {
+                eprintln!("error: unexpected argument '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let mut entries = parts_lang::hardware::load_all_hardware_packs(dir.as_deref());
+    if let Some(ref custom_dir) = dir {
+        if !custom_dir.exists() {
+            eprintln!("error: hardware pack directory does not exist: {}", custom_dir.display());
+            return 2;
+        }
+        // Also support passing a pack directory directly (not only a parent containing `hardware-packs/`).
+        if !custom_dir.join("hardware-packs").is_dir()
+            && let Ok(direct_entries) = parts_lang::hardware::load_hardware_pack_dir(custom_dir)
+            && !direct_entries.is_empty()
+        {
+            let mut merged: BTreeMap<String, parts_lang::hardware::HardwarePackEntry> = entries
+                .into_iter()
+                .map(|e| (e.sku.clone(), e))
+                .collect();
+            for entry in direct_entries {
+                merged.insert(entry.sku.clone(), entry);
+            }
+            entries = merged.into_values().collect();
+        }
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&entries) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize hardware packs: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Open Hardware Packs ({} · {} SKUs)",
+            parts_lang::hardware::HARDWARE_PACK_SCHEMA,
+            entries.len()
+        );
+        println!(
+            "{:<22} {:<9} {:<20} {:<22} {:<15} LABEL",
+            "SKU", "CATEGORY", "OD TOL (mm)", "FDM BORE (mm)", "FIT CLASS"
+        );
+        println!("{}", "-".repeat(118));
+        for e in &entries {
+            let od_s = format!(
+                "{:.2} [{:.3}..{:.3}]",
+                e.od_mm.nominal, e.od_mm.min, e.od_mm.max
+            );
+            let bore_s = format!(
+                "{:.2} [{:.2}..{:.2}]",
+                e.fdm_bore.recommended_bore_mm.nominal,
+                e.fdm_bore.recommended_bore_mm.min,
+                e.fdm_bore.recommended_bore_mm.max
+            );
+            println!(
+                "{:<22} {:<9} {:<20} {:<22} {:<15} {}",
+                truncate_str(&e.sku, 22),
+                truncate_str(&e.category, 9),
+                truncate_str(&od_s, 20),
+                truncate_str(&bore_s, 22),
+                truncate_str(&e.fdm_bore.fit_class, 15),
+                e.label
+            );
+        }
+    }
+    0
 }

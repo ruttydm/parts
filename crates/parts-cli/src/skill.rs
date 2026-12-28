@@ -77,7 +77,11 @@ parts inspect model.parts --json                                 # 3. Faces, bor
 parts render model.parts --views quad --changes --dfm -o out.png # 4. Visual quad/DFM/diff PNG
 parts diff model.parts --against base.parts --json               # 5. Added=green, removed=red, shifted=amber
 parts build model.parts --format step|3mf|stl -o out.step        # 6. Export STEP/3MF/STL
-parts mcp # Stdio MCP: parts_check, parts_inspect, parts_render, parts_diff, parts_notes
+parts calibrate generate|record|show [-o cal.toml]               # 7. Coupon & dated cal TOML
+parts check model.parts --cal cal.toml --require-exact --json    # 8. Calibrated & exact check
+parts slice model.parts [--infill gyroid|grid] [--cal cal.toml] -o out.gcode  # 9. Native G-code
+parts bom|bundle|dispatch|packs <file>                           # 10. BOM, bundle, LAN, SKUs
+parts mcp # Stdio MCP: parts_check (cal), parts_inspect, parts_render, parts_diff, parts_notes
 ```
 
 ## Example (`bracket.parts`)
@@ -485,8 +489,8 @@ mod tests {
             "SKILL_MD must stay strictly below 2,000 tokens; got {tokens} ({chars} chars)"
         );
         assert!(
-            (1050..=1450).contains(&tokens),
-            "expected compact ~1,100-1,450 token skill, got {tokens} ({chars} chars)"
+            (1050..=1650).contains(&tokens),
+            "expected compact ~1,100-1,650 token skill, got {tokens} ({chars} chars)"
         );
 
         let cursor = cursor_rule_markdown();
@@ -549,6 +553,10 @@ mod tests {
             "parts notes ",
             "parts build ",
             "--format step|3mf|stl",
+            "parts calibrate ",
+            "--cal cal.toml",
+            "parts slice ",
+            "parts bom|bundle|dispatch|packs",
             "parts mcp",
             "bracket.parts",
         ] {

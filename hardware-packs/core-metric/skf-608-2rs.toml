@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "skf/608-2rs"
+label = "SKF 608-2RS Deep Groove Ball Bearing"
+category = "bearing"
+material = "100Cr6 Bearing Steel"
+density_g_cm3 = 7.85
+unit_cost_eur = 2.40
+color = [0.68, 0.72, 0.77]
+
+[dimensions]
+od_mm = { nominal = 22.000, min = 21.991, max = 22.000 }
+id_mm = { nominal = 8.000, min = 7.992, max = 8.000 }
+length_mm = { nominal = 7.00, min = 6.88, max = 7.00 }
+head_d_mm = { nominal = 22.000, min = 21.991, max = 22.000 }
+head_h_mm = { nominal = 7.00, min = 6.88, max = 7.00 }
+
+[mating.fdm_bore]
+fit_class = "snug_press"
+recommended_bore_mm = { nominal = 22.08, min = 22.04, max = 22.24 }
+min_depth_mm = 7.0
+lead_in_chamfer_mm = 0.5
+min_surrounding_wall_mm = 3.0
+tool_access_mm = 20.0

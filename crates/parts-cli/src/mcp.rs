@@ -149,6 +149,10 @@ pub fn tool_definitions() -> Value {
                         "type": "boolean",
                         "description": "Treat warnings as check failures (default: false)."
                     },
+                    "cal": {
+                        "type": "string",
+                        "description": "Optional path to a dated printer calibration TOML file (`parts calibrate record`)."
+                    },
                     "params": params_schema
                 },
                 "required": ["file"],
@@ -337,6 +341,7 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
 fn call_parts_check(args: &Map<String, Value>) -> Result<Value, Value> {
     let file = require_str(args, "file")?;
     let strict = optional_bool(args, "strict")?.unwrap_or(false);
+    let cal_path = optional_str(args, "cal")?;
     let overrides = parse_params_map(args.get("params"))?;
 
     let loaded = load_model(&file, &overrides).map_err(err_json)?;
@@ -345,7 +350,10 @@ fn call_parts_check(args: &Map<String, Value>) -> Result<Value, Value> {
         effective.insert(k.clone(), *v);
     }
 
-    let cal = parts_proof::default_calibration();
+    let cal = match cal_path.as_deref() {
+        Some(p) => parts_proof::load_calibration(Path::new(p)).map_err(err_json)?,
+        None => parts_proof::default_calibration(),
+    };
     let report = parts_proof::evaluate(&loaded.doc, &loaded.mesh, &effective, &cal);
     let strict_passed =
         report.passed && report.fail_count == 0 && (!strict || report.warn_count == 0);
@@ -353,6 +361,7 @@ fn call_parts_check(args: &Map<String, Value>) -> Result<Value, Value> {
     Ok(json!({
         "file": file,
         "strict": strict,
+        "cal": cal_path,
         "passed": strict_passed,
         "exit_code": if strict_passed { 0 } else { 1 },
         "total_mass_g": loaded.mesh.total_mass_g,
@@ -1053,5 +1062,59 @@ mod tests {
         let _ = std::fs::remove_file(&render_png);
         let _ = std::fs::remove_file(model_path.with_extension("view.toml"));
         let _ = std::fs::remove_file(&model_path);
+    }
+
+    #[test]
+    fn mcp_check_respects_cal_profile_and_strict_non_inheritance() {
+        let v_only_path = temp_path("cal_v_only.toml");
+        let full_path = temp_path("cal_full.toml");
+
+        let mut cal_v = parts_proof::default_calibration();
+        cal_v.horizontal_bore = None;
+        parts_proof::save_calibration(&cal_v, &v_only_path).unwrap();
+
+        let cal_full = parts_proof::default_calibration();
+        parts_proof::save_calibration(&cal_full, &full_path).unwrap();
+
+        // Bearing block has a horizontal bearing seat -> vertical-only cal fails #CAL!
+        let req_v = json!({
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "tools/call",
+            "params": {
+                "name": "parts_check",
+                "arguments": {
+                    "file": "bearing-block",
+                    "cal": v_only_path.display().to_string()
+                }
+            }
+        });
+        let resp_v = parse_resp(&req_v.to_string());
+        let (body_v, is_err_v) = extract_tool_json(&resp_v);
+        assert!(!is_err_v);
+        assert_eq!(body_v["passed"], false);
+        assert_eq!(body_v["exit_code"], 1);
+
+        // Full V+H calibration passes cleanly
+        let req_full = json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "parts_check",
+                "arguments": {
+                    "file": "bearing-block",
+                    "cal": full_path.display().to_string()
+                }
+            }
+        });
+        let resp_full = parse_resp(&req_full.to_string());
+        let (body_full, is_err_full) = extract_tool_json(&resp_full);
+        assert!(!is_err_full);
+        assert_eq!(body_full["passed"], true);
+        assert_eq!(body_full["exit_code"], 0);
+
+        let _ = std::fs::remove_file(&v_only_path);
+        let _ = std::fs::remove_file(&full_path);
     }
 }

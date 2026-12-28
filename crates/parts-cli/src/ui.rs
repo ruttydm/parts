@@ -10,8 +10,11 @@
 //!   wrap.
 
 use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, Tab};
-use crate::theme::{Palette, blend};
-use parts_fab::SliceSegment;
+use crate::theme::{Palette, ToolpathInks, blend};
+use parts_fab::{
+    BedExclusionZone, InfillPattern, LayerToolpath, PlatePlacement, SliceSegment, ToolpathKind,
+    ToolpathMove,
+};
 use parts_geom::{Aabb, DiffTag, FaceMeta, PartKind, SurfaceKind};
 use parts_lang::ModelKind;
 use parts_proof::{CheckItem, DiagnosticCode, Severity};
@@ -106,19 +109,19 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ch) => match ch.as_str() {
             "1" => {
-                s.tab = Tab::View;
+                s.set_tab(Tab::View);
                 true
             }
             "2" => {
-                s.tab = Tab::Code;
+                s.set_tab(Tab::Code);
                 true
             }
             "3" => {
-                s.tab = Tab::TryIt;
+                s.set_tab(Tab::TryIt);
                 true
             }
             "4" => {
-                s.tab = Tab::BuildIt;
+                s.set_tab(Tab::BuildIt);
                 true
             }
             " " => {
@@ -325,7 +328,7 @@ fn top_bar(s: &AppState, p: &Palette) -> El {
                 .px(14.0)
                 .label(tab.label())
                 .help(format!("{} ({})", tab.label(), idx + 1))
-                .on_press(move |st: &mut AppState| st.tab = tab)
+                .on_press(move |st: &mut AppState| st.set_tab(tab))
                 .child(text(tab.label()).font(LABEL).color(if active {
                     p.text
                 } else {
@@ -615,19 +618,32 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         return sec.child(empty_note("No checks for this file", p));
     }
 
-    // Room for label + value inside one row, after paddings, glyph and gaps.
+    // Room for label + value inside one row, after paddings, glyph and gaps. Values are chosen to
+    // fit it; one that still doesn't takes the next line, and never meets the label.
     let budget = frame.sidebar - 16.0 - 16.0 - 13.0 - 8.0 - 8.0;
+    let beside = |value: El| value.align(Align::End).wrap().min_w(0.0).shrink();
     for (idx, chk) in s.proof.checks.iter().enumerate() {
         let passed = chk.severity == Severity::Pass;
         let label = check_label(chk, &s.proof.checks);
         let label_w = label.chars().count() as f32 * LABEL.size * SANS_ADVANCE;
-        let value = fit_measure(&chk.measured, MONO_SMALL.size, budget - label_w);
+        let value = if passed {
+            fit_measure(&chk.measured, MONO_SMALL.size, budget - label_w)
+        } else {
+            failing_measure(chk, MONO_SMALL.size, budget - label_w)
+        };
+        let has_figure = value.contains(|c: char| c.is_ascii_digit());
+        let value = if has_figure {
+            value
+        } else {
+            capitalised(&value)
+        };
         let face = chk.face.clone();
 
         let mut lines = col().grow(1.0).min_w(0.0).gap(1.0).child(
             row()
                 .w_full()
-                .gap(8.0)
+                .flex_wrap()
+                .gaps(1.0, 8.0)
                 .items_baseline()
                 .justify_between()
                 .child(
@@ -635,30 +651,27 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .font(if passed { BODY } else { LABEL })
                         .color(if passed { p.text_muted } else { p.text }),
                 )
-                .child(text(value).font(MONO_SMALL).color(if passed {
-                    p.text_muted
-                } else {
-                    p.text
-                })),
+                .child(
+                    beside(text(value))
+                        .font(if has_figure { MONO_SMALL } else { META })
+                        .color(if passed { p.text_muted } else { p.text }),
+                ),
         );
         if !passed {
             // Only a result that needs attention spends a second line, and shows its code.
             lines = lines.child(
                 row()
                     .w_full()
-                    .gap(8.0)
-                    .items_center()
+                    .flex_wrap()
+                    .gaps(1.0, 8.0)
+                    .items_baseline()
                     .justify_between()
                     .child(
                         text(chk.code.as_str())
                             .font(MONO_SMALL)
                             .color(severity_color(chk.severity, p)),
                     )
-                    .child(
-                        text(typographic(&chk.limit))
-                            .font(MONO_SMALL)
-                            .color(p.text_dim),
-                    ),
+                    .child(beside(limit_cell(&chk.limit, p)).color(p.text_dim)),
             );
         }
 
@@ -2640,12 +2653,17 @@ fn safety_gauge(
 }
 
 fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
-    const FACE_W: f32 = 140.0;
-    const MEASURED_W: f32 = 196.0;
-    const LIMIT_W: f32 = 158.0;
-    const EVIDENCE_W: f32 = 70.0;
+    const FACE_W: f32 = 132.0;
+    const LIMIT_W: f32 = 156.0;
+    const EVIDENCE_W: f32 = 64.0;
     const CODE_W: f32 = 74.0;
     let wide = !frame.compact;
+    // Room for a diameter and its gap side by side; in a narrower table the gap wraps under it.
+    let measured_w = match frame.content_w() {
+        w if w >= 1000.0 => 244.0,
+        _ if wide => 200.0,
+        _ => 168.0,
+    };
     let row_h = if wide { 30.0 } else { 27.0 };
     // Full titles where the longest one fits; otherwise every row uses its short name, so the
     // column never mixes the two or cuts one off.
@@ -2655,7 +2673,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         0.0
     };
     let gaps = 13.0 + 12.0 + 48.0 + 40.0;
-    let fixed = wide_only + CODE_W + MEASURED_W + LIMIT_W + gaps;
+    let fixed = wide_only + CODE_W + measured_w + LIMIT_W + gaps;
     let longest = s.proof.checks.iter().map(|c| c.title.chars().count()).max();
     let full_titles =
         frame.content_w() - fixed >= longest.unwrap_or(0) as f32 * BODY.size * SANS_ADVANCE;
@@ -2672,7 +2690,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         header = header.child(head("Face").w(FACE_W));
     }
     header = header
-        .child(head("Measured").w(MEASURED_W))
+        .child(head("Measured").w(measured_w))
         .child(head("Limit").w(LIMIT_W));
     if wide {
         header = header.child(head("Evidence").w(EVIDENCE_W));
@@ -2701,7 +2719,8 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         let passed = chk.severity == Severity::Pass;
         let mut line =
             list_row(format!("audit_row_{idx}"), false, p)
-                .h(row_h)
+                .min_h(row_h)
+                .py(4.0)
                 .gap(16.0)
                 .help(typographic(&chk.detail))
                 .on_press(move |st: &mut AppState| {
@@ -2742,13 +2761,8 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
             });
         }
         line = line
-            .child(
-                text(typographic(&chk.measured))
-                    .w(MEASURED_W)
-                    .font(MONO_SMALL)
-                    .color(p.text),
-            )
-            .child(limit_cell(&chk.limit, p).w(LIMIT_W));
+            .child(measured_cell(chk, p).w(measured_w))
+            .child(limit_cell(&chk.limit, p).wrap().w(LIMIT_W));
         if wide {
             line = line.child(
                 text(capitalised(chk.evidence.as_str()))
@@ -2775,10 +2789,41 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(rows)
 }
 
+/// What a check found. A fit shows the bore and, beside it, the gap its limit is about.
+fn measured_cell(chk: &CheckItem, p: &Palette) -> El {
+    let reading = Reading::of(&chk.measured);
+    let has_figure = reading.figure.contains(|c: char| c.is_ascii_digit());
+    let figure = if has_figure {
+        // Lines break between facts, never inside a date or between a number and its unit.
+        let kept = reading
+            .figure
+            .replace(' ', "\u{a0}")
+            .replace("·\u{a0}", "· ");
+        text(kept).font(MONO_SMALL).wrap_anywhere()
+    } else {
+        text(capitalised(&reading.figure)).font(META).wrap()
+    }
+    .color(p.text);
+    let Some(gap) = reading.gap else {
+        return figure;
+    };
+    let ink = match chk.severity {
+        Severity::Pass => p.text_muted,
+        severity => severity_color(severity, p),
+    };
+    row()
+        .flex_wrap()
+        .items_baseline()
+        .gap(1.0)
+        .child(figure.pr(9.0))
+        .child(text(format!("gap {gap}")).font(MONO_SMALL).color(ink))
+}
+
 /// Limits that are quantities line up in mono; limits that are sentences read in sans.
 fn limit_cell(limit: &str, p: &Palette) -> El {
     let limit = typographic(limit);
-    let is_quantity = limit.starts_with(['≤', '≥', '+', 'Ø', '−']);
+    let letters = limit.chars().filter(|c| c.is_alphabetic()).count();
+    let is_quantity = limit.starts_with(['≤', '≥', '+', 'Ø', '−']) && letters <= 12;
     text(limit)
         .font(if is_quantity { MONO_SMALL } else { META })
         .color(p.text_muted)
@@ -2813,11 +2858,12 @@ fn build_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
 fn plate_pane(s: &AppState, p: &Palette, width: f32, height: f32) -> El {
     const AXIS: f32 = 30.0;
     const PAD: f32 = 20.0;
-    let layer = &s.fab.active_layer;
-    let total = layer.total_layers.max(1);
-    // Header, axis labels and scrubber take their share; the plate keeps the rest, square.
+    const LEGEND_H: f32 = 26.0;
+    let layer = s.plate_layer();
+    let total = layer.total;
+    // Header, legend, axis labels and scrubber take their share; the plate keeps the rest, square.
     let size = (width - PAD * 2.0 - AXIS)
-        .min(height - 48.0 - 24.0 - 68.0 - 12.0)
+        .min(height - 48.0 - LEGEND_H - 24.0 - 68.0 - 12.0)
         .max(180.0)
         .floor();
     let [plate_w, plate_h] = s.fab.plate_mm;
@@ -2835,25 +2881,12 @@ fn plate_pane(s: &AppState, p: &Palette, width: f32, height: f32) -> El {
                 .items_baseline()
                 .child(measure(&format!("{:.2}", layer.z_mm), "mm", STAT, p))
                 .child(
-                    text(format!("Layer {} of {total}", layer.layer_index + 1))
+                    text(format!("Layer {} of {total}", layer.index + 1))
                         .font(BODY)
                         .color(p.text_muted),
                 ),
         )
-        .child(
-            text(format!(
-                "{} {}, {} overhanging",
-                layer.contour_count,
-                plural(layer.contour_count, "contour", "contours"),
-                match layer.overhang_segments {
-                    0 => "none".to_string(),
-                    1 => "1 segment".to_string(),
-                    n => format!("{n} segments"),
-                }
-            ))
-            .font(META)
-            .color(p.text_dim),
-        );
+        .child(text(layer_figures(s)).font(META).color(p.text_dim));
 
     let tick = |v: f32| text(format!("{v:.0}")).font(META_NUM).color(p.text_dim);
     let y_axis = el()
@@ -2886,6 +2919,7 @@ fn plate_pane(s: &AppState, p: &Palette, width: f32, height: f32) -> El {
         .fill(blend(p.bg, p.panel, if p.is_dark { 0.55 } else { 0.8 }))
         .border(1.0, p.border_strong)
         .child(canvas(plate_shape(s, size, p)).size(size, size))
+        .children(finished_parts(s, size, p))
         .children(loupe(s, size, p));
 
     let scrub = |key: &'static str, label: &'static str, delta: isize| {
@@ -2909,7 +2943,7 @@ fn plate_pane(s: &AppState, p: &Palette, width: f32, height: f32) -> El {
         .child(row().grow(1.0).min_w(0.0).px(6.0).child(slider(
             "layer_scrubber_track".to_string(),
             SliderLook {
-                frac: (layer.layer_index as f32 + 0.5) / total as f32,
+                frac: (layer.index as f32 + 0.5) / total as f32,
                 origin: None,
                 fill: p.text_muted,
             },
@@ -2933,14 +2967,112 @@ fn plate_pane(s: &AppState, p: &Palette, width: f32, height: f32) -> El {
         .min_h(0.0)
         .child(header)
         .child(
-            col()
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .center()
-                .child(col().child(row().child(y_axis).child(plate)).child(x_axis)),
+            col().grow(1.0).min_h(0.0).w_full().center().child(
+                col()
+                    .child(if size >= 420.0 {
+                        toolpath_legend(s, p, true).w(size).min_h(LEGEND_H).ml(AXIS)
+                    } else {
+                        // Not enough plate to line up with: borrow the width of the axis.
+                        toolpath_legend(s, p, false)
+                            .w(size + AXIS)
+                            .min_h(LEGEND_H)
+                            .pb(4.0)
+                    })
+                    .child(row().child(y_axis).child(plate))
+                    .child(x_axis),
+            ),
         )
         .child(scrubber)
+}
+
+/// What this layer amounts to: `10 contours, 14 s`.
+fn layer_figures(s: &AppState) -> String {
+    let assembled = &s.fab.active_layer;
+    let Some(tp) = &s.layer_toolpath else {
+        let count = assembled.contour_count;
+        return format!("{count} {}", plural(count, "contour", "contours"));
+    };
+    // Every closed contour starts at one seam.
+    let count = tp.seams.len();
+    let secs = tp.est_seconds.round().max(1.0) as u32;
+    let time = if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    };
+    let mut figures = format!("{count} {}, {time}", plural(count, "contour", "contours"));
+    // Overhangs are found on the assembled model, so they only speak for a plate layer at the
+    // same height.
+    if assembled.overhang_segments > 0 && (assembled.z_mm - tp.z_mm).abs() < 0.01 {
+        figures.push_str(", overhanging");
+    }
+    figures
+}
+
+/// Which colour is which, in the order a layer is read: walls, fill, then the marks. A kind this
+/// layer does not use keeps its place as an open ring, so nothing jumps while scrubbing.
+fn toolpath_legend(s: &AppState, p: &Palette, roomy: bool) -> El {
+    let inks = p.toolpath_inks();
+    let has = |kind: ToolpathKind| {
+        s.layer_toolpath
+            .as_ref()
+            .is_some_and(|tp| tp.moves.iter().any(|m| m.kind == kind))
+    };
+    let dot = |ink: Color, on: bool| {
+        let dot = el().size(7.0, 7.0).radius(3.5);
+        if on {
+            dot.fill(ink)
+        } else {
+            dot.border(1.0, ink)
+        }
+    };
+    let entry = |label: &'static str, mark: El, on: bool| {
+        row()
+            .key(format!("legend_{label}"))
+            .gap(6.0)
+            .items_center()
+            .child(mark)
+            .child(
+                text(label)
+                    .font(META)
+                    .color(if on { p.text_muted } else { p.text_dim }),
+            )
+            .help(if on {
+                format!("{label} on this layer")
+            } else {
+                format!("{label}: none on this layer")
+            })
+    };
+    let kind = |label: &'static str, ink: Color, kind: ToolpathKind| {
+        entry(label, dot(ink, has(kind)), has(kind))
+    };
+
+    let seams = s
+        .layer_toolpath
+        .as_ref()
+        .is_some_and(|tp| !tp.seams.is_empty());
+    let seam = canvas(seam_dot(Shape::new(), [4.5, 4.5], 4.0, p.accent, p).view_box(9.0, 9.0));
+    let zone =
+        canvas(exclusion_hatch(Shape::new(), [0.5, 0.5, 8.0, 8.0], 4.0, p).view_box(9.0, 9.0));
+
+    let mut legend = row()
+        .key("toolpath_legend")
+        .flex_wrap()
+        .items_center()
+        .gaps(3.0, if roomy { 14.0 } else { 9.0 })
+        .child(kind("Outer", inks.outer, ToolpathKind::OuterPerimeter))
+        .child(kind("G2/G3 arc", inks.arc, ToolpathKind::AnalyticBoreArc))
+        .child(kind("Inner", inks.inner, ToolpathKind::InnerPerimeter))
+        .child(kind("Infill", inks.infill, ToolpathKind::Infill));
+    if has(ToolpathKind::Support) {
+        legend = legend.child(kind("Support", inks.support, ToolpathKind::Support));
+    }
+    if s.gcode_show_travel {
+        legend = legend.child(kind("Travel", inks.travel, ToolpathKind::Travel));
+    }
+    legend
+        .child(entry("Seam", seam.size(9.0, 9.0), seams))
+        .child(entry("Exclusion", zone.size(9.0, 9.0), true))
 }
 
 /// The printed footprint: what the slicer would centre on the plate.
@@ -2958,7 +3090,7 @@ fn printed_bounds(s: &AppState) -> Aabb {
     }
 }
 
-/// Model millimetres to points inside a square viewport centred on the footprint (Y up).
+/// Millimetres to points inside a square viewport (Y up).
 #[derive(Clone, Copy)]
 struct PlateMap {
     center: [f32; 2],
@@ -2967,6 +3099,15 @@ struct PlateMap {
 }
 
 impl PlateMap {
+    /// The whole build plate, drawn `size` points wide.
+    fn of_bed(size: f32, plate_mm: [f32; 2]) -> Self {
+        Self {
+            center: [0.0, 0.0],
+            origin: [0.0, size],
+            scale: size / plate_mm[0].max(1.0),
+        }
+    }
+
     fn at(self, [x, y]: [f32; 2]) -> [f32; 2] {
         [
             self.origin[0] + (x - self.center[0]) * self.scale,
@@ -2976,8 +3117,13 @@ impl PlateMap {
 
     /// The footprint rectangle as `[x, y, w, h]`.
     fn rect(self, bounds: &Aabb) -> [f32; 4] {
-        let [x0, y1] = self.at([bounds.min.x, bounds.min.y]);
-        let [x1, y0] = self.at([bounds.max.x, bounds.max.y]);
+        self.span([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
+    }
+
+    /// A box given as `[min_x, min_y, max_x, max_y]`, as `[x, y, w, h]` on screen.
+    fn span(self, [min_x, min_y, max_x, max_y]: [f32; 4]) -> [f32; 4] {
+        let [x0, y1] = self.at([min_x, min_y]);
+        let [x1, y0] = self.at([max_x, max_y]);
         [x0, y0, x1 - x0, y1 - y0]
     }
 }
@@ -3007,6 +3153,32 @@ fn plate_shape(s: &AppState, size: f32, p: &Palette) -> Shape {
         mm += 10.0;
     }
 
+    // Bed exclusion zones (Bambu P1S front-left filament cutter & rear purge chute)
+    let exclusions: &[BedExclusionZone] = s
+        .plate_layout
+        .as_ref()
+        .map(|pl| pl.exclusion_zones.as_slice())
+        .unwrap_or(&s.slice_options.exclusion_zones);
+    shape = draw_exclusion_zones(shape, exclusions, size, sx, sy, p);
+
+    if let Some(tp) = &s.layer_toolpath {
+        let bed_map = PlateMap::of_bed(size, s.fab.plate_mm);
+        // One outline per part: solid enough while it prints, faint once this layer is above it.
+        let fits = s.plate_layout.as_ref().is_none_or(|plate| plate.fits);
+        for placed in s.plate_layout.iter().flat_map(|plate| &plate.placements) {
+            let ink = if !fits {
+                p.fail
+            } else if is_finished(s, tp, placed) {
+                p.text_dim.alpha(0.55)
+            } else {
+                p.text_muted
+            };
+            let [x, y, w, h] = bed_map.span(placed.bounds_xy);
+            shape = dashed_rect(shape, [x - 4.0, y - 4.0, w + 8.0, h + 8.0], ink);
+        }
+        return draw_toolpath_moves(shape, tp, bed_map, s.gcode_show_travel, None, p);
+    }
+
     let bounds = printed_bounds(s);
     if !bounds.is_valid() {
         return shape;
@@ -3024,6 +3196,253 @@ fn plate_shape(s: &AppState, size: f32, p: &Palette) -> Shape {
     };
     shape = dashed_rect(shape, [x - 4.0, y - 4.0, w + 8.0, h + 8.0], foot_ink);
     contours(shape, &s.fab.active_layer.segments, map, 1.4, p)
+}
+
+fn draw_exclusion_zones(
+    mut shape: Shape,
+    zones: &[BedExclusionZone],
+    size: f32,
+    sx: f32,
+    sy: f32,
+    p: &Palette,
+) -> Shape {
+    for ez in zones {
+        let x0 = (ez.min_xy[0] * sx).clamp(0.0, size);
+        let x1 = (ez.max_xy[0] * sx).clamp(0.0, size);
+        let y0 = (size - ez.max_xy[1] * sy).clamp(0.0, size);
+        let y1 = (size - ez.min_xy[1] * sy).clamp(0.0, size);
+        let w = x1 - x0;
+        let h = y1 - y0;
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
+        shape = exclusion_hatch(shape, [x0, y0, w, h], 8.0, p);
+    }
+    shape
+}
+
+/// No-go area: a faint red ground under 45° hatching. The legend draws the same thing small.
+fn exclusion_hatch(mut shape: Shape, [x0, y0, w, h]: [f32; 4], step: f32, p: &Palette) -> Shape {
+    let fill = p.fail.alpha(if p.is_dark { 0.13 } else { 0.09 });
+    let hatch = p.fail.alpha(if p.is_dark { 0.24 } else { 0.20 });
+    let border = p.fail.alpha(if p.is_dark { 0.38 } else { 0.34 });
+    let (x1, y1) = (x0 + w, y0 + h);
+    shape = shape.rect([x0, y0, w, h], fill);
+    let mut d = -h;
+    while d < w {
+        let ax = (x0 + d).max(x0);
+        let ay = y0 + (ax - (x0 + d));
+        let bx = (x0 + d + h).min(x1);
+        let by = y0 + (bx - (x0 + d));
+        if (bx - ax).hypot(by - ay) > 1.5 {
+            shape = shape.line([ax, ay], [bx, by], 0.85, LineCap::Butt, hatch);
+        }
+        d += step;
+    }
+    shape.stroke_styled(
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        true,
+        0.9,
+        StrokeStyle::new().with_cap(LineCap::Butt),
+        border,
+    )
+}
+
+/// Whether the layer on screen is above the top of this part.
+fn is_finished(s: &AppState, tp: &LayerToolpath, placed: &PlatePlacement) -> bool {
+    tp.z_mm > s.part_height_mm(placed.part_id)
+}
+
+/// An empty outline looks like a fault, so a part that is already done says so in its own.
+fn finished_parts(s: &AppState, size: f32, p: &Palette) -> Vec<El> {
+    let (Some(tp), Some(plate)) = (&s.layer_toolpath, &s.plate_layout) else {
+        return Vec::new();
+    };
+    let map = PlateMap::of_bed(size, s.fab.plate_mm);
+    let layer_h = s.slice_options.layer_height_mm.max(0.05);
+    plate
+        .placements
+        .iter()
+        .filter(|placed| is_finished(s, tp, placed))
+        .filter_map(|placed| {
+            let [x, y, w, h] = map.span(placed.bounds_xy);
+            let layers = (s.part_height_mm(placed.part_id) / layer_h).ceil();
+            let note = format!("Finished at layer {layers:.0}");
+            let widest = (placed.part_name.chars().count() as f32 * MONO_SMALL.size * MONO_ADVANCE)
+                .max(note.chars().count() as f32 * META.size * SANS_ADVANCE);
+            (widest + 12.0 <= w && h >= 40.0).then(|| {
+                col()
+                    .key(format!("finished_{}", placed.part_id))
+                    .absolute(x, y)
+                    .size(w, h)
+                    .center()
+                    .gap(3.0)
+                    .child(text(&placed.part_name).font(MONO_SMALL).color(p.text_muted))
+                    .child(text(note).font(META).color(p.text_dim))
+            })
+        })
+        .collect()
+}
+
+/// Where this layer puts plastic down, as `[min_x, min_y, max_x, max_y]` in plate millimetres.
+fn printed_area<'a>(moves: impl Iterator<Item = &'a ToolpathMove>) -> Option<[f32; 4]> {
+    let mut area: Option<[f32; 4]> = None;
+    for m in moves.filter(|m| m.kind != ToolpathKind::Travel) {
+        let r = m.width_mm * 0.5;
+        for [x, y] in [m.from, m.to] {
+            let [x0, y0, x1, y1] = area.unwrap_or([x, y, x, y]);
+            area = Some([x0.min(x - r), y0.min(y - r), x1.max(x + r), y1.max(y + r)]);
+        }
+    }
+    area
+}
+
+fn sample_arc_points(m: &ToolpathMove, map: PlateMap) -> Option<Vec<[f32; 2]>> {
+    let ij = m.arc_ij?;
+    let cx = m.from[0] + ij[0];
+    let cy = m.from[1] + ij[1];
+    let r = ij[0].hypot(ij[1]);
+    if r < 1e-4 {
+        return None;
+    }
+    let a_start = (m.from[1] - cy).atan2(m.from[0] - cx);
+    let a_end = (m.to[1] - cy).atan2(m.to[0] - cx);
+    let mut sweep = if m.clockwise {
+        a_start - a_end
+    } else {
+        a_end - a_start
+    };
+    if sweep <= 1e-4 {
+        sweep += std::f32::consts::TAU;
+    }
+    const SEGMENTS: usize = 24;
+    let mut pts = Vec::with_capacity(SEGMENTS + 1);
+    for k in 0..=SEGMENTS {
+        let t = k as f32 / SEGMENTS as f32;
+        let ang = if m.clockwise {
+            a_start - sweep * t
+        } else {
+            a_start + sweep * t
+        };
+        pts.push(map.at([cx + r * ang.cos(), cy + r * ang.sin()]));
+    }
+    Some(pts)
+}
+
+/// Draws a layer's moves as beads of their real width, so neighbouring walls stay separate lines
+/// as soon as there are pixels for it. `window` limits the work to what a detail shows.
+fn draw_toolpath_moves(
+    mut shape: Shape,
+    tp: &LayerToolpath,
+    map: PlateMap,
+    show_travel: bool,
+    window: Option<[f32; 4]>,
+    p: &Palette,
+) -> Shape {
+    let inks = p.toolpath_inks();
+    let visible = |m: &ToolpathMove| {
+        let Some([x0, y0, x1, y1]) = window else {
+            return true;
+        };
+        // An arc bows out past its end points, at most by its diameter.
+        let bow = m.arc_ij.map_or(0.0, |[i, j]| i.hypot(j) * 2.0) + m.width_mm;
+        m.from[0].max(m.to[0]) + bow >= x0
+            && m.from[0].min(m.to[0]) - bow <= x1
+            && m.from[1].max(m.to[1]) + bow >= y0
+            && m.from[1].min(m.to[1]) - bow <= y1
+    };
+    let bead = |m: &ToolpathMove, min: f32| (m.width_mm * map.scale * 0.70).max(min);
+    let style = StrokeStyle::new()
+        .with_cap(LineCap::Round)
+        .with_join(LineJoin::Round);
+
+    // Back to front, so what matters most to a fit ends up on top.
+    for (kind, min_width) in [
+        (ToolpathKind::Travel, 0.75),
+        (ToolpathKind::Support, 0.85),
+        (ToolpathKind::Infill, 0.85),
+        (ToolpathKind::InnerPerimeter, 0.85),
+        (ToolpathKind::OuterPerimeter, 1.3),
+        (ToolpathKind::AnalyticBoreArc, 1.7),
+    ] {
+        if kind == ToolpathKind::Travel && !show_travel {
+            continue;
+        }
+        let ink = toolpath_ink(kind, &inks);
+        // Moves that follow on from each other stroke as one line, with one join between them.
+        let mut run: Vec<[f32; 2]> = Vec::new();
+        let mut run_width = 0.0_f32;
+        let mut tail = [f32::NAN; 2];
+        let mut flush = |run: &mut Vec<[f32; 2]>, width: f32| {
+            if run.len() > 1 {
+                let points = std::mem::take(run);
+                shape = std::mem::take(&mut shape).stroke_styled(
+                    points,
+                    false,
+                    width,
+                    style.clone(),
+                    ink,
+                );
+            }
+            run.clear();
+        };
+        for m in tp.moves.iter().filter(|m| m.kind == kind && visible(m)) {
+            let width = if kind == ToolpathKind::Travel {
+                min_width
+            } else {
+                bead(m, min_width)
+            };
+            let follows = (m.from[0] - tail[0]).hypot(m.from[1] - tail[1]) < 1e-3
+                && (width - run_width).abs() < 0.05;
+            if !follows {
+                flush(&mut run, run_width);
+                run.push(map.at(m.from));
+                run_width = width;
+            }
+            match sample_arc_points(m, map) {
+                Some(arc) => run.extend(arc.into_iter().skip(1)),
+                None => run.push(map.at(m.to)),
+            }
+            tail = m.to;
+        }
+        flush(&mut run, run_width);
+    }
+
+    let radius = (map.scale * 0.42).clamp(2.3, 4.6);
+    for seam in &tp.seams {
+        let ink = if seam.protected_avoided {
+            p.pass
+        } else {
+            p.accent
+        };
+        shape = seam_dot(shape, map.at(seam.pos), radius, ink, p);
+    }
+    shape
+}
+
+fn toolpath_ink(kind: ToolpathKind, inks: &ToolpathInks) -> Color {
+    match kind {
+        ToolpathKind::OuterPerimeter => inks.outer,
+        ToolpathKind::AnalyticBoreArc => inks.arc,
+        ToolpathKind::InnerPerimeter => inks.inner,
+        ToolpathKind::Infill => inks.infill,
+        ToolpathKind::Support => inks.support,
+        ToolpathKind::Travel => inks.travel,
+    }
+}
+
+/// Where a contour starts and ends: an inked dot in a ring that lifts it off the wall beneath.
+fn seam_dot(shape: Shape, [x, y]: [f32; 2], radius: f32, ink: Color, p: &Palette) -> Shape {
+    let disc = |shape: Shape, r: f32, ink: Color| {
+        shape.rounded_rect([x - r, y - r, r * 2.0, r * 2.0], r, ink)
+    };
+    // Large enough to sit across a wall, it also needs a gap around it to stay a separate mark.
+    let shape = if radius > 4.0 {
+        disc(shape, radius + 1.2, p.panel)
+    } else {
+        shape
+    };
+    disc(disc(shape, radius, p.text), radius * 0.56, ink)
 }
 
 fn dashed_rect(shape: Shape, [x, y, w, h]: [f32; 4], ink: Color) -> Shape {
@@ -3151,80 +3570,254 @@ fn straighten(points: Vec<[f32; 2]>, closed: bool) -> Vec<[f32; 2]> {
     if out.len() < 3 && closed { points } else { out }
 }
 
-/// A magnified detail of the footprint in the empty upper plate. Small parts sit in a few square
-/// centimetres of a 256 mm plate, so the plate alone can't show whether a contour is right.
+/// Narrowest lens that still carries its caption.
+const LENS_MIN_W: f32 = 232.0;
+
+/// What the detail lens looks at, in plate millimetres.
+struct Detail {
+    window: [f32; 4],
+    scale: f32,
+    /// What the caption measures: the whole print on this layer, or the part of it in view.
+    size: [f32; 2],
+    /// The bore in view, when the lens closes in on one instead of showing the whole layer.
+    face: Option<String>,
+}
+
+impl Detail {
+    /// Chooses the view for a lens of at most `room` points. The whole layer, if that comes out
+    /// large enough to tell walls apart; otherwise the corner of a part and the bore inside it,
+    /// where arcs, walls, fill and seams all meet.
+    fn choose(
+        tp: &LayerToolpath,
+        placed: &[PlatePlacement],
+        plate_scale: f32,
+        room: [f32; 2],
+    ) -> Option<Self> {
+        const MARGIN: f32 = 1.0;
+        const WHOLE: f32 = 2.4;
+        const CLOSEST: f32 = 6.0;
+        let grow = |[x0, y0, x1, y1]: [f32; 4], by: f32| [x0 - by, y0 - by, x1 + by, y1 + by];
+        let fit = |[x0, y0, x1, y1]: [f32; 4]| (room[0] / (x1 - x0)).min(room[1] / (y1 - y0));
+
+        let printed = printed_area(tp.moves.iter())?;
+        let all = grow(printed, MARGIN);
+        let scale = fit(all).min(plate_scale * CLOSEST);
+        if scale >= plate_scale * WHOLE {
+            return Some(Self {
+                window: all,
+                scale,
+                size: [printed[2] - printed[0], printed[3] - printed[1]],
+                face: None,
+            });
+        }
+
+        // A part with bores on this layer before one without, then from the left.
+        let inside = |[x0, y0, x1, y1]: [f32; 4], m: &ToolpathMove| {
+            (x0..=x1).contains(&m.from[0]) && (y0..=y1).contains(&m.from[1])
+        };
+        let bore_in = |part: [f32; 4]| {
+            tp.moves
+                .iter()
+                .filter(|m| m.kind == ToolpathKind::AnalyticBoreArc && inside(part, m))
+                .filter_map(|m| {
+                    let [i, j] = m.arc_ij?;
+                    let (center, r) = ([m.from[0] + i, m.from[1] + j], i.hypot(j));
+                    let away = (center[0] - part[0]).hypot(center[1] - part[3]);
+                    Some((away, center, r, m.face_path.clone()))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let (part, bore) = placed
+            .iter()
+            .filter_map(|p| printed_area(tp.moves.iter().filter(|m| inside(p.bounds_xy, m))))
+            .map(|part| (part, bore_in(part)))
+            .min_by(|(a, a_bore), (b, b_bore)| {
+                (a_bore.is_none().cmp(&b_bore.is_none())).then(a[0].total_cmp(&b[0]))
+            })?;
+        let corner = [part[0], part[3]];
+
+        let limits = (plate_scale * 3.0, plate_scale * CLOSEST);
+        // The boss around a bore is a few walls thick, and belongs in the picture with it.
+        const BOSS: f32 = 1.4;
+        let (mut focus, face) = match bore {
+            Some((_, [cx, cy], r, face)) => {
+                let reach = r + BOSS;
+                let bore = [cx - reach, cy - reach, cx + reach, cy + reach];
+                let with_corner = [
+                    corner[0].min(bore[0]),
+                    bore[1],
+                    bore[2],
+                    corner[1].max(bore[3]),
+                ];
+                let focus = if fit(grow(with_corner, MARGIN)) >= limits.0 {
+                    with_corner
+                } else {
+                    bore
+                };
+                (focus, face)
+            }
+            None => {
+                let reach = room[1] / (plate_scale * 4.5) - MARGIN * 2.0;
+                (
+                    [corner[0], corner[1] - reach, corner[0] + reach, corner[1]],
+                    None,
+                )
+            }
+        };
+        focus = grow(focus, MARGIN);
+        let scale = fit(focus).clamp(limits.0, limits.1);
+        // Fill the lens from the focus towards the middle of the part.
+        let lens_w = (room[1] * 2.2).max(LENS_MIN_W).min(room[0]);
+        let (w, h) = (lens_w / scale, room[1] / scale);
+        Some(Self {
+            window: [focus[0], focus[3] - h, focus[0] + w, focus[3]],
+            scale,
+            size: [w, h],
+            face,
+        })
+    }
+}
+
+/// A magnified detail in the empty upper plate. Small parts sit in a few square centimetres of a
+/// 256 mm plate, so the plate alone can't show whether a toolpath is right.
 fn loupe(s: &AppState, size: f32, p: &Palette) -> Vec<El> {
     const INSET: f32 = 16.0;
-    let bounds = printed_bounds(s);
-    if !bounds.is_valid() || !s.fab.fits_plate {
+    const CAPTION: f32 = 26.0;
+    let (Some(tp), Some(plate)) = (&s.layer_toolpath, &s.plate_layout) else {
         return Vec::new();
-    }
-    let plate_scale = size / s.fab.plate_mm[0].max(1.0);
-    let (w_mm, h_mm) = (bounds.size().x.max(1.0), bounds.size().y.max(1.0));
-    let foot_top = size * 0.5 - h_mm * plate_scale * 0.5 - 4.0;
-    let caption = 26.0;
-    let room = [size - INSET * 4.0, foot_top - INSET * 3.5 - caption];
-    let scale = (room[0] / w_mm).min(room[1] / h_mm).min(plate_scale * 5.0);
-    if scale < plate_scale * 1.5 {
-        return Vec::new();
-    }
-
-    let (w, h) = (
-        (w_mm * scale + INSET * 2.0).round(),
-        (h_mm * scale + INSET * 1.5 + caption).round(),
-    );
-    let (left, top) = (((size - w) * 0.5).round(), INSET);
-    let map = PlateMap {
-        center: [bounds.center().x, bounds.center().y],
-        origin: [w * 0.5, INSET + h_mm * scale * 0.5],
-        scale,
     };
-    let half_foot = w_mm * plate_scale * 0.5 + 4.0;
-    let (cx, box_bottom) = (size * 0.5, top + h);
-    let leader = p.text.alpha(0.22);
-    let leaders = Shape::new()
-        .line(
-            [left + 8.0, box_bottom],
-            [cx - half_foot, foot_top],
-            1.0,
-            LineCap::Butt,
-            leader,
-        )
-        .line(
-            [left + w - 8.0, box_bottom],
-            [cx + half_foot, foot_top],
-            1.0,
-            LineCap::Butt,
-            leader,
-        );
+    if !plate.fits || plate.placements.is_empty() {
+        return Vec::new();
+    }
+    let bed = PlateMap::of_bed(size, s.fab.plate_mm);
+    // Between the strip kept clear along the back edge and the first part.
+    let back = plate
+        .exclusion_zones
+        .iter()
+        .filter(|zone| zone.max_xy[0] - zone.min_xy[0] > plate.plate_mm[0] * 0.5)
+        .map(|zone| bed.at(zone.min_xy)[1])
+        .filter(|&y| y < size * 0.5)
+        .fold(0.0, f32::max);
+    let parts_top = plate
+        .placements
+        .iter()
+        .map(|placed| bed.span(placed.bounds_xy)[1])
+        .fold(size, f32::min);
+    let top = (back + 11.0).round();
+    let room = [
+        size - INSET * 2.0,
+        (parts_top - 4.0 - 18.0 - top - CAPTION).min(size * 0.36),
+    ];
+    if room[1] < 52.0 {
+        return Vec::new();
+    }
+    let Some(detail) = Detail::choose(tp, &plate.placements, bed.scale, room) else {
+        return Vec::new();
+    };
 
-    let drawing = contours(Shape::new(), &s.fab.active_layer.segments, map, 1.6, p);
+    let [x0, y0, x1, y1] = detail.window;
+    let (w, h) = (
+        ((x1 - x0) * detail.scale)
+            .max(LENS_MIN_W.min(room[0]))
+            .round(),
+        ((y1 - y0) * detail.scale).round(),
+    );
+    let left = ((size - w) * 0.5).round();
+    let map = PlateMap {
+        center: [(x0 + x1) * 0.5, (y0 + y1) * 0.5],
+        origin: [w * 0.5, h * 0.5],
+        scale: detail.scale,
+    };
+    // The lens may be wider than what it was asked to show; draw whatever it covers.
+    let half = [w * 0.5 / detail.scale, h * 0.5 / detail.scale];
+    let covered = [
+        map.center[0] - half[0],
+        map.center[1] - half[1],
+        map.center[0] + half[0],
+        map.center[1] + half[1],
+    ];
+
+    let bottom = top + h + CAPTION;
+    // The leaders end on a frame around what the lens shows, or on a part's own outline when that
+    // is the same thing: two lines a hair apart would only look like a mistake.
+    let outlined = plate.placements.iter().find(|placed| {
+        let sides = placed.bounds_xy.iter().zip(&detail.window);
+        sides.into_iter().all(|(a, b)| (a - b).abs() < 1.6)
+    });
+    let mut leaders = Shape::new();
+    let [fx, fy, fw, _] = match outlined {
+        Some(placed) => {
+            let [x, y, w, h] = bed.span(placed.bounds_xy);
+            [x - 4.0, y - 4.0, w + 8.0, h + 8.0]
+        }
+        None => {
+            let [x, y, w, h] = bed.span(detail.window);
+            leaders = leaders
+                .rect([x, y, w, h], p.text.alpha(0.05))
+                .stroke_styled(
+                    vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+                    true,
+                    1.0,
+                    StrokeStyle::new().with_join(LineJoin::Miter),
+                    p.text.alpha(0.55),
+                );
+            [x, y, w, h]
+        }
+    };
+    for (from, to) in [(left + 7.0, fx), (left + w - 7.0, fx + fw)] {
+        leaders = leaders.line(
+            [from, bottom],
+            [to, fy],
+            1.0,
+            LineCap::Butt,
+            p.text.alpha(0.24),
+        );
+    }
+
+    let drawing = draw_toolpath_moves(Shape::new(), tp, map, s.gcode_show_travel, Some(covered), p);
+    let size_mm = format!("{:.1} × {:.1} mm", detail.size[0], detail.size[1]);
+    // A narrow lens names the bore rather than its own size.
+    let named = detail
+        .face
+        .as_ref()
+        .map_or(0, |face| face.chars().count() + 2);
+    let caption_w = (named + size_mm.chars().count()) as f32 * MONO_SMALL.size * MONO_ADVANCE;
+    let show_size = named == 0 || caption_w + 110.0 <= w;
+    let mut title = row().gap(8.0).items_baseline().child(
+        text(format!("Detail {:.1}×", detail.scale / bed.scale))
+            .font(META)
+            .color(p.text_dim),
+    );
+    if let Some(face) = &detail.face {
+        title = title.child(face_path(face, p));
+    }
+    let radius = p.rounded(1.2);
     vec![
         canvas(leaders).absolute(0.0, 0.0).size(size, size),
         col()
             .key("layer_loupe")
             .absolute(left, top)
-            .size(w, h)
-            .radius(p.rounded(1.2))
-            .continuous_corners()
+            .size(w, h + CAPTION)
+            .radius(radius)
             .fill(p.panel)
-            .border(1.0, p.border)
+            .border(1.0, p.border_strong)
             .shadow(6.0, 20.0, p.shadow)
-            .child(canvas(drawing).absolute(0.0, 0.0).size(w, h))
+            .child(
+                el().size(w, h)
+                    .clip_rounded(radius)
+                    .child(canvas(drawing).absolute(0.0, 0.0).size(w, h)),
+            )
             .child(
                 row()
-                    .pin(Some(12.0), None, Some(12.0), Some(7.0))
-                    .justify_between()
+                    .w_full()
+                    .h(CAPTION)
+                    .px(12.0)
                     .items_center()
-                    .child(
-                        text(format!("Detail {:.1}×", scale / plate_scale))
-                            .font(META)
-                            .color(p.text_dim),
-                    )
-                    .child(
-                        text(format!("{w_mm:.1} × {h_mm:.1} mm"))
-                            .font(MONO_SMALL)
-                            .color(p.text_muted),
+                    .justify_between()
+                    .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
+                    .child(title)
+                    .children(
+                        show_size.then(|| text(size_mm).font(MONO_SMALL).color(p.text_muted)),
                     ),
             ),
     ]
@@ -3292,28 +3885,111 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         );
 
     let export = |key: &'static str, label: &'static str, help: &'static str, fmt: &'static str| {
-        let primary = fmt == "step";
-        let button = if primary {
-            soft_button(key, p).fill(p.text).hover_brightness(1.08)
-        } else {
-            soft_button(key, p)
-        };
-        button
+        soft_button(key, p)
             .w(0.0)
-            .grow(if primary { 1.4 } else { 1.0 })
-            .h(32.0)
+            .grow(1.0)
+            .h(30.0)
             .help(help)
             .on_press(move |st: &mut AppState| {
                 if let Err(err) = st.export_artifact(fmt) {
                     st.status_toast = Some(format!("{label} export failed: {err}"));
                 }
             })
+            .child(text(label).font(LABEL).color(p.text))
+    };
+
+    let pattern = |key: &'static str, label: &'static str, pattern: InfillPattern| {
+        let active = s.slice_options.infill_pattern == pattern;
+        pill_button(key, active, p)
+            .h(24.0)
+            .px(11.0)
+            .help(format!("{label} infill"))
+            .on_press(move |st: &mut AppState| st.set_infill_pattern(pattern))
             .child(
                 text(label)
-                    .font(LABEL)
-                    .color(if primary { p.bg } else { p.text }),
+                    .font(META_STRONG)
+                    .color(if active { p.text } else { p.text_muted }),
             )
     };
+    let controls = row()
+        .key("slicer_controls")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            segmented("infill_pattern_toggle", p)
+                .child(pattern("infill_gyroid_btn", "Gyroid", InfillPattern::Gyroid))
+                .child(pattern("infill_grid_btn", "Grid", InfillPattern::Grid)),
+        )
+        .child(
+            row()
+                .gap(if frame.compact { 2.0 } else { 6.0 })
+                .mr(-8.0)
+                .child(switch(
+                    "toggle_supports_btn",
+                    "Supports",
+                    "Print supports under overhangs. They are part of the exported G-code; this preview does not draw them.",
+                    s.slice_options.supports,
+                    p,
+                    AppState::toggle_supports,
+                ))
+                .child(switch(
+                    "toggle_travel_btn",
+                    "Travel",
+                    "Show moves made without printing",
+                    s.gcode_show_travel,
+                    p,
+                    AppState::toggle_gcode_travel,
+                )),
+        );
+
+    let primary = soft_button("export_gcode_btn", p)
+        .fill(p.text)
+        .hover_brightness(1.08)
+        .w_full()
+        .h(34.0)
+        .help("Slice every layer and export Bambu or Klipper G-code")
+        .on_press(|st: &mut AppState| {
+            if let Err(err) = st.export_gcode() {
+                st.status_toast = Some(format!("G-code export failed: {err}"));
+            }
+        })
+        .child(text("Export G-code").font(LABEL).color(p.bg));
+    let formats = row()
+        .key("export_formats")
+        .w_full()
+        .gap(6.0)
+        .child(export(
+            "export_step_btn",
+            "STEP",
+            "Exact solid for other CAD tools",
+            "step",
+        ))
+        .child(export(
+            "export_3mf_btn",
+            "3MF",
+            "Mesh for another slicer",
+            "3mf",
+        ))
+        .child(export(
+            "export_stl_btn",
+            "STL",
+            "Plain triangle mesh",
+            "stl",
+        ))
+        .child(
+            soft_button("export_bom_btn", p)
+                .w(0.0)
+                .grow(1.0)
+                .h(30.0)
+                .help("Bill of materials as TOML")
+                .on_press(|st: &mut AppState| {
+                    if let Err(err) = st.export_bom_file("toml") {
+                        st.status_toast = Some(format!("BOM export failed: {err}"));
+                    }
+                })
+                .child(text("BOM").font(LABEL).color(p.text)),
+        );
 
     col()
         .key("build_summary_pane")
@@ -3344,28 +4020,67 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(
             row()
                 .w_full()
-                .mt(24.0)
-                .gap(8.0)
-                .child(export(
-                    "export_step_btn",
-                    "Export STEP",
-                    "Exact solid for other CAD tools",
-                    "step",
-                ))
-                .child(export(
-                    "export_3mf_btn",
-                    "3MF",
-                    "Mesh for the slicer",
-                    "3mf",
-                ))
-                .child(export(
-                    "export_stl_btn",
-                    "STL",
-                    "Plain triangle mesh",
-                    "stl",
-                )),
+                .h(44.0)
+                .mt(14.0)
+                .gap(12.0)
+                .items_center()
+                .justify_between()
+                .child(text("G-code").font(TITLE).color(p.text))
+                .child(gcode_verdict(s, p)),
         )
-        .child(bill_of_materials(s, p, frame).mt(28.0))
+        .child(controls)
+        .child(primary.mt(14.0))
+        .child(formats.mt(6.0))
+        .child(bill_of_materials(s, p, frame).mt(24.0))
+}
+
+/// What the G-code oracle has checked so far, scope first: one good layer is not a good build.
+fn gcode_verdict(s: &AppState, p: &Palette) -> El {
+    let strip = row()
+        .key("gcode_oracle_summary")
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center();
+    let (scope, help, oracle) = if let Some(oracle) = &s.build_oracle {
+        (
+            "Build".to_string(),
+            "Every exported layer was checked",
+            oracle,
+        )
+    } else if let Some(oracle) = &s.gcode_oracle {
+        (
+            format!("Layer {}", s.plate_layer().index + 1),
+            "Only this layer was checked. Export the G-code to check the whole build",
+            oracle,
+        )
+    } else {
+        return strip.child(text("Not sliced yet").font(META).color(p.text_dim));
+    };
+    let (severity, ink) = if oracle.passed {
+        (Severity::Pass, p.text_muted)
+    } else {
+        (Severity::Fail, p.fail)
+    };
+    let errors = oracle.errors.len();
+    let mut facts = Vec::new();
+    if oracle.g2_g3_arcs > 0 {
+        facts.push(format!(
+            "{} G2/G3 {}",
+            thousands(oracle.g2_g3_arcs as f32, 0),
+            plural(oracle.g2_g3_arcs, "arc", "arcs")
+        ));
+    }
+    facts.push(format!("{errors} {}", plural(errors, "error", "errors")));
+    strip
+        .help(help)
+        .child(severity_glyph(severity, 13.0, p))
+        .child(
+            row()
+                .gap(7.0)
+                .items_baseline()
+                .child(text(scope).font(META_STRONG).color(p.text))
+                .child(text(facts.join(" · ")).font(MONO_SMALL).color(ink)),
+        )
 }
 
 fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
@@ -3516,6 +4231,45 @@ fn soft_button(key: impl Into<String>, p: &Palette) -> El {
         .fill(p.raised)
         .hover(p.text.alpha(0.06))
         .press(p.text.alpha(0.10))
+}
+
+/// A labelled on/off setting. The switch itself is neutral: the accent is for unsaved edits.
+fn switch(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    on: bool,
+    p: &Palette,
+    action: impl Fn(&mut AppState) + 'static,
+) -> El {
+    const W: f32 = 22.0;
+    const H: f32 = 13.0;
+    let (track, knob, at) = if on {
+        (p.text_muted, p.sidebar, W - H)
+    } else {
+        (
+            p.text.alpha(if p.is_dark { 0.16 } else { 0.20 }),
+            p.panel,
+            0.0,
+        )
+    };
+    let knob = if on || !p.is_dark { knob } else { p.text_dim };
+    let mark = Shape::new()
+        .rounded_rect([0.0, 0.0, W, H], H * 0.5, track)
+        .rounded_rect([at + 2.0, 2.0, H - 4.0, H - 4.0], H * 0.5 - 2.0, knob);
+    quiet_button(key, p)
+        .h(28.0)
+        .px(8.0)
+        .gap(7.0)
+        .label(format!("{label}: {}", if on { "on" } else { "off" }))
+        .help(help)
+        .on_press(action)
+        .child(
+            text(label)
+                .font(META_STRONG)
+                .color(if on { p.text } else { p.text_muted }),
+        )
+        .child(canvas(mark.view_box(W, H)).size(W, H))
 }
 
 /// One segment of a segmented control. The active one lifts off its well; none uses the accent.
@@ -3917,36 +4671,107 @@ fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 { one } else { many }
 }
 
-/// Sets engine strings properly: real minus signs, spelled-out ranges and dates.
+/// Sets engine strings properly: real minus signs, ranges, dates, and one clash but two clashes.
 fn typographic(raw: &str) -> String {
-    let words: Vec<String> = raw
-        .split(' ')
-        .map(|word| {
-            let bare = word.trim_end_matches([',', '.', ';', ')']);
-            if is_iso_date(bare) {
-                return format!("{}{}", pretty_date(bare), &word[bare.len()..]);
-            }
-            let ranged = match word.split_once("..") {
-                Some((from, to)) if !from.is_empty() && !to.is_empty() => {
-                    format!("{from} to {to}")
-                }
-                _ => word.to_string(),
+    let mut count: Option<&str> = None;
+    let mut words: Vec<String> = Vec::new();
+    for word in raw.split(' ') {
+        let bare = word.trim_end_matches([',', '.', ';', ')']);
+        if is_iso_date(bare) {
+            words.push(format!("{}{}", pretty_date(bare), &word[bare.len()..]));
+            continue;
+        }
+        if !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
+            count = Some(word);
+        }
+        if let Some((stem, ending)) = ["(es)", "(s)"]
+            .iter()
+            .find_map(|ending| Some((word.split_once(ending)?, *ending)))
+        {
+            let ending = if count == Some("1") {
+                ""
+            } else {
+                ending.trim_matches(['(', ')'])
             };
-            let mut out = String::with_capacity(ranged.len() + 2);
-            let chars: Vec<char> = ranged.chars().collect();
-            for (i, ch) in chars.iter().enumerate() {
-                let opens = i == 0 || matches!(chars[i - 1], '(' | ' ' | '±');
-                let numeric = chars.get(i + 1).is_some_and(char::is_ascii_digit);
-                out.push(if *ch == '-' && opens && numeric {
-                    '−'
+            words.push(format!("{}{ending}{}", stem.0, stem.1));
+            continue;
+        }
+        let ranged = match word.split_once("..") {
+            // A dash between signed numbers would read as another sign, so those say "to".
+            Some((from, to))
+                if !from.is_empty() && to.starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                if from.starts_with(['+', '-']) {
+                    format!("{from} to {to}")
                 } else {
-                    *ch
-                });
+                    format!("{from}–{to}")
+                }
             }
-            out
-        })
-        .collect();
+            Some((from, to)) if !from.is_empty() && !to.is_empty() => format!("{from} to {to}"),
+            _ => word.to_string(),
+        };
+        let mut out = String::with_capacity(ranged.len() + 2);
+        let chars: Vec<char> = ranged.chars().collect();
+        for (i, ch) in chars.iter().enumerate() {
+            let opens = i == 0 || matches!(chars[i - 1], '(' | '[' | ' ' | '±');
+            let numeric = chars.get(i + 1).is_some_and(char::is_ascii_digit);
+            out.push(if *ch == '-' && opens && numeric {
+                '−'
+            } else {
+                *ch
+            });
+        }
+        words.push(out);
+    }
     words.join(" ")
+}
+
+/// A fit result taken apart: the bore a caliper would find, and the gap the limit is about.
+#[derive(Debug, PartialEq, Eq)]
+struct Reading {
+    figure: String,
+    gap: Option<String>,
+}
+
+impl Reading {
+    /// Reads `Ø21.80..21.83 mm ([-0.205, -0.166] mm)`; anything without a gap is all figure.
+    fn of(raw: &str) -> Self {
+        let whole = || Self {
+            figure: typographic(raw),
+            gap: None,
+        };
+        let Some((figure, note)) = raw
+            .strip_suffix(')')
+            .and_then(|raw| raw.split_once(" mm ("))
+        else {
+            return whole();
+        };
+        let note = note.trim_end_matches(" gap").trim_end_matches(" mm");
+        let bounds = note.trim_matches(['[', ']']).split(", ");
+        let Ok(bounds) = bounds.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>() else {
+            return whole();
+        };
+        let gap = match bounds[..] {
+            [gap] => signed(gap),
+            // Rounded outwards, so the range shown never looks safer than the one measured.
+            [low, high] => format!(
+                "{} to {}",
+                signed((low * 100.0 + 1e-6).floor() / 100.0),
+                signed((high * 100.0 - 1e-6).ceil() / 100.0)
+            ),
+            _ => return whole(),
+        };
+        Self {
+            figure: typographic(&format!("{figure} mm")),
+            gap: Some(format!("{gap} mm")),
+        }
+    }
+}
+
+/// `-0.21` → `−0.21`, `0.05` → `+0.05`.
+fn signed(value: f64) -> String {
+    let sign = if value < -0.004 { '−' } else { '+' };
+    format!("{sign}{:.2}", value.abs())
 }
 
 fn is_iso_date(word: &str) -> bool {
@@ -3979,11 +4804,17 @@ fn pretty_date(iso: &str) -> String {
     }
 }
 
-/// Everything up to and including the first number and its unit: `Ø4.00 mm printed` → `Ø4.00 mm`.
+/// Everything up to and including the first number, or range of them, and its unit:
+/// `Ø4.00 mm printed` → `Ø4.00 mm`, `+0.04 to +0.24 mm wide` → `+0.04 to +0.24 mm`.
 fn leading_quantity(measured: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut seen_number = false;
     for word in measured.split(' ') {
+        if word == "to" && seen_number {
+            out.push(word);
+            seen_number = false;
+            continue;
+        }
         if seen_number && (word.starts_with('(') || word == "·") {
             break;
         }
@@ -4015,6 +4846,22 @@ fn fit_measure(raw: &str, size: f32, budget: f32) -> String {
         .into_iter()
         .find(|s| fits(s))
         .unwrap_or(quantity)
+}
+
+/// What a check that needs attention shows in a narrow row: the number its limit is about, so the
+/// two lines can be compared. For a fit that is the gap, for a clash the count.
+fn failing_measure(chk: &CheckItem, size: f32, budget: f32) -> String {
+    if let Some(gap) = Reading::of(&chk.measured).gap {
+        return gap;
+    }
+    let shown = fit_measure(&chk.measured, size, budget);
+    let facts = typographic(&chk.measured);
+    match facts.rsplit_once(" · ") {
+        Some((_, clashes)) if chk.code == DiagnosticCode::Clash && !shown.contains(clashes) => {
+            clashes.to_string()
+        }
+        _ => shown,
+    }
 }
 
 /// `1234.5` → `1 234.5`, with a thin space so digits still align.
@@ -4131,7 +4978,7 @@ mod tests {
             for size in [(960.0, 640.0), (1160.0, 720.0), (1280.0, 800.0)] {
                 for tab in Tab::ALL {
                     let rt = desk(sample, size, |st| {
-                        st.tab = tab;
+                        st.set_tab(tab);
                         let spec = st.doc.params[0].clone();
                         st.set_param(&spec.name, spec.max);
                     });
@@ -4178,6 +5025,10 @@ mod tests {
             typographic("shrink -0.14 mm · 2026-12-20"),
             "shrink −0.14 mm · 20 Dec 2026"
         );
+        assert_eq!(typographic("Ø3.85..4.15 mm"), "Ø3.85–4.15 mm");
+        assert_eq!(typographic("+7.12 mm · 1 clash(es)"), "+7.12 mm · 1 clash");
+        assert_eq!(typographic("12 clash(es)"), "12 clashes");
+        assert_eq!(typographic("0 unit error(s)"), "0 unit errors");
         assert_eq!(typographic("608-2RS seat"), "608-2RS seat");
         assert_eq!(typographic("Ø22.06 mm (-0.19 mm)"), "Ø22.06 mm (−0.19 mm)");
     }
@@ -4190,6 +5041,295 @@ mod tests {
         assert_eq!(fit_measure("Ø4.00 mm printed", 10.0, 60.0), "Ø4.00 mm");
         assert_eq!(fit_measure("4 parts · 27.9 cm³", 10.0, 60.0), "4 parts");
         assert_eq!(fit_measure("87° max", 10.0, 20.0), "87°");
+        // A range is one quantity: it never stops at "Ø4.00 to".
+        let raw = "Ø4.00..4.04 mm printed";
+        assert_eq!(fit_measure(raw, 10.0, 100.0), "Ø4.00–4.04 mm");
+        assert_eq!(
+            leading_quantity("+0.04 to +0.24 mm wide"),
+            "+0.04 to +0.24 mm"
+        );
+    }
+
+    #[test]
+    fn a_fit_is_read_as_a_bore_and_its_gap() {
+        let read = |raw: &str| {
+            let Reading { figure, gap } = Reading::of(raw);
+            (figure, gap.unwrap_or_default())
+        };
+        let pair = |figure: &str, gap: &str| (figure.to_string(), gap.to_string());
+        assert_eq!(
+            read("Ø21.80..21.83 mm ([-0.205, -0.166] mm)"),
+            pair("Ø21.80–21.83 mm", "−0.21 to −0.16 mm"),
+        );
+        // 0.039 misses a +0.04 limit, so it must not be rounded into meeting it.
+        assert_eq!(
+            read("Ø22.04..22.08 mm ([+0.039, +0.241] mm)").1,
+            "+0.03 to +0.25 mm"
+        );
+        assert_eq!(
+            read("Ø3.29..3.40 mm ([+0.290, +0.400] mm)").1,
+            "+0.29 to +0.40 mm"
+        );
+        assert_eq!(read("Ø6.5 mm (+0.66 mm gap)"), pair("Ø6.5 mm", "+0.66 mm"));
+        assert_eq!(
+            read("Ø4.00..4.04 mm printed"),
+            pair("Ø4.00–4.04 mm printed", "")
+        );
+        assert_eq!(read("4 parts · 27.9 cm³"), pair("4 parts · 27.9 cm³", ""));
+    }
+
+    /// Every text on screen in `pane` with its box, once its ink is known to fit in there: text
+    /// that does not wrap runs straight out of a box that is too narrow for it.
+    fn ink(rt: &Runtime<AppState>, pane: &str) -> Vec<(String, [f32; 4])> {
+        let mut out = Vec::new();
+        for item in rt.elements() {
+            let (Some(shown), Some([w, h])) = (&item.text, item.text_size) else {
+                continue;
+            };
+            if item.exiting || shown.trim().is_empty() || !item.path.contains(pane) {
+                continue;
+            }
+            assert!(!item.text_cut, "{shown:?} is cut off in {pane}");
+            let [x, y, box_w, box_h] = item.rect;
+            assert!(
+                w <= box_w + 0.75,
+                "{shown:?} needs {w:.1} points and has {box_w:.1} in {pane}"
+            );
+            out.push((shown.clone(), [x, y, box_w, box_h.max(h)]));
+        }
+        assert!(!out.is_empty(), "{pane} has text");
+        out
+    }
+
+    fn assert_no_overlap(rt: &Runtime<AppState>, pane: &str, context: &str) {
+        let items = ink(rt, pane);
+        for (i, (a, [ax, ay, aw, ah])) in items.iter().enumerate() {
+            for (b, [bx, by, bw, bh]) in &items[i + 1..] {
+                let across = (ax + aw).min(bx + bw) - ax.max(*bx);
+                let down = (ay + ah).min(by + bh) - ay.max(*by);
+                assert!(
+                    across <= 0.5 || down <= 0.5,
+                    "{a:?} runs into {b:?} in {pane}, {context}"
+                );
+            }
+        }
+    }
+
+    const DESKS: [(f32, f32); 4] = [
+        (960.0, 640.0),
+        (1160.0, 720.0),
+        (1280.0, 800.0),
+        (1720.0, 1040.0),
+    ];
+
+    #[test]
+    fn a_failing_bearing_fit_keeps_its_columns_apart() {
+        for size in DESKS {
+            let rt = desk(0, size, |st| {
+                st.set_tab(Tab::TryIt);
+                st.set_param_exact("bore_d", 21.95);
+            });
+            let mut checks = rt.state.proof.checks.iter();
+            let fit = checks.find(|c| c.code == DiagnosticCode::Fit);
+            assert_eq!(fit.expect("a fit check").severity, Severity::Fail);
+            for pane in ["proof_audit_table", "sidebar_scroll"] {
+                assert_no_overlap(&rt, pane, &format!("#FIT! at {size:?}"));
+            }
+            let audit = ink(&rt, "proof_audit_table");
+            assert!(audit.iter().any(|(t, _)| t == "gap −0.21 to −0.16 mm"));
+            assert!(audit.iter().any(|(t, _)| t == "+0.04 to +0.24 mm"));
+        }
+    }
+
+    /// The longest things the proof engine says, in the states a sample rarely reaches.
+    #[test]
+    fn every_failing_check_stays_readable() {
+        use DiagnosticCode::{Approx, Cal, Clash, Fit, Overhang, Ref, Retain, Solid, Stale, Unit};
+        let said = [
+            (Cal, "uncalibrated / stale", "Fresh dated coupon required"),
+            (
+                Cal,
+                "no horizontal coupon data",
+                "Calibrated horizontal bore required",
+            ),
+            (Retain, "blocked at +12.4 mm", "≥ 30 mm clear tool access"),
+            (Retain, "blocked at +112.4 mm", "≥ 40 mm clear insertion"),
+            (Retain, "12.4 mm gap", "≤ 5.0 mm retention contact"),
+            (Clash, "+7.12 mm · 14 clash(es)", "≥ +0.50 mm · 0 clashes"),
+            (Clash, "12 pair(s) · 10482 tris", "0 clashes"),
+            (
+                Solid,
+                "128 open / 64 non-manifold",
+                "0 open/non-manifold edges",
+            ),
+            (
+                Fit,
+                "Ø122.05..122.18 mm ([-1.045, -0.984] mm)",
+                "+0.04..+0.24 mm",
+            ),
+            (Ref, "unresolved / ambiguous", "Unique exact face path"),
+            (Unit, "3 unit error(s)", "0 unit mismatches"),
+            (Stale, "0x00f3a9c1d2e4b586", "0x10f3a9c1d2e4b586"),
+            (
+                Approx,
+                "12 analytic cyl · 148 freeform",
+                "Exact analytic B-rep required",
+            ),
+            (Overhang, "z = 135.85 mm · 1237.3 mm²", "0 floating islands"),
+        ];
+        for size in DESKS {
+            for (code, measured, limit) in said {
+                let rt = desk(0, size, |st| {
+                    st.set_tab(Tab::TryIt);
+                    let mut chk = st.proof.checks[0].clone();
+                    chk.code = code;
+                    chk.severity = Severity::Fail;
+                    chk.title = "Missing horizontal bore calibration".into();
+                    chk.face = Some("housing.mounts[left]".into());
+                    chk.measured = measured.into();
+                    chk.limit = limit.into();
+                    // First in the list, so no window scrolls it away.
+                    st.proof.checks.insert(0, chk);
+                    st.proof.fail_count += 1;
+                });
+                for pane in ["proof_audit_table", "sidebar_scroll"] {
+                    assert_no_overlap(&rt, pane, &format!("{measured:?} at {size:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_values_never_stop_mid_phrase() {
+        for sample in 0..3 {
+            for size in DESKS {
+                let rt = desk(sample, size, |_| {});
+                assert_no_overlap(&rt, "sidebar_scroll", &format!("sample {sample}"));
+                let shown = ink(&rt, "check_row_");
+                for (value, _) in &shown {
+                    let last = value.split_whitespace().last().unwrap_or_default();
+                    assert!(
+                        !matches!(last, "to" | "·" | "–" | "=" | "≤" | "≥" | "at"),
+                        "{value:?} stops mid-phrase in sample {sample} at {size:?}"
+                    );
+                }
+                for chk in rt
+                    .state
+                    .proof
+                    .checks
+                    .iter()
+                    .filter(|c| c.measured.contains(".."))
+                {
+                    let range = Reading::of(&chk.measured).figure.replace(" printed", "");
+                    assert!(
+                        shown.iter().any(|(value, _)| *value == range),
+                        "{range:?} is whole in sample {sample} at {size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_it_labels_never_collide() {
+        for sample in 0..3 {
+            for size in DESKS {
+                for frac in [0.03, 0.2, 0.58, 0.97] {
+                    let rt = desk(sample, size, |st| {
+                        st.set_tab(Tab::BuildIt);
+                        st.toggle_gcode_travel();
+                        st.set_layer_frac(frac);
+                    });
+                    let context = format!("sample {sample}, layer at {frac}, {size:?}");
+                    assert_no_overlap(&rt, "build_plate_pane", &context);
+                    assert_no_overlap(&rt, "build_summary_pane", &context);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_plate_counts_the_layers_it_shows() {
+        // The lid prints beside the box, so the plate is lower than the closed enclosure.
+        let mut rt = desk(2, (1280.0, 800.0), |st| st.set_tab(Tab::BuildIt));
+        let layer = rt.state.plate_layer();
+        let drawn = rt.state.layer_toolpath.as_ref().expect("a toolpath");
+        assert_eq!((layer.index, layer.z_mm), (drawn.layer_index, drawn.z_mm));
+        assert!(layer.total < rt.state.fab.total_layers);
+        let header = format!("Layer {} of {}", layer.index + 1, layer.total);
+        let shown = ink(&rt, "build_plate_pane");
+        assert!(shown.iter().any(|(t, _)| *t == header), "{header}");
+        assert!(shown.iter().any(|(t, _)| t == "enclosure_lid"));
+
+        for step in [1_isize, -1, 10, -10] {
+            let before = rt.state.plate_layer().index as isize;
+            rt.update(|st, _| st.step_layer(step));
+            assert_eq!(rt.state.plate_layer().index as isize, before + step);
+        }
+    }
+
+    #[test]
+    fn the_lens_finds_something_worth_magnifying_on_every_sample() {
+        for (sample, frac, bore) in [
+            (0, 0.03, false),
+            (0, 0.58, false),
+            (1, 0.58, false),
+            (2, 0.03, true),
+            (2, 0.58, true),
+        ] {
+            let rt = desk(sample, (1280.0, 800.0), |st| {
+                st.set_tab(Tab::BuildIt);
+                st.set_layer_frac(frac);
+            });
+            let st = &rt.state;
+            assert!(rt.presented("layer_loupe").is_some(), "sample {sample}");
+            let (tp, plate) = (st.layer_toolpath.as_ref(), st.plate_layout.as_ref());
+            let (tp, plate) = (tp.expect("toolpath"), plate.expect("plate"));
+            let detail = Detail::choose(tp, &plate.placements, 2.0, [480.0, 140.0]);
+            let detail = detail.expect("a detail");
+            assert!(detail.scale >= 2.0 * 2.4, "walls come apart");
+            assert_eq!(detail.face.is_some(), bore, "sample {sample} at {frac}");
+            if bore {
+                // The whole bore is in the picture, not a slice of it.
+                let [x0, y0, x1, y1] = detail.window;
+                let whole = tp.moves.iter().any(|m| {
+                    m.kind == ToolpathKind::AnalyticBoreArc
+                        && m.face_path == detail.face
+                        && [m.from, m.to]
+                            .iter()
+                            .all(|p| p[0] > x0 && p[0] < x1 && p[1] > y0 && p[1] < y1)
+                });
+                assert!(whole);
+            }
+        }
+    }
+
+    #[test]
+    fn a_checked_layer_is_not_called_a_checked_build() {
+        let verdict = |rt: &Runtime<AppState>| {
+            let words = ink(rt, "gcode_oracle_summary");
+            words.into_iter().map(|(t, _)| t).collect::<Vec<_>>()
+        };
+        let mut rt = desk(0, (1280.0, 800.0), |st| st.set_tab(Tab::BuildIt));
+        assert_eq!(verdict(&rt), ["Layer 140", "0 errors"]);
+
+        rt.update(|st, _| {
+            st.build_oracle = st.gcode_oracle.clone();
+            st.step_layer(1);
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            verdict(&rt)[0],
+            "Build",
+            "scrubbing changes nothing in the build"
+        );
+        rt.update(|st, _| st.set_infill_pattern(InfillPattern::Grid));
+        rt.frame(0.016);
+        assert_eq!(
+            verdict(&rt)[0],
+            "Layer 141",
+            "other infill is another build"
+        );
     }
 
     #[test]

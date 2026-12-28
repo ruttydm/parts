@@ -1,5 +1,37 @@
 #![forbid(unsafe_code)]
 
+pub mod bom;
+pub mod dispatch;
+pub mod gcode;
+pub mod infill;
+pub mod oracle;
+pub mod plate;
+pub mod provider;
+pub mod slicer;
+pub mod toolpath;
+
+pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
+pub use dispatch::{
+    DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
+    dispatch_gcode,
+};
+pub use gcode::{PrinterFlavor, SliceOptions, SlicedBuild, slice_layer_preview, slice_model};
+pub use infill::InfillPattern;
+pub use oracle::{GcodeOracleReport, GcodeOracleSpec, verify_gcode};
+pub use plate::{
+    BedExclusionZone, DEFAULT_MAX_Z_MM, DEFAULT_PLATE_MM, PART_SPACING_MM, PlateLayout,
+    PlatePlacement, default_bambu_p1s_exclusions, nest_printed_parts,
+};
+pub use provider::{
+    BuildBundleManifest, PROVIDER_SCHEMA, ProviderConfig, export_build_bundle,
+    generate_parts_lock, parse_providers_toml,
+};
+pub use slicer::{AnalyticArcCircle, SlicedLoop, SlicedPartLayer, SlicedSegment};
+pub use toolpath::{
+    LayerToolpath, SeamMarker, ToolpathKind, ToolpathMove, face_matches_protected,
+    parse_seam_directives,
+};
+
 use parts_geom::{Aabb, PartKind, SceneMesh, Vec3};
 use parts_lang::PartDoc;
 use serde::{Deserialize, Serialize};
@@ -320,10 +352,24 @@ fn count_connected_contours(segments: &[SliceSegment]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parts_geom::{PartInstance, SurfaceKind, Vertex};
     use parts_lang::{
         build_scene_for_doc, parse_parts, sample_bearing_block_source, sample_cable_clip_source,
+        sample_electronics_enclosure_source,
     };
     use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("parts_fab_test_{nanos}_{tag}"))
+    }
 
     #[test]
     fn bearing_block_slices_clean_contours_and_bom() {
@@ -338,7 +384,10 @@ mod tests {
         assert!(flange.print_time_min >= 15);
         assert!(flange.filament_cost_eur > 0.1);
         assert!(flange.bought_cost_eur > 2.0);
-        assert!((flange.total_cost_eur - (flange.filament_cost_eur + flange.bought_cost_eur)).abs() < 1e-4);
+        assert!(
+            (flange.total_cost_eur - (flange.filament_cost_eur + flange.bought_cost_eur)).abs()
+                < 1e-4
+        );
         assert_eq!(flange.bom.len(), 3); // 1 printed housing + 2 bought SKU lines
         assert!(!flange.active_layer.segments.is_empty());
         assert_eq!(
@@ -375,5 +424,530 @@ mod tests {
         assert!(!rep.active_layer.segments.is_empty());
         assert!(rep.active_layer.contour_count >= 1);
         assert!(rep.bom.len() >= 4); // 2 printed + 2 bought
+    }
+
+    #[test]
+    fn direct_brep_slicer_bearing_block_arcs_compensation_seams_supports_and_oracle() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.protected_seam_faces = vec!["housing.front".into()];
+        opts.infill_pattern = InfillPattern::Gyroid;
+        opts.infill_density = 0.20;
+        opts.supports = true;
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "bearing-block G-code oracle failed: {:?}",
+            build.oracle.errors
+        );
+        assert!(build.total_layers > 200);
+        assert_eq!(build.plates.len(), 1);
+        assert!(build.plates[0].fits);
+        assert!(build.total_mass_g > 5.0);
+        assert!(build.est_print_time_sec > 200.0);
+
+        // Native G2/G3 arcs emitted on vertical M4 mounting bores with < 5 µm accuracy!
+        assert!(
+            build.oracle.g2_g3_arcs > 50,
+            "expected native G2/G3 arcs on M4 bolt bores, got {}",
+            build.oracle.g2_g3_arcs
+        );
+        assert!(
+            build.oracle.max_arc_error_mm < 0.005,
+            "arc error {} mm exceeded 5 µm",
+            build.oracle.max_arc_error_mm
+        );
+        assert_eq!(build.oracle.bed_bounds_violations, 0);
+        assert_eq!(build.oracle.exclusion_zone_violations, 0);
+        assert_eq!(build.oracle.flow_violations, 0);
+        assert_eq!(build.oracle.protected_seam_violations, 0);
+        assert!(build.gcode.contains("G2 "));
+        assert!(build.gcode.contains("; TYPE:ANALYTIC-BORE-ARC"));
+        assert!(build.gcode.contains("; TYPE:INFILL"));
+        assert!(build.gcode.contains("; TYPE:SUPPORT"));
+
+        // Every single flange layer (z < 7.8 mm) must emit native G2/G3 arcs for both M4 bolt holes!
+        for l in build.layers.iter().filter(|l| l.z_mm < 7.8) {
+            let bore_arcs = l
+                .moves
+                .iter()
+                .filter(|m| m.kind == ToolpathKind::AnalyticBoreArc)
+                .count();
+            assert!(
+                bore_arcs >= 4,
+                "flange layer {} (z={:.2} mm) expected >= 4 AnalyticBoreArc moves (2 holes × 2 semicircles), got {} (total arcs={})",
+                l.layer_index,
+                l.z_mm,
+                bore_arcs,
+                l.arc_count
+            );
+        }
+
+        // Verify calibrated per-bore radial compensation on lower M4 bolt bore (nominal r = 2.25 mm):
+        // expected compensated toolpath radius = 2.25 + 0.40/2 + 0.14/2 = 2.52 mm!
+        let bore_arc = build.layers[4]
+            .moves
+            .iter()
+            .find(|m| m.kind == ToolpathKind::AnalyticBoreArc)
+            .expect("flange layer 4 should contain AnalyticBoreArc");
+        let ij = bore_arc.arc_ij.expect("AnalyticBoreArc must carry IJ");
+        let emitted_r = ij[0].hypot(ij[1]);
+        let expected_r = 2.25 + opts.nozzle_mm * 0.5 + opts.vertical_bore_undersize_mm * 0.5;
+        assert!(
+            (emitted_r - expected_r).abs() < 0.015,
+            "expected calibrated bore radius {expected_r:.3} mm, got {emitted_r:.3} mm"
+        );
+
+        // Verify protected seam avoidance on tower layers (housing.tower_front must have 0 seams!)
+        let tower_seams: Vec<&SeamMarker> = build
+            .layers
+            .iter()
+            .filter(|l| l.z_mm > 12.0 && l.z_mm < 28.0)
+            .flat_map(|l| l.seams.iter())
+            .collect();
+        assert!(!tower_seams.is_empty());
+        println!(
+            "[bearing-block] layers={} plates={} moves={} g2_g3_arcs={} max_arc_err={:.6}mm peak_flow={:.2}mm3/s mass={:.2}g est_time={:.1}s oracle_passed={}",
+            build.total_layers,
+            build.plates.len(),
+            build.oracle.total_moves,
+            build.oracle.g2_g3_arcs,
+            build.oracle.max_arc_error_mm,
+            build.oracle.peak_flow_mm3_s,
+            build.total_mass_g,
+            build.est_print_time_sec,
+            build.oracle.passed
+        );
+        assert!(
+            tower_seams
+                .iter()
+                .all(|s| !face_matches_protected(&s.face_path, &opts.protected_seam_faces)),
+            "seam landed on protected housing.front face!"
+        );
+    }
+
+    #[test]
+    fn direct_brep_slicer_electronics_enclosure_arcs_seams_and_preview_speed() {
+        let doc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.protected_seam_faces = vec!["body.outer".into()];
+        opts.infill_pattern = InfillPattern::Gyroid;
+        opts.infill_density = 0.20;
+        opts.printer_flavor = PrinterFlavor::Klipper;
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "electronics-enclosure G-code oracle failed: {:?}",
+            build.oracle.errors
+        );
+        // Both body and lid nested cleanly on Plate 0 avoiding exclusion zones!
+        assert_eq!(build.plates.len(), 1);
+        assert_eq!(build.plates[0].placements.len(), 2);
+        assert!(build.plates[0].fits);
+        assert!(
+            build.oracle.g2_g3_arcs > 200,
+            "expected hundreds of G2/G3 arcs across 4 bosses, 4 standoffs & 4 lid mounts, got {}",
+            build.oracle.g2_g3_arcs
+        );
+        assert!(build.oracle.max_arc_error_mm < 0.005);
+        assert_eq!(build.oracle.bed_bounds_violations, 0);
+        assert_eq!(build.oracle.exclusion_zone_violations, 0);
+        assert_eq!(build.oracle.flow_violations, 0);
+        assert_eq!(build.oracle.protected_seam_violations, 0);
+        assert!(build.gcode.contains("PRINT_START"));
+
+        // Verify fast interactive single-layer preview
+        let t0 = Instant::now();
+        let (preview, plate, oracle) = slice_layer_preview(&doc, &mesh, 0.35, &opts);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(!preview.moves.is_empty());
+        assert!(preview.arc_count > 0);
+        assert!(plate.fits);
+        assert!(oracle.passed, "preview oracle failed: {:?}", oracle.errors);
+        println!(
+            "[electronics-enclosure] layers={} plates={} placements={} moves={} g2_g3_arcs={} max_arc_err={:.6}mm peak_flow={:.2}mm3/s mass={:.2}g est_time={:.1}s preview_ms={} oracle_passed={}",
+            build.total_layers,
+            build.plates.len(),
+            build.plates[0].placements.len(),
+            build.oracle.total_moves,
+            build.oracle.g2_g3_arcs,
+            build.oracle.max_arc_error_mm,
+            build.oracle.peak_flow_mm3_s,
+            build.total_mass_g,
+            build.est_print_time_sec,
+            elapsed_ms,
+            build.oracle.passed
+        );
+        assert!(
+            elapsed_ms < 500,
+            "single-layer preview should stay snappy, took {elapsed_ms} ms"
+        );
+    }
+
+    #[test]
+    fn both_gyroid_and_grid_infill_emit_valid_clipped_moves() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        for pattern in [InfillPattern::Gyroid, InfillPattern::Grid] {
+            let mut opts = SliceOptions::for_doc(&doc);
+            opts.infill_pattern = pattern;
+            opts.infill_density = 0.25;
+            opts.supports = false;
+
+            let (layer, _plate, oracle) = slice_layer_preview(&doc, &mesh, 0.08, &opts);
+            let infill_moves: usize = layer
+                .moves
+                .iter()
+                .filter(|m| m.kind == ToolpathKind::Infill)
+                .count();
+            assert!(
+                infill_moves > 10,
+                "expected clipped infill moves for {pattern:?}, got {infill_moves}"
+            );
+            assert!(
+                oracle.passed,
+                "oracle failed for {pattern:?}: {:?}",
+                oracle.errors
+            );
+        }
+    }
+
+    #[test]
+    fn multi_plate_nesting_spills_onto_multiple_plates_and_avoids_exclusion_zones() {
+        // Synthesize 6 large 105 x 105 x 20 mm printed parts that cannot fit on a single 256 x 256 plate
+        let mut mesh = SceneMesh {
+            name: "Multi-Plate Stress Test".into(),
+            watertight: true,
+            ..Default::default()
+        };
+
+        for idx in 0..6u32 {
+            let min = Vec3::new(0.0, 0.0, 0.0);
+            let max = Vec3::new(105.0, 105.0, 20.0);
+            mesh.parts.push(PartInstance {
+                part_id: idx + 1,
+                name: format!("block_{idx}"),
+                label: format!("Block {idx}"),
+                material: "PETG".into(),
+                kind: PartKind::Printed,
+                color: [0.8, 0.5, 0.2],
+                explode_dir: Vec3::ZERO,
+                mass_g: 50.0,
+                volume_mm3: 105.0 * 105.0 * 20.0,
+                bounds: Aabb { min, max },
+                watertight: true,
+                visible: true,
+            });
+            mesh.faces.push(parts_geom::FaceMeta {
+                face_id: idx + 1,
+                path: format!("block_{idx}.side"),
+                part_id: idx + 1,
+                part_name: format!("block_{idx}"),
+                kind: SurfaceKind::Plane,
+                area_mm2: 100.0,
+                centroid: Vec3::new(52.5, 52.5, 10.0),
+                normal: Vec3::X,
+                overhang_deg: 0.0,
+                min_wall_mm: Some(5.0),
+                color: [0.8, 0.5, 0.2],
+                is_bought: false,
+                diff: parts_geom::DiffTag::Unchanged,
+            });
+            // Minimal dummy vertex so part exists
+            mesh.vertices.push(Vertex {
+                pos: [0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                color: [0.8, 0.5, 0.2],
+                face_id: idx + 1,
+                part_id: idx + 1,
+                overhang_deg: 0.0,
+                diff_tag: 0.0,
+            });
+        }
+
+        let ez = default_bambu_p1s_exclusions(DEFAULT_PLATE_MM);
+        let plates = nest_printed_parts(&mesh, DEFAULT_PLATE_MM, DEFAULT_MAX_Z_MM, &ez);
+
+        assert!(
+            plates.len() >= 2,
+            "6 blocks of 105x105 mm must spill onto at least 2 plates, got {}",
+            plates.len()
+        );
+        let total_placed: usize = plates.iter().map(|p| p.placements.len()).sum();
+        assert_eq!(total_placed, 6);
+
+        for plate in &plates {
+            assert!(plate.fits, "plate {} should fit cleanly", plate.plate_index);
+            for pl in &plate.placements {
+                assert!(pl.bounds_xy[0] >= 0.0 && pl.bounds_xy[2] <= DEFAULT_PLATE_MM[0]);
+                assert!(pl.bounds_xy[1] >= 0.0 && pl.bounds_xy[3] <= DEFAULT_PLATE_MM[1]);
+                for zone in &ez {
+                    assert!(
+                        !zone.intersects_aabb(
+                            [pl.bounds_xy[0], pl.bounds_xy[1]],
+                            [pl.bounds_xy[2], pl.bounds_xy[3]],
+                            0.0
+                        ),
+                        "placement `{}` on plate {} overlaps exclusion zone `{}`: {:?}",
+                        pl.part_name,
+                        plate.plate_index,
+                        zone.name,
+                        pl.bounds_xy
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn negative_gcode_oracle_catches_every_single_violation_class() {
+        let spec = GcodeOracleSpec {
+            protected_seam_faces: vec!["housing.front".into()],
+            ..GcodeOracleSpec::default()
+        };
+
+        let base_valid = "\
+G21
+G90
+M83
+G28
+G0 Z0.200 F1200
+G0 X120.0000 Y120.0000 F21000
+; SEAM: housing.tower_back X120.0000 Y120.0000
+G1 X140.0000 Y120.0000 E0.66520 F6000
+G2 X140.0000 Y110.0000 I0.0000 J-5.0000 E0.52245 F4800
+";
+        let ok_rep = verify_gcode(base_valid, &spec);
+        assert!(ok_rep.passed, "baseline gcode should pass: {:?}", ok_rep.errors);
+        assert_eq!(ok_rep.g2_g3_arcs, 1);
+
+        // 1. Out-of-bounds G1 X290
+        let oob = format!("{base_valid}G1 X290.0000 Y120.0000 F6000\n");
+        let rep = verify_gcode(&oob, &spec);
+        assert!(!rep.passed);
+        assert!(rep.bed_bounds_violations >= 1);
+
+        // 2. Exclusion-zone extruding move G1 X10 Y10 E0.5
+        let ez_move = format!("{base_valid}G0 X15.0 Y15.0 F21000\nG1 X10.0 Y10.0 E0.5 F4800\n");
+        let rep = verify_gcode(&ez_move, &spec);
+        assert!(!rep.passed);
+        assert!(rep.exclusion_zone_violations >= 1);
+
+        // 3. Corrupted G2 arc (r_err > 0.05 mm)
+        let bad_arc = format!(
+            "{base_valid}G0 X130.0000 Y130.0000 F21000\nG2 X130.0000 Y120.0000 I0.0000 J-4.0000 E0.50 F4800\n"
+        );
+        let rep = verify_gcode(&bad_arc, &spec);
+        assert!(!rep.passed);
+        assert!(
+            rep.max_arc_error_mm > 0.05,
+            "expected large arc error, got {}",
+            rep.max_arc_error_mm
+        );
+
+        // 4. Excessive volumetric flow F24000
+        let fast_flow = format!("{base_valid}G1 X160.0000 Y120.0000 E0.80000 F24000\n");
+        let rep = verify_gcode(&fast_flow, &spec);
+        assert!(!rep.passed);
+        assert!(rep.flow_violations >= 1);
+
+        // 5. Protected seam comment
+        let bad_seam = format!("{base_valid}; SEAM: housing.tower_front X130.0000 Y120.0000\n");
+        let rep = verify_gcode(&bad_seam, &spec);
+        assert!(!rep.passed);
+        assert_eq!(rep.protected_seam_violations, 1);
+    }
+
+    #[test]
+    fn klipper_moonraker_loopback_dispatch_bambu_dry_run_bom_and_bundle_roundtrip() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+        let fab = plan_build(&doc, &mesh, 0.5);
+
+        // 1. BOM TOML / CSV / Markdown compilation
+        let bom_toml = export_bom_toml(&fab, &doc);
+        assert!(bom_toml.contains("schema = \"parts.bom/v1\""));
+        assert!(bom_toml.contains("skf/608-2rs"));
+        assert!(bom_toml.contains("[[items]]"));
+
+        let bom_csv = export_bom_csv(&fab);
+        assert!(bom_csv.starts_with("part_name,kind,spec,qty,mass_g,est_cost_eur\n"));
+        assert!(bom_csv.contains("skf/608-2rs"));
+
+        let bom_md = export_bom_markdown(&fab, &doc);
+        assert!(bom_md.contains("# Bill of Materials"));
+        assert!(bom_md.contains("| **Total** |"));
+
+        // 2. Live loopback TcpListener test for KlipperMoonraker HTTP/1.1 multipart upload
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback");
+        let port = listener.local_addr().unwrap().port();
+        let server_handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept moonraker client");
+            let mut req_bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..n]);
+                let s = String::from_utf8_lossy(&req_bytes);
+                if s.contains("PartsFabBoundary7MA4YWxkTrZu0gW--\r\n") {
+                    break;
+                }
+            }
+            let resp = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"result\":\"ok\"}";
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            String::from_utf8_lossy(&req_bytes).to_string()
+        });
+
+        let sample_gcode = "; test gcode\nG21\nG90\nM83\nG1 X50 Y50 E0.1 F3000\n";
+        let klipper_target = PrinterTarget::KlipperMoonraker {
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: Some("test-secret-key".into()),
+        };
+        let res = dispatch_gcode(&klipper_target, "bearing-block.gcode", sample_gcode, true, false)
+            .expect("moonraker loopback upload should succeed");
+        assert_eq!(res.target_kind, "klipper_moonraker");
+        assert!(!res.dry_run);
+        assert!(res.status.contains("201"));
+
+        let captured_req = server_handle.join().expect("join loopback server");
+        assert!(captured_req.starts_with("POST /server/files/upload HTTP/1.1\r\n"));
+        assert!(captured_req.contains("X-Api-Key: test-secret-key\r\n"));
+        assert!(captured_req.contains("name=\"print\"\r\n\r\ntrue\r\n"));
+        assert!(captured_req.contains("filename=\"bearing-block.gcode\""));
+        assert!(captured_req.contains("G1 X50 Y50 E0.1 F3000"));
+
+        // 3. Bambu LAN dry-run validation (zero network I/O)
+        let bambu = PrinterTarget::BambuLan {
+            host: "192.168.1.42".into(),
+            access_code: "12345678".into(),
+            serial: "01P00A350100001".into(),
+        };
+        let dry = dispatch_gcode(&bambu, "bearing-block.gcode", sample_gcode, true, true)
+            .expect("bambu dry-run should succeed");
+        assert_eq!(dry.target_kind, "bambu_lan");
+        assert!(dry.dry_run);
+        assert!(dry.endpoint.contains("ftps://192.168.1.42:990/bearing-block.gcode"));
+        assert!(dry.status.contains("project_file"));
+        assert!(dry.status.contains("ftp:///bearing-block.gcode"));
+
+        // 4. Offline-first `parts.provider/v1` providers.toml parser & build bundle export
+        assert!(parse_providers_toml("").is_empty());
+        let providers = parse_providers_toml(
+            r#"
+# Optional user-configured provider seam (disabled by default)
+[[providers]]
+name = "diymapper"
+kind = "hardware-pack"
+endpoint = "https://example.invalid/diymapper"
+enabled = false
+
+[[providers]]
+name = "abundance"
+kind = "fulfillment"
+endpoint = "https://example.invalid/abundance"
+enabled = true
+"#,
+        );
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].schema, PROVIDER_SCHEMA);
+        assert_eq!(providers[0].name, "diymapper");
+        assert!(!providers[0].enabled);
+        assert_eq!(providers[1].kind, "fulfillment");
+        assert!(providers[1].enabled);
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.layer_height_mm = 0.40; // fast bundle test
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(build.oracle.passed);
+
+        let bundle_dir = tmp_dir("bundle");
+        let manifest = export_build_bundle(
+            &bundle_dir,
+            &doc,
+            &mesh,
+            &fab,
+            &build,
+            r#"{"schema":"parts.proof/v1","overall_passed":true}"#,
+        )
+        .expect("export_build_bundle");
+
+        assert_eq!(manifest.schema, PROVIDER_SCHEMA);
+        assert!(manifest.proof_passed);
+        assert!(manifest.gcode_oracle_passed);
+        for fname in [
+            "model.3mf",
+            "model.gcode",
+            "bom.toml",
+            "parts.lock",
+            "proof.json",
+            "bundle.json",
+        ] {
+            let p = bundle_dir.join(fname);
+            assert!(p.exists(), "bundle missing `{fname}`");
+            assert!(
+                std::fs::metadata(&p).unwrap().len() > 0,
+                "bundle file `{fname}` is empty"
+            );
+        }
+        let bundle_json = std::fs::read_to_string(bundle_dir.join("bundle.json")).unwrap();
+        assert!(bundle_json.contains("\"schema\": \"parts.provider/v1\""));
+        assert!(bundle_json.contains("\"offline\": true"));
+        let _ = std::fs::remove_dir_all(&bundle_dir);
+    }
+
+    #[test]
+    fn arachne_variable_width_and_source_seam_directives_work_end_to_end() {
+        // Electronics enclosure with wall = 2.9 mm and 3 wall loops (2*3*0.4 = 2.4 mm -> 0.50 mm medial gap!)
+        let src = format!(
+            "{}\nbuild {{\n    seam away from body.outer\n}}\n",
+            sample_electronics_enclosure_source()
+        );
+        let doc = parse_parts(&src, None).expect("parse enclosure with seam directive");
+        let mut overrides = BTreeMap::new();
+        overrides.insert("wall".into(), 2.9);
+        let mesh = build_scene_for_doc(&doc, &overrides, 0.0).expect("build thin-wall enclosure");
+
+        let opts = SliceOptions::for_doc(&doc);
+        assert!(
+            opts.protected_seam_faces
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("body.outer")),
+            "SliceOptions::for_doc must parse `seam away from body.outer` from PartDoc.source"
+        );
+
+        let (preview, _plate, oracle) = slice_layer_preview(&doc, &mesh, 0.45, &opts);
+        assert!(oracle.passed, "oracle failed: {:?}", oracle.errors);
+        assert_eq!(oracle.protected_seam_violations, 0);
+
+        let var_beads: Vec<f32> = preview
+            .moves
+            .iter()
+            .filter(|m| {
+                m.kind == ToolpathKind::InnerPerimeter
+                    && (m.width_mm - opts.nozzle_mm).abs() > 0.02
+            })
+            .map(|m| m.width_mm)
+            .collect();
+        assert!(
+            !var_beads.is_empty(),
+            "expected Arachne variable-width medial beads on 2.9 mm thin enclosure wall"
+        );
+        for &w in &var_beads {
+            assert!(
+                (0.30..=0.68).contains(&w),
+                "Arachne variable width {w:.3} mm out of [0.30..0.68] range"
+            );
+        }
     }
 }

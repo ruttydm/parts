@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "din912/m3x10"
+label = "M3×10 Socket Head Cap Screw"
+category = "screw"
+material = "12.9 Oxide Steel"
+density_g_cm3 = 7.85
+unit_cost_eur = 0.12
+color = [0.22, 0.24, 0.28]
+
+[dimensions]
+od_mm = { nominal = 3.00, min = 2.86, max = 3.00 }
+id_mm = { nominal = 0.00, min = 0.00, max = 0.00 }
+length_mm = { nominal = 10.00, min = 9.71, max = 10.29 }
+head_d_mm = { nominal = 5.50, min = 5.32, max = 5.50 }
+head_h_mm = { nominal = 3.00, min = 2.86, max = 3.00 }
+
+[mating.fdm_bore]
+fit_class = "clearance"
+recommended_bore_mm = { nominal = 3.30, min = 3.12, max = 3.60 }
+min_depth_mm = 4.0
+lead_in_chamfer_mm = 0.3
+min_surrounding_wall_mm = 1.6
+tool_access_mm = 25.0

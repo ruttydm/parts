@@ -105,6 +105,47 @@ pub struct Palette {
     pub mono_font: Option<String>,
 }
 
+/// One ink per toolpath kind; see [`Palette::toolpath_inks`].
+#[derive(Debug, Clone, Copy)]
+pub struct ToolpathInks {
+    pub outer: Color,
+    pub arc: Color,
+    pub inner: Color,
+    pub infill: Color,
+    pub support: Color,
+    pub travel: Color,
+}
+
+/// OKLab distance (×100) below which two thin lines side by side read as the same colour.
+const DISTINCT_INK: f32 = 15.0;
+
+fn ink_distance(a: Color, b: Color) -> f32 {
+    let ([l0, a0, b0, _], [l1, a1, b1, _]) = (a.to_oklab(), b.to_oklab());
+    ((l0 - l1).powi(2) + (a0 - a1).powi(2) + (b0 - b1).powi(2)).sqrt() * 100.0
+}
+
+/// The first candidate that stands clear of every ink in `taken`, or else the one that comes
+/// closest to doing so.
+fn pick_distinct(candidates: &[Color], taken: &[Color]) -> Color {
+    let clearance = |c: Color| {
+        taken
+            .iter()
+            .map(|&t| ink_distance(c, t))
+            .fold(f32::MAX, f32::min)
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|&c| clearance(c) >= DISTINCT_INK)
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .max_by(|&a, &b| clearance(a).total_cmp(&clearance(b)))
+        })
+        .unwrap_or(Color::WHITE)
+}
+
 /// The few colours a theme really decides; every other role is derived from these.
 struct Seed {
     name: &'static str,
@@ -300,6 +341,36 @@ impl Palette {
     /// (`decoration:rounding = 0`) stays square everywhere.
     pub fn rounded(&self, scale: f32) -> f32 {
         self.radius * scale
+    }
+
+    /// Line colours for the G-code preview. Toolpath kinds sit fractions of a millimetre apart, so
+    /// they have to stay distinct from each other in every theme, a live Omarchy one included. An
+    /// arc is always cyan; every other colour gives way when it comes too close to one before it.
+    pub fn toolpath_inks(&self) -> ToolpathInks {
+        let hues = |list: &[u32]| list.iter().map(|&h| hex_u32(h)).collect::<Vec<_>>();
+        let arc = hex_u32(if self.is_dark { 0x22d3ee } else { 0x0891b2 });
+        let inner = blend(self.bg, self.text, if self.is_dark { 0.46 } else { 0.38 });
+        let outer = pick_distinct(&[self.accent_ink, self.text], &[arc]);
+        // Never `warn` itself: status colours are for proof results.
+        let warm = if self.is_dark {
+            hues(&[0xf0d274, 0xdca03f, 0xc08af0])
+        } else {
+            hues(&[0xc2700a, 0xb04a9c, 0x4d8f1f])
+        };
+        let infill = pick_distinct(&warm, &[arc, outer, inner]);
+        let spare = if self.is_dark {
+            hues(&[0xc08af0, 0x9ad06a, 0xf0d274])
+        } else {
+            hues(&[0xa03fc4, 0x4d8f1f, 0xc2700a])
+        };
+        ToolpathInks {
+            outer,
+            arc,
+            inner,
+            infill,
+            support: pick_distinct(&spare, &[arc, outer, inner, infill]),
+            travel: self.text_dim.alpha(0.42),
+        }
     }
 
     /// Converts theme tokens to sRGB `[0..1]` colors for the 3D `wgpu` viewport:
@@ -591,5 +662,39 @@ mod tests {
         let toml = "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\n";
         let p = parse_omarchy_toml(toml, 0.0, None).expect("minimal colors.toml parses");
         assert_eq!(p.rounded(1.6), 0.0);
+    }
+
+    #[test]
+    fn toolpath_kinds_stay_apart_in_every_theme() {
+        for p in [
+            Palette::graphite(),
+            Palette::gruvbox(),
+            Palette::latte(),
+            Palette::rose_pine(),
+        ] {
+            let inks = p.toolpath_inks();
+            let kinds = [
+                ("outer", inks.outer, 3.0),
+                ("arc", inks.arc, 3.0),
+                ("infill", inks.infill, 3.0),
+                ("support", inks.support, 3.0),
+                // Inner walls recede on purpose.
+                ("inner", inks.inner, 2.0),
+            ];
+            for (i, (a, ink, min)) in kinds.iter().enumerate() {
+                for ground in [p.bg, p.panel] {
+                    let ratio = contrast_ratio(*ink, ground);
+                    assert!(ratio >= *min, "{}: {a} is only {ratio:.2}:1", p.name);
+                }
+                for (b, other, _) in &kinds[i + 1..] {
+                    let apart = ink_distance(*ink, *other);
+                    assert!(
+                        apart >= DISTINCT_INK,
+                        "{}: {a} and {b} are only {apart:.1} apart",
+                        p.name
+                    );
+                }
+            }
+        }
     }
 }

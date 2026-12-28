@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "din6325/d3x16-steel"
+label = "DIN 6325 Ø3×16 Hardened Steel Dowel Pin"
+category = "pin"
+material = "Hardened Steel"
+density_g_cm3 = 7.85
+unit_cost_eur = 0.16
+color = [0.76, 0.78, 0.82]
+
+[dimensions]
+od_mm = { nominal = 3.000, min = 3.002, max = 3.008 }
+id_mm = { nominal = 0.00, min = 0.00, max = 0.00 }
+length_mm = { nominal = 16.00, min = 15.75, max = 16.25 }
+head_d_mm = { nominal = 3.000, min = 3.002, max = 3.008 }
+head_h_mm = { nominal = 16.00, min = 15.75, max = 16.25 }
+
+[mating.fdm_bore]
+fit_class = "transition_pin"
+recommended_bore_mm = { nominal = 3.04, min = 2.98, max = 3.16 }
+min_depth_mm = 6.0
+lead_in_chamfer_mm = 0.3
+min_surrounding_wall_mm = 1.6
+tool_access_mm = 18.0

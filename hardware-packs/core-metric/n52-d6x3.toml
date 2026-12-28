@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "magnet/n52-6x3"
+label = "N52 Ø6×3 mm Neodymium Disc Magnet"
+category = "magnet"
+material = "NdFeB N52 (NiCuNi)"
+density_g_cm3 = 7.50
+unit_cost_eur = 0.25
+color = [0.82, 0.85, 0.89]
+
+[dimensions]
+od_mm = { nominal = 6.00, min = 5.95, max = 6.05 }
+id_mm = { nominal = 0.00, min = 0.00, max = 0.00 }
+length_mm = { nominal = 3.00, min = 2.95, max = 3.05 }
+head_d_mm = { nominal = 6.00, min = 5.95, max = 6.05 }
+head_h_mm = { nominal = 3.00, min = 2.95, max = 3.05 }
+
+[mating.fdm_bore]
+fit_class = "press_pocket"
+recommended_bore_mm = { nominal = 6.10, min = 6.02, max = 6.24 }
+min_depth_mm = 3.05
+lead_in_chamfer_mm = 0.3
+min_surrounding_wall_mm = 1.6
+tool_access_mm = 12.0

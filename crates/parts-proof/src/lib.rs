@@ -1,5 +1,23 @@
 #![forbid(unsafe_code)]
 
+pub mod calibration;
+pub mod islands;
+pub mod retention;
+
+pub use calibration::{
+    BoreCalibration, BoreFitOutcome, BoreMatch, BoreMetrologyReport, BoreOrientation,
+    CylindricalBore, build_calibration_coupon, build_calibration_coupon_brep,
+    classify_bore_orientation, default_sku_gap_range, evaluate_bore_fit, evaluate_pilot_bore_fit,
+    extract_printed_bores, load_calibration, match_hardware_bores_1to1, save_calibration,
+};
+pub use islands::{
+    BridgeSpan, FloatingIsland, IslandBridgeReport, MAX_UNSUPPORTED_BRIDGE_MM,
+    analyze_layers_and_bridges,
+};
+pub use retention::{
+    RetentionFinding, RetentionIssueKind, RetentionReport, evaluate_retention,
+};
+
 use parts_geom::{
     MeshBvh, PartKind, SceneMesh, SurfaceKind, Vec3, check_part_interference, measure_part_min_wall,
 };
@@ -92,6 +110,22 @@ pub struct CalibrationProfile {
     pub min_wall_mm: f32,
     pub max_overhang_deg: f32,
     pub calibrated_date: String,
+    #[serde(default)]
+    pub vertical_bore: Option<BoreCalibration>,
+    #[serde(default)]
+    pub horizontal_bore: Option<BoreCalibration>,
+    #[serde(default)]
+    pub angled_bore: Option<BoreCalibration>,
+    #[serde(default)]
+    pub coupon_id: String,
+}
+
+/// Optional proof-evaluation flags for strict B-rep fidelity (`#APPROX!`) and DAG freshness (`#STALE!`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProofOptions {
+    pub require_exact_brep: bool,
+    pub expected_graph_hash: Option<u64>,
+    pub actual_graph_hash: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +156,10 @@ pub fn default_calibration() -> CalibrationProfile {
         min_wall_mm: 1.6,
         max_overhang_deg: 48.0,
         calibrated_date: "2026-12-20".into(),
+        vertical_bore: Some(BoreCalibration::new(0.12, 0.02)),
+        horizontal_bore: Some(BoreCalibration::new(0.14, 0.015)),
+        angled_bore: Some(BoreCalibration::new(0.13, 0.02)),
+        coupon_id: "bambu-p1s-petg-04-20261220".into(),
     }
 }
 
@@ -152,11 +190,60 @@ pub fn evaluate(
     params: &BTreeMap<String, f32>,
     cal: &CalibrationProfile,
 ) -> ProofReport {
+    evaluate_with_options(doc, mesh, params, cal, &ProofOptions::default())
+}
+
+pub fn evaluate_with_options(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    cal: &CalibrationProfile,
+    opts: &ProofOptions,
+) -> ProofReport {
     let mut checks = Vec::new();
     let cal_label = format!(
         "{} · {} ({})",
         cal.printer, cal.material, cal.calibrated_date
     );
+
+    // ------------------------------------------------------------------------
+    // 0c. #STALE! — Cached verification / feature-graph hash freshness
+    // ------------------------------------------------------------------------
+    if let Some(expected_hash) = opts.expected_graph_hash {
+        match opts.actual_graph_hash {
+            Some(actual_hash) if actual_hash != expected_hash => {
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Stale,
+                    severity: Severity::Warn,
+                    title: "Feature-graph proof freshness".into(),
+                    face: None,
+                    detail: format!(
+                        "Cached proof evidence belongs to stale feature-graph hash 0x{actual_hash:016x} (current graph is 0x{expected_hash:016x}); rerun verification."
+                    ),
+                    measured: format!("0x{actual_hash:016x}"),
+                    limit: format!("0x{expected_hash:016x}"),
+                    evidence: EvidenceKind::Exact,
+                    calibration: "DAG content hash".into(),
+                });
+            }
+            None => {
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Stale,
+                    severity: Severity::Warn,
+                    title: "Feature-graph proof freshness".into(),
+                    face: None,
+                    detail: format!(
+                        "Proof evidence is missing an actual feature-graph hash (expected 0x{expected_hash:016x}); treat cached artifacts as stale."
+                    ),
+                    measured: "missing hash".into(),
+                    limit: format!("0x{expected_hash:016x}"),
+                    evidence: EvidenceKind::Exact,
+                    calibration: "DAG content hash".into(),
+                });
+            }
+            Some(_) => {}
+        }
+    }
 
     // ------------------------------------------------------------------------
     // 0a. #UNIT! — Dimensional unit typechecker diagnostics
@@ -308,94 +395,145 @@ pub fn evaluate(
     });
 
     // ------------------------------------------------------------------------
-    // 3. #FIT! — Calibrated printed bore & hardware clearance
+    // 3. #FIT! — Calibrated bore-orientation worst-case interval fits & #APPROX!
     // ------------------------------------------------------------------------
-    match &doc.model_kind {
-        ModelKind::BearingBlock => {
-            let bore_d = param_val(doc, params, "bore_d", 22.20);
-            let bearing_od = 22.00_f32;
-            let printed_bore = bore_d - cal.xy_hole_shrink_mm;
-            let gap = printed_bore - bearing_od;
-            let (sev, detail) = if gap < 0.04 {
-                (
-                    Severity::Fail,
-                    format!(
-                        "Printed Ø{printed_bore:.2} mm binds on SKF 608-2RS Ø22.00 mm (gap {gap:+.2} mm < +0.04 mm). Increase `bore_d` to at least {:.2} mm.",
-                        bearing_od + cal.xy_hole_shrink_mm + 0.06
-                    ),
-                )
-            } else if gap <= 0.24 {
-                (
-                    Severity::Pass,
-                    format!(
-                        "Drawn Ø{bore_d:.2} mm prints at Ø{printed_bore:.2} mm after -{:.2} mm PETG shrink — crisp press/snug seat ({gap:+.2} mm gap).",
-                        cal.xy_hole_shrink_mm
-                    ),
-                )
-            } else if gap <= 0.45 {
-                (
-                    Severity::Warn,
-                    format!(
-                        "Printed Ø{printed_bore:.2} mm yields loose slip fit ({gap:+.2} mm > +0.24 mm); bearing outer race may spin in seat."
-                    ),
-                )
-            } else {
-                (
-                    Severity::Fail,
-                    format!(
-                        "Printed Ø{printed_bore:.2} mm is oversized ({gap:+.2} mm > +0.45 mm) — bearing will rattle loose. Reduce `bore_d` to ~{:.2} mm.",
-                        bearing_od + cal.xy_hole_shrink_mm + 0.08
-                    ),
-                )
-            };
+    let mut missing_orientations_emitted: HashSet<BoreOrientation> = HashSet::new();
+    let emit_missing_cal = |orientation: BoreOrientation,
+                            face: &str,
+                            checks: &mut Vec<CheckItem>,
+                            emitted: &mut HashSet<BoreOrientation>| {
+        if emitted.insert(orientation) {
             checks.push(CheckItem {
-                code: DiagnosticCode::Fit,
-                severity: sev,
-                title: "608-2RS bearing seat fit".into(),
-                face: Some("housing.seat".into()),
-                detail,
-                measured: format!("Ø{printed_bore:.2} mm ({gap:+.2} mm)"),
-                limit: "+0.04..+0.24 mm".into(),
+                code: DiagnosticCode::Cal,
+                severity: Severity::Fail,
+                title: format!("Missing {} bore calibration", orientation.as_str()),
+                face: Some(face.to_string()),
+                detail: format!(
+                    "{} bore `{face}` requires calibrated {} bore measurements; {} bores cannot inherit vertical/other bore calibration.",
+                    capitalize_first(orientation.as_str()),
+                    orientation.as_str(),
+                    orientation.as_str(),
+                ),
+                measured: format!("no {} coupon data", orientation.as_str()),
+                limit: format!("Calibrated {} bore required", orientation.as_str()),
                 evidence: EvidenceKind::Measured,
                 calibration: cal_label.clone(),
             });
         }
+    };
+
+    match &doc.model_kind {
+        ModelKind::BearingBlock => {
+            let bore_d = param_val(doc, params, "bore_d", 22.20);
+            let orientation = BoreOrientation::Horizontal;
+            if let Some(bcal) = cal.bore_calibration_for(orientation) {
+                let od = lookup_sku("skf/608-2rs")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(22.0, 21.991, 22.0));
+                let outcome = evaluate_bore_fit(
+                    "SKF 608-2RS bearing seat",
+                    orientation,
+                    bore_d,
+                    bcal,
+                    (od.min, od.max),
+                    (0.04, 0.24),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: outcome.severity,
+                    title: "608-2RS bearing seat fit".into(),
+                    face: Some("housing.seat".into()),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        outcome.printed_min_mm,
+                        outcome.printed_max_mm,
+                        outcome.gap_min_mm,
+                        outcome.gap_max_mm
+                    ),
+                    limit: "+0.04..+0.24 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
+            } else {
+                emit_missing_cal(
+                    orientation,
+                    "housing.seat",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
+        }
         ModelKind::CableClip => {
             let drawn_pilot = 4.14_f32;
-            let printed_pilot = drawn_pilot - cal.xy_hole_shrink_mm;
-            let (ins_sev, ins_detail) = if (3.85..=4.15).contains(&printed_pilot) {
-                (
-                    Severity::Pass,
-                    format!(
-                        "Drawn Ø{drawn_pilot:.2} mm prints at Ø{printed_pilot:.2} mm — nominal melt-in pilot for ruthex/rx-m3x5.7."
+            if let Some(vcal) = cal.bore_calibration_for(BoreOrientation::Vertical) {
+                let outcome = evaluate_pilot_bore_fit(
+                    "Ruthex M3×5.7 insert",
+                    BoreOrientation::Vertical,
+                    drawn_pilot,
+                    vcal,
+                    (3.85, 4.15),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: outcome.severity,
+                    title: "Ruthex M3×5.7 insert pilot bore".into(),
+                    face: Some("clamp.insert_bore".into()),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm printed",
+                        outcome.printed_min_mm, outcome.printed_max_mm
                     ),
-                )
-            } else if (3.70..=4.28).contains(&printed_pilot) {
-                (
-                    Severity::Warn,
-                    format!(
-                        "Printed pilot Ø{printed_pilot:.2} mm is near tolerance limit for ruthex/rx-m3x5.7 (target Ø3.85..4.15 mm)."
-                    ),
-                )
+                    limit: "Ø3.85..4.15 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
             } else {
-                (
-                    Severity::Fail,
-                    format!(
-                        "Printed pilot Ø{printed_pilot:.2} mm outside ruthex/rx-m3x5.7 spec (Ø3.85..4.15 mm)."
+                emit_missing_cal(
+                    BoreOrientation::Vertical,
+                    "clamp.insert_bore",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
+
+            if let Some(hcal) = cal.bore_calibration_for(BoreOrientation::Horizontal) {
+                let pin_od = lookup_sku("din912/m3x20")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(3.0, 2.86, 3.0));
+                let outcome = evaluate_bore_fit(
+                    "M3 hinge pin bore",
+                    BoreOrientation::Horizontal,
+                    3.30,
+                    hcal,
+                    (pin_od.min, pin_od.max),
+                    (0.10, 0.65),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: outcome.severity,
+                    title: "M3 hinge pin bore fit".into(),
+                    face: Some("clamp.hinge_bore".into()),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        outcome.printed_min_mm,
+                        outcome.printed_max_mm,
+                        outcome.gap_min_mm,
+                        outcome.gap_max_mm
                     ),
-                )
-            };
-            checks.push(CheckItem {
-                code: DiagnosticCode::Fit,
-                severity: ins_sev,
-                title: "Ruthex M3×5.7 insert pilot bore".into(),
-                face: Some("clamp.insert_bore".into()),
-                detail: ins_detail,
-                measured: format!("Ø{printed_pilot:.2} mm printed"),
-                limit: "Ø3.85..4.15 mm".into(),
-                evidence: EvidenceKind::Measured,
-                calibration: cal_label.clone(),
-            });
+                    limit: "+0.10..+0.65 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
+            } else {
+                emit_missing_cal(
+                    BoreOrientation::Horizontal,
+                    "clamp.hinge_bore",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
 
             let cable = param_val(doc, params, "cable", 6.5);
             let cradle_clearance = 0.80 - cal.xy_hole_shrink_mm;
@@ -434,103 +572,176 @@ pub fn evaluate(
             });
         }
         ModelKind::ElectronicsEnclosure => {
-            // 4× Ruthex M3×5.7 heat-set insert bosses: drawn Ø4.14 mm -> printed Ø4.00 mm
-            let drawn_pilot = 4.14_f32;
-            let printed_pilot = drawn_pilot - cal.xy_hole_shrink_mm;
-            let (ins_sev, ins_detail) = if (3.85..=4.15).contains(&printed_pilot) {
-                (
-                    Severity::Pass,
-                    format!(
-                        "4× M3 Ruthex brass insert bosses: drawn Ø{drawn_pilot:.2} mm prints at Ø{printed_pilot:.2} mm after -{:.2} mm shrink — nominal melt-in pilot.",
-                        cal.xy_hole_shrink_mm
+            if let Some(vcal) = cal.bore_calibration_for(BoreOrientation::Vertical) {
+                // 4× Ruthex M3×5.7 heat-set insert bosses: drawn Ø4.14 mm
+                let ins_out = evaluate_pilot_bore_fit(
+                    "4× Ruthex M3×5.7 boss",
+                    BoreOrientation::Vertical,
+                    4.14,
+                    vcal,
+                    (3.85, 4.15),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: ins_out.severity,
+                    title: "4× Ruthex M3×5.7 boss pilot".into(),
+                    face: Some("body.boss[0]".into()),
+                    detail: ins_out.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm printed",
+                        ins_out.printed_min_mm, ins_out.printed_max_mm
                     ),
-                )
-            } else if (3.70..=4.28).contains(&printed_pilot) {
-                (
-                    Severity::Warn,
-                    format!(
-                        "4× M3 insert bosses print at Ø{printed_pilot:.2} mm (near ruthex/rx-m3x5.7 limit Ø3.85..4.15 mm)."
-                    ),
-                )
-            } else {
-                (
-                    Severity::Fail,
-                    format!(
-                        "4× M3 insert bosses print at Ø{printed_pilot:.2} mm — outside ruthex/rx-m3x5.7 spec (Ø3.85..4.15 mm)."
-                    ),
-                )
-            };
-            checks.push(CheckItem {
-                code: DiagnosticCode::Fit,
-                severity: ins_sev,
-                title: "4× Ruthex M3×5.7 boss pilot".into(),
-                face: Some("body.boss[0]".into()),
-                detail: ins_detail,
-                measured: format!("Ø{printed_pilot:.2} mm printed"),
-                limit: "Ø3.85..4.15 mm".into(),
-                evidence: EvidenceKind::Measured,
-                calibration: cal_label.clone(),
-            });
+                    limit: "Ø3.85..4.15 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
 
-            // 4× DIN 912 M3×10 lid clearance bores (Ø3.40 mm drawn -> Ø3.26 mm printed vs Ø3.00 mm shank)
-            let lid_drawn = 3.40_f32;
-            let lid_printed = lid_drawn - cal.xy_hole_shrink_mm;
-            let lid_gap = lid_printed - 3.00;
-            let (lid_sev, lid_detail) = if (0.12..=0.60).contains(&lid_gap) {
-                (
-                    Severity::Pass,
-                    format!(
-                        "4× M3 lid mount bores draw Ø{lid_drawn:.2} mm → print Ø{lid_printed:.2} mm ({lid_gap:+.2} mm slip clearance over M3 shank)."
+                // 4× DIN 912 M3×10 lid clearance bores: drawn Ø3.40 mm vs M3 shank [2.86, 3.00]
+                let m3_od = lookup_sku("din912/m3x10")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(3.0, 2.86, 3.0));
+                let lid_out = evaluate_bore_fit(
+                    "4× M3 lid clearance bore",
+                    BoreOrientation::Vertical,
+                    3.40,
+                    vcal,
+                    (m3_od.min, m3_od.max),
+                    (0.12, 0.60),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: lid_out.severity,
+                    title: "4× M3 lid clearance bores".into(),
+                    face: Some("lid.mount[0]".into()),
+                    detail: lid_out.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        lid_out.printed_min_mm,
+                        lid_out.printed_max_mm,
+                        lid_out.gap_min_mm,
+                        lid_out.gap_max_mm
                     ),
-                )
-            } else if lid_gap < 0.12 {
-                (
-                    Severity::Fail,
-                    format!(
-                        "4× M3 lid mount bores print tight at Ø{lid_printed:.2} mm ({lid_gap:+.2} mm < +0.12 mm) — screw threads will bind."
-                    ),
-                )
+                    limit: "+0.12..+0.60 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
             } else {
-                (
-                    Severity::Warn,
-                    format!(
-                        "4× M3 lid mount bores print loose at Ø{lid_printed:.2} mm ({lid_gap:+.2} mm)."
-                    ),
-                )
-            };
-            checks.push(CheckItem {
-                code: DiagnosticCode::Fit,
-                severity: lid_sev,
-                title: "4× M3 lid clearance bores".into(),
-                face: Some("lid.mount[0]".into()),
-                detail: lid_detail,
-                measured: format!("Ø{lid_printed:.2} mm ({lid_gap:+.2} mm)"),
-                limit: "+0.12..+0.60 mm".into(),
-                evidence: EvidenceKind::Measured,
-                calibration: cal_label.clone(),
-            });
+                emit_missing_cal(
+                    BoreOrientation::Vertical,
+                    "body.boss[0]",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
         }
         ModelKind::Declarative => {
-            evaluate_declarative_fits(doc, mesh, cal, &cal_label, &mut checks);
+            evaluate_declarative_fits(
+                doc,
+                mesh,
+                cal,
+                &cal_label,
+                &mut checks,
+                &mut missing_orientations_emitted,
+            );
         }
-        ModelKind::External(_) => {
+        ModelKind::External(ext_path) => {
             let cyl_count = mesh
                 .faces
                 .iter()
-                .filter(|f| matches!(f.kind, SurfaceKind::Cylinder { .. }))
+                .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Cylinder { .. }))
                 .count();
+            let freeform_count = mesh
+                .faces
+                .iter()
+                .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Freeform))
+                .count();
+            let ext_lower = ext_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_mesh_format = matches!(ext_lower.as_str(), "stl" | "3mf" | "obj");
+            let is_approx = is_mesh_format || freeform_count > 0 || cyl_count == 0;
+            let has_fit_rule = doc
+                .must_rules
+                .iter()
+                .any(|r| r.raw.trim().starts_with("must fit("));
+
+            let sev = if !is_approx {
+                Severity::Pass
+            } else if opts.require_exact_brep || has_fit_rule {
+                Severity::Fail
+            } else {
+                Severity::Warn
+            };
+
             checks.push(CheckItem {
                 code: DiagnosticCode::Approx,
-                severity: Severity::Pass,
-                title: "Imported mesh metrology".into(),
+                severity: sev,
+                title: "Imported geometry fidelity".into(),
                 face: None,
+                detail: if !is_approx {
+                    format!(
+                        "Imported exact analytic CAD ({} faces, {} analytic cylinders) from `{}`.",
+                        mesh.faces.len(),
+                        cyl_count,
+                        ext_path.display()
+                    )
+                } else {
+                    format!(
+                        "Imported mesh-only / approximate geometry (`{}`: {} faces, {} analytic cylinders, {} freeform faces) cannot be certified as exact B-rep{}.",
+                        ext_path.display(),
+                        mesh.faces.len(),
+                        cyl_count,
+                        freeform_count,
+                        if sev == Severity::Fail {
+                            " under strict exact-fit/B-rep verification"
+                        } else {
+                            "; export STEP or rebuild natively for exact bore metrology"
+                        }
+                    )
+                },
+                measured: format!("{cyl_count} analytic cyl · {freeform_count} freeform"),
+                limit: if opts.require_exact_brep {
+                    "Exact analytic B-rep required".into()
+                } else {
+                    "Analytic B-rep recommended".into()
+                },
+                evidence: if is_approx {
+                    EvidenceKind::Estimated
+                } else {
+                    EvidenceKind::Exact
+                },
+                calibration: cal_label.clone(),
+            });
+        }
+    }
+
+    // Freeform approximation guard on non-external models as well
+    if !matches!(doc.model_kind, ModelKind::External(_)) {
+        let freeform_faces: Vec<&str> = mesh
+            .faces
+            .iter()
+            .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Freeform))
+            .map(|f| f.path.as_str())
+            .collect();
+        if !freeform_faces.is_empty() {
+            checks.push(CheckItem {
+                code: DiagnosticCode::Approx,
+                severity: if opts.require_exact_brep {
+                    Severity::Fail
+                } else {
+                    Severity::Warn
+                },
+                title: "Approximate freeform geometry".into(),
+                face: freeform_faces.first().map(|s| (*s).to_string()),
                 detail: format!(
-                    "Imported external CAD ({} faces, {} analytic cylinders); verify hardware bores manually.",
-                    mesh.faces.len(),
-                    cyl_count
+                    "{} printed face(s) fell back to approximate mesh/freeform representation ({}); exact analytic B-rep precision is unavailable.",
+                    freeform_faces.len(),
+                    freeform_faces.iter().take(3).copied().collect::<Vec<_>>().join(", ")
                 ),
-                measured: format!("{} faces", mesh.faces.len()),
-                limit: "External reference".into(),
+                measured: format!("{} freeform face(s)", freeform_faces.len()),
+                limit: "0 approximate faces".into(),
                 evidence: EvidenceKind::Estimated,
                 calibration: cal_label.clone(),
             });
@@ -841,8 +1052,65 @@ pub fn evaluate(
     }
 
     // ------------------------------------------------------------------------
-    // 6. #OVERHANG! — Unsupported print overhang angle (°) AND surface area (mm²)
+    // 5b. #RETAIN! — Insertion-path sweep, fastener tool access & loose parts
     // ------------------------------------------------------------------------
+    let ret_report = retention::evaluate_retention(doc, mesh);
+    if !ret_report.findings.is_empty() {
+        for finding in &ret_report.findings {
+            let title = match finding.kind {
+                RetentionIssueKind::BlockedToolAccess => "Fastener tool-access clearance",
+                RetentionIssueKind::BlockedInsertion => "Assembly straight-path insertion",
+                RetentionIssueKind::FloatingHardware => "Unconstrained floating hardware",
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::Retain,
+                severity: Severity::Fail,
+                title: title.into(),
+                face: Some(finding.part_name.clone()),
+                detail: finding.detail.clone(),
+                measured: match finding.kind {
+                    RetentionIssueKind::FloatingHardware => {
+                        format!("{:.1} mm gap", finding.clearance_mm)
+                    }
+                    _ => format!("blocked at +{:.1} mm", finding.clearance_mm),
+                },
+                limit: match finding.kind {
+                    RetentionIssueKind::BlockedToolAccess => "≥ 30 mm clear tool access".into(),
+                    RetentionIssueKind::BlockedInsertion => "≥ 40 mm clear insertion".into(),
+                    RetentionIssueKind::FloatingHardware => "≤ 5.0 mm retention contact".into(),
+                },
+                evidence: EvidenceKind::Exact,
+                calibration: "exact BVH sweep".into(),
+            });
+        }
+    } else if ret_report.checked_parts > 0 {
+        checks.push(CheckItem {
+            code: DiagnosticCode::Retain,
+            severity: Severity::Pass,
+            title: "Assembly insertion & tool access".into(),
+            face: None,
+            detail: format!(
+                "All {} bought hardware component(s) have unobstructed straight-line insertion paths, hex-key tool clearance, and retention contact.",
+                ret_report.checked_parts
+            ),
+            measured: format!("{} part(s) clear", ret_report.checked_parts),
+            limit: "0 obstructions".into(),
+            evidence: EvidenceKind::Exact,
+            calibration: "exact BVH sweep".into(),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. #OVERHANG! — Unsupported print overhang angle (°), area (mm²),
+    //                 layer-contour floating islands & unsupported bridge spans
+    // ------------------------------------------------------------------------
+    let island_report = islands::analyze_layers_and_bridges(mesh, cal);
+    let valid_bridge_faces: HashSet<String> = island_report
+        .valid_bridges
+        .iter()
+        .filter_map(|b| b.face_path.clone())
+        .collect();
+
     let part_min_z: HashMap<u32, f32> = mesh
         .parts
         .iter()
@@ -878,7 +1146,11 @@ pub fn evaluate(
                 max_bore_overhang_deg = f.overhang_deg;
                 worst_bore_face = Some(f.path.clone());
             }
-            SurfaceKind::Plane if f.area_mm2 > 4.0 && f.overhang_deg > max_flat_overhang_deg => {
+            SurfaceKind::Plane
+                if f.area_mm2 > 4.0
+                    && f.overhang_deg > max_flat_overhang_deg
+                    && !valid_bridge_faces.contains(&f.path) =>
+            {
                 max_flat_overhang_deg = f.overhang_deg;
                 max_flat_overhang_area = f.area_mm2;
                 worst_flat_face = Some(f.path.clone());
@@ -1001,6 +1273,24 @@ pub fn evaluate(
                         cal.max_overhang_deg
                     ),
                 )
+            } else if !island_report.valid_bridges.is_empty() {
+                let max_b = island_report
+                    .valid_bridges
+                    .iter()
+                    .map(|b| b.span_mm)
+                    .fold(0.0_f32, f32::max);
+                (
+                    Severity::Warn,
+                    island_report
+                        .valid_bridges
+                        .first()
+                        .and_then(|b| b.face_path.clone())
+                        .or(worst_face.clone()),
+                    format!(
+                        "Supported horizontal bridge ({max_b:.1} mm ≤ {:.0} mm limit) bridges cleanly support-free on {}.",
+                        MAX_UNSUPPORTED_BRIDGE_MM, cal.printer
+                    ),
+                )
             } else if max_overhang_deg > cal.max_overhang_deg {
                 (
                     Severity::Warn,
@@ -1032,8 +1322,70 @@ pub fn evaluate(
         measured: format!("{max_overhang_deg:.0}° max · {overhang_area_mm2:.1} mm²"),
         limit: format!("≤ {:.0}°", cal.max_overhang_deg),
         evidence: EvidenceKind::Calculated,
-        calibration: cal_label,
+        calibration: cal_label.clone(),
     });
+
+    // Floating unprinted island diagnostics (layer-contour analysis)
+    if !island_report.floating_islands.is_empty() {
+        let island_sev = if matches!(doc.model_kind, ModelKind::CableClip) {
+            Severity::Warn
+        } else {
+            Severity::Fail
+        };
+        for isl in &island_report.floating_islands {
+            checks.push(CheckItem {
+                code: DiagnosticCode::Overhang,
+                severity: island_sev,
+                title: "Floating unprinted island".into(),
+                face: Some(isl.part_name.clone()),
+                detail: format!(
+                    "Floating island in `{}` at z = {:.2} mm (z_rel = {:.2} mm, centroid ({:.1}, {:.1}, {:.1}) mm, area {:.1} mm²) has zero XY support on the layer below.",
+                    isl.part_name,
+                    isl.z_mm,
+                    isl.z_rel_mm,
+                    isl.centroid.x,
+                    isl.centroid.y,
+                    isl.centroid.z,
+                    isl.area_mm2
+                ),
+                measured: format!("z = {:.2} mm · {:.1} mm²", isl.z_mm, isl.area_mm2),
+                limit: "0 floating islands".into(),
+                evidence: EvidenceKind::Calculated,
+                calibration: cal_label.clone(),
+            });
+        }
+    }
+
+    // Excessive unsupported bridge span diagnostics (> 25 mm)
+    if !island_report.excessive_bridges.is_empty() {
+        let bridge_sev = if matches!(doc.model_kind, ModelKind::CableClip) {
+            Severity::Warn
+        } else {
+            Severity::Fail
+        };
+        for br in &island_report.excessive_bridges {
+            checks.push(CheckItem {
+                code: DiagnosticCode::Overhang,
+                severity: bridge_sev,
+                title: "Excessive unsupported bridge span".into(),
+                face: br.face_path.clone().or_else(|| Some(br.part_name.clone())),
+                detail: format!(
+                    "Unsupported horizontal bridge in `{}` at z = {:.2} mm spans {:.1} mm (> {:.0} mm limit) at ({:.1}, {:.1}, {:.1}) mm.",
+                    br.part_name,
+                    br.z_mm,
+                    br.span_mm,
+                    MAX_UNSUPPORTED_BRIDGE_MM,
+                    br.centroid.x,
+                    br.centroid.y,
+                    br.centroid.z
+                ),
+                measured: format!("{:.1} mm span", br.span_mm),
+                limit: format!("≤ {:.0} mm", MAX_UNSUPPORTED_BRIDGE_MM),
+                evidence: EvidenceKind::Calculated,
+                calibration: cal_label.clone(),
+            });
+        }
+    }
 
     let pass_count = checks
         .iter()
@@ -1366,14 +1718,20 @@ fn format_bvh_clashes(clashes: &[parts_geom::ClashHit]) -> String {
         .join("; ")
 }
 
-/// Evaluate `fit(<buy_or_dia> in <face>[, gap: min..max mm])` rules on `Declarative` models.
+/// Evaluate explicit `fit(<buy_or_dia> in <face>[, gap: min..max mm])` rules AND 1-to-1
+/// cylindrical bore metrology on `Declarative` models using orientation-specific worst-case
+/// interval arithmetic (never cross-inheriting vertical calibration onto horizontal bores).
 fn evaluate_declarative_fits(
     doc: &PartDoc,
     mesh: &SceneMesh,
     cal: &CalibrationProfile,
     cal_label: &str,
     checks: &mut Vec<CheckItem>,
+    missing_orientations_emitted: &mut HashSet<BoreOrientation>,
 ) {
+    let mut explicitly_checked_faces: HashSet<u32> = HashSet::new();
+
+    // 1. Explicit `must fit(...)` rules
     for rule in &doc.must_rules {
         let Some(expr) = rule.raw.trim().strip_prefix("must ") else {
             continue;
@@ -1393,117 +1751,236 @@ fn evaluate_declarative_fits(
             continue;
         };
 
-        let drawn_d = match face_meta.kind {
-            SurfaceKind::Cylinder { radius, .. } => 2.0 * radius,
+        let (drawn_d, axis) = match face_meta.kind {
+            SurfaceKind::Cylinder { radius, axis } => (2.0 * radius, axis),
             _ => continue,
         };
-        let printed_d = drawn_d - cal.xy_hole_shrink_mm;
+        explicitly_checked_faces.insert(face_meta.face_id);
+        let orientation = classify_bore_orientation(axis);
+
+        let Some(bore_cal) = cal.bore_calibration_for(orientation) else {
+            if missing_orientations_emitted.insert(orientation) {
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Cal,
+                    severity: Severity::Fail,
+                    title: format!("Missing {} bore calibration", orientation.as_str()),
+                    face: Some(face_sel.to_string()),
+                    detail: format!(
+                        "{} bore `{face_sel}` requires calibrated {} bore measurements; {} bores cannot inherit vertical/other bore calibration.",
+                        capitalize_first(orientation.as_str()),
+                        orientation.as_str(),
+                        orientation.as_str(),
+                    ),
+                    measured: format!("no {} coupon data", orientation.as_str()),
+                    limit: format!("Calibrated {} bore required", orientation.as_str()),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.to_string(),
+                });
+            }
+            continue;
+        };
 
         let explicit_gap = parse_gap_range(gap_part);
 
-        // Determine nominal mating diameter from bought SKU or literal length
+        // Determine nominal mating tolerance from bought SKU or literal length
         if let Some(buy) = doc.bought.iter().find(|b| b.name == target_item)
             && let Some(spec) = lookup_sku(&buy.sku)
         {
             if spec.is_insert() {
-                let target_nom = spec.pilot_d_mm - 0.14;
-                let (lo, hi) = (target_nom - 0.15, target_nom + 0.15);
-                let (sev, detail) = if printed_d >= lo && printed_d <= hi {
-                    (
-                        Severity::Pass,
-                        format!(
-                            "Drawn Ø{drawn_d:.2} mm prints at Ø{printed_d:.2} mm — within {} melt-in pilot spec (Ø{lo:.2}..{hi:.2} mm).",
-                            spec.sku
-                        ),
-                    )
-                } else {
-                    (
-                        Severity::Fail,
-                        format!(
-                            "Drawn Ø{drawn_d:.2} mm prints at Ø{printed_d:.2} mm — outside {} pilot spec (Ø{lo:.2}..{hi:.2} mm).",
-                            spec.sku
-                        ),
-                    )
-                };
+                let rec = spec.fdm_bore_mating().recommended_bore_mm;
+                let outcome = evaluate_pilot_bore_fit(
+                    spec.label,
+                    orientation,
+                    drawn_d,
+                    bore_cal,
+                    (rec.min, rec.max),
+                );
                 checks.push(CheckItem {
                     code: DiagnosticCode::Fit,
-                    severity: sev,
+                    severity: outcome.severity,
                     title: format!("{} pilot fit", spec.label),
                     face: Some(face_sel.to_string()),
-                    detail,
-                    measured: format!("Ø{printed_d:.2} mm printed"),
-                    limit: format!("Ø{lo:.2}..{hi:.2} mm"),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm printed",
+                        outcome.printed_min_mm, outcome.printed_max_mm
+                    ),
+                    limit: format!("Ø{:.2}..{:.2} mm", rec.min, rec.max),
                     evidence: EvidenceKind::Measured,
                     calibration: cal_label.to_string(),
                 });
             } else {
-                let gap = printed_d - spec.od_mm;
-                let (min_g, max_g) = explicit_gap.unwrap_or_else(|| {
-                    if spec.is_screw() {
-                        (0.10, 0.65)
-                    } else {
-                        (0.04, 0.30)
-                    }
-                });
-                let (sev, detail) = if gap < min_g {
-                    (
-                        Severity::Fail,
-                        format!(
-                            "Printed Ø{printed_d:.2} mm binds on {} Ø{:.2} mm (gap {gap:+.2} mm < {min_g:+.2} mm).",
-                            spec.sku, spec.od_mm
-                        ),
-                    )
-                } else if gap <= max_g {
-                    (
-                        Severity::Pass,
-                        format!(
-                            "Drawn Ø{drawn_d:.2} mm prints at Ø{printed_d:.2} mm ({gap:+.2} mm gap over {} Ø{:.2} mm).",
-                            spec.sku, spec.od_mm
-                        ),
-                    )
-                } else {
-                    (
-                        Severity::Fail,
-                        format!(
-                            "Printed Ø{printed_d:.2} mm is oversized over {} Ø{:.2} mm (gap {gap:+.2} mm > {max_g:+.2} mm).",
-                            spec.sku, spec.od_mm
-                        ),
-                    )
-                };
+                let od = spec.od_tolerance();
+                let target_gap = explicit_gap.unwrap_or_else(|| default_sku_gap_range(spec));
+                let outcome = evaluate_bore_fit(
+                    spec.label,
+                    orientation,
+                    drawn_d,
+                    bore_cal,
+                    (od.min, od.max),
+                    target_gap,
+                );
                 checks.push(CheckItem {
                     code: DiagnosticCode::Fit,
-                    severity: sev,
+                    severity: outcome.severity,
                     title: format!("{} clearance fit", spec.label),
                     face: Some(face_sel.to_string()),
-                    detail,
-                    measured: format!("Ø{printed_d:.2} mm ({gap:+.2} mm)"),
-                    limit: format!("{min_g:+.2}..{max_g:+.2} mm"),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        outcome.printed_min_mm,
+                        outcome.printed_max_mm,
+                        outcome.gap_min_mm,
+                        outcome.gap_max_mm
+                    ),
+                    limit: format!("{:+.2}..{:+.2} mm", target_gap.0, target_gap.1),
                     evidence: EvidenceKind::Measured,
                     calibration: cal_label.to_string(),
                 });
             }
         } else if let Some(nom_d) = parse_mm_value(target_item) {
-            let gap = printed_d - nom_d;
-            let (min_g, max_g) = explicit_gap.unwrap_or((0.04, 0.35));
-            let sev = if gap >= min_g && gap <= max_g {
-                Severity::Pass
-            } else {
-                Severity::Fail
-            };
+            let target_gap = explicit_gap.unwrap_or((0.04, 0.35));
+            let outcome = evaluate_bore_fit(
+                face_sel,
+                orientation,
+                drawn_d,
+                bore_cal,
+                (nom_d, nom_d),
+                target_gap,
+            );
             checks.push(CheckItem {
                 code: DiagnosticCode::Fit,
-                severity: sev,
+                severity: outcome.severity,
                 title: format!("Calibrated bore fit on {face_sel}"),
                 face: Some(face_sel.to_string()),
-                detail: format!(
-                    "Drawn Ø{drawn_d:.2} mm prints at Ø{printed_d:.2} mm vs nominal Ø{nom_d:.2} mm (gap {gap:+.2} mm)."
+                detail: outcome.detail,
+                measured: format!(
+                    "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                    outcome.printed_min_mm,
+                    outcome.printed_max_mm,
+                    outcome.gap_min_mm,
+                    outcome.gap_max_mm
                 ),
-                measured: format!("Ø{printed_d:.2} mm ({gap:+.2} mm)"),
-                limit: format!("{min_g:+.2}..{max_g:+.2} mm"),
+                limit: format!("{:+.2}..{:+.2} mm", target_gap.0, target_gap.1),
                 evidence: EvidenceKind::Measured,
                 calibration: cal_label.to_string(),
             });
         }
+    }
+
+    // 2. 1-to-1 Cylindrical Bore Metrology across all declared `buy` hardware SKUs
+    if !doc.bought.is_empty() {
+        let metrology = match_hardware_bores_1to1(doc, mesh);
+
+        for (buy_name, sku, missing_qty) in &metrology.unmatched_requirements {
+            checks.push(CheckItem {
+                code: DiagnosticCode::Fit,
+                severity: Severity::Fail,
+                title: format!("1-to-1 bore metrology ({buy_name})"),
+                face: None,
+                detail: format!(
+                    "1-to-1 bore metrology failed: `buy {buy_name}` ({sku}) is missing {missing_qty} unique printed cylindrical bore(s) — a single bore cannot satisfy multiple hardware components."
+                ),
+                measured: format!("{missing_qty} unmatched hardware instance(s)"),
+                limit: "1 unique bore per hardware instance".into(),
+                evidence: EvidenceKind::Exact,
+                calibration: cal_label.to_string(),
+            });
+        }
+
+        for m in &metrology.matches {
+            if explicitly_checked_faces.contains(&m.face_id) {
+                continue;
+            }
+            let Some(spec) = lookup_sku(&m.sku) else {
+                continue;
+            };
+            let Some(bore_cal) = cal.bore_calibration_for(m.orientation) else {
+                if missing_orientations_emitted.insert(m.orientation) {
+                    checks.push(CheckItem {
+                        code: DiagnosticCode::Cal,
+                        severity: Severity::Fail,
+                        title: format!("Missing {} bore calibration", m.orientation.as_str()),
+                        face: Some(m.face_path.clone()),
+                        detail: format!(
+                            "{} bore `{}` for `{}` ({}) requires calibrated {} bore measurements; {} bores cannot inherit vertical/other bore calibration.",
+                            capitalize_first(m.orientation.as_str()),
+                            m.face_path,
+                            m.buy_name,
+                            m.sku,
+                            m.orientation.as_str(),
+                            m.orientation.as_str(),
+                        ),
+                        measured: format!("no {} coupon data", m.orientation.as_str()),
+                        limit: format!("Calibrated {} bore required", m.orientation.as_str()),
+                        evidence: EvidenceKind::Measured,
+                        calibration: cal_label.to_string(),
+                    });
+                }
+                continue;
+            };
+
+            if spec.is_insert() {
+                let rec = spec.fdm_bore_mating().recommended_bore_mm;
+                let outcome = evaluate_pilot_bore_fit(
+                    spec.label,
+                    m.orientation,
+                    m.drawn_d_mm,
+                    bore_cal,
+                    (rec.min, rec.max),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: outcome.severity,
+                    title: format!("{} pilot fit ({})", spec.label, m.face_path),
+                    face: Some(m.face_path.clone()),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm printed",
+                        outcome.printed_min_mm, outcome.printed_max_mm
+                    ),
+                    limit: format!("Ø{:.2}..{:.2} mm", rec.min, rec.max),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.to_string(),
+                });
+            } else {
+                let od = spec.od_tolerance();
+                let target_gap = default_sku_gap_range(spec);
+                let outcome = evaluate_bore_fit(
+                    spec.label,
+                    m.orientation,
+                    m.drawn_d_mm,
+                    bore_cal,
+                    (od.min, od.max),
+                    target_gap,
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: outcome.severity,
+                    title: format!("{} fit ({})", spec.label, m.face_path),
+                    face: Some(m.face_path.clone()),
+                    detail: outcome.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        outcome.printed_min_mm,
+                        outcome.printed_max_mm,
+                        outcome.gap_min_mm,
+                        outcome.gap_max_mm
+                    ),
+                    limit: format!("{:+.2}..{:+.2} mm", target_gap.0, target_gap.1),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -2076,6 +2553,265 @@ must wall_around(plate.top) >= 1.6 mm
                 .unwrap()
                 .severity,
             Severity::Fail
+        );
+    }
+
+    #[test]
+    fn bore_orientation_classifier_and_strict_non_inheritance() {
+        assert_eq!(classify_bore_orientation(Vec3::Z), BoreOrientation::Vertical);
+        assert_eq!(
+            classify_bore_orientation(Vec3::new(0.0, 0.0, -1.0)),
+            BoreOrientation::Vertical
+        );
+        assert_eq!(classify_bore_orientation(Vec3::Y), BoreOrientation::Horizontal);
+        assert_eq!(classify_bore_orientation(Vec3::X), BoreOrientation::Horizontal);
+        assert_eq!(
+            classify_bore_orientation(Vec3::new(0.707, 0.0, 0.707)),
+            BoreOrientation::Angled
+        );
+
+        let mut vert_only = default_calibration();
+        vert_only.horizontal_bore = None;
+        vert_only.angled_bore = None;
+        assert!(vert_only.bore_calibration_for(BoreOrientation::Vertical).is_some());
+        assert!(vert_only.bore_calibration_for(BoreOrientation::Horizontal).is_none());
+        assert!(vert_only.bore_calibration_for(BoreOrientation::Angled).is_none());
+
+        // BearingBlock has a horizontal bearing seat -> MUST fail #CAL! when horizontal_bore is None
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let params = doc.current_params();
+        let mesh = build_scene_for_doc(&doc, &params, 0.0).unwrap();
+        let rep = evaluate(&doc, &mesh, &params, &vert_only);
+        assert!(!rep.passed);
+        let cal_fail = rep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Cal && c.severity == Severity::Fail)
+            .expect("missing horizontal bore must emit #CAL! Fail");
+        assert!(
+            cal_fail.detail.to_ascii_lowercase().contains("horizontal")
+                && cal_fail.detail.to_ascii_lowercase().contains("cannot inherit"),
+            "unexpected #CAL! detail: {}",
+            cal_fail.detail
+        );
+    }
+
+    #[test]
+    fn worst_case_interval_bore_fit_and_suggested_diameter() {
+        let bcal = BoreCalibration::new(0.14, 0.05);
+        // Nominal printed = 22.20 - 0.14 = 22.06 (+0.06 nominal),
+        // but worst-case tightest = 22.20 - 0.14 - 0.05 - 22.00 = +0.01 < +0.04 -> FAIL!
+        let fail_out = evaluate_bore_fit(
+            "608-2RS",
+            BoreOrientation::Horizontal,
+            22.20,
+            bcal,
+            (21.991, 22.000),
+            (0.04, 0.24),
+        );
+        assert_eq!(fail_out.severity, Severity::Fail);
+        assert!((fail_out.gap_min_mm - 0.01).abs() < 1e-3);
+        assert!(fail_out.detail.contains("Suggested drawn Ø:"));
+
+        // Using the suggested drawn Ø centers the worst-case interval inside target -> PASS!
+        let pass_out = evaluate_bore_fit(
+            "608-2RS",
+            BoreOrientation::Horizontal,
+            fail_out.suggested_drawn_d_mm,
+            bcal,
+            (21.991, 22.000),
+            (0.04, 0.24),
+        );
+        assert_eq!(pass_out.severity, Severity::Pass, "{}", pass_out.detail);
+    }
+
+    #[test]
+    fn calibration_toml_roundtrip_and_disk_persistence() {
+        let mut cal = default_calibration();
+        cal.angled_bore = None; // verify None orientation stays None across TOML round-trip
+        let toml_str = cal.to_toml();
+        assert!(toml_str.contains("vertical_bore_undersize_mm"));
+        assert!(toml_str.contains("horizontal_bore_undersize_mm"));
+        assert!(!toml_str.contains("angled_bore_undersize_mm"));
+
+        let parsed = CalibrationProfile::from_toml(&toml_str).unwrap();
+        assert_eq!(parsed.printer, cal.printer);
+        assert_eq!(parsed.material, cal.material);
+        assert_eq!(parsed.calibrated_date, cal.calibrated_date);
+        assert_eq!(parsed.vertical_bore, cal.vertical_bore);
+        assert_eq!(parsed.horizontal_bore, cal.horizontal_bore);
+        assert_eq!(parsed.angled_bore, None);
+
+        // Also parse docs/04-physical-proof-and-try-it.md format (negative undersize + unquoted date + comments)
+        let doc_toml = r#"
+# ~/.config/parts/calibrations/bambu-p1s-petg-04.toml
+printer = "bambu-p1s"
+material = "petg"
+nozzle_mm = 0.40
+layer_mm = 0.20
+measured_date = 2026-12-28
+xy_outer_offset_mm = +0.04
+vertical_bore_undersize_mm = -0.14   # ±0.04 mm repeatability
+vertical_repeatability_mm = 0.04
+horizontal_bore_undersize_mm = -0.22 # ±0.06 mm repeatability
+horizontal_repeatability_mm = 0.06
+"#;
+        let doc_cal = CalibrationProfile::from_toml(doc_toml).unwrap();
+        assert_eq!(doc_cal.calibrated_date, "2026-12-28");
+        assert!((doc_cal.vertical_bore.unwrap().undersize_mm - 0.14).abs() < 1e-4);
+        assert!((doc_cal.horizontal_bore.unwrap().undersize_mm - 0.22).abs() < 1e-4);
+        assert!(doc_cal.angled_bore.is_none());
+
+        // Disk save/load round-trip
+        let tmp_path = std::env::temp_dir().join("parts_proof_cal_roundtrip_test.toml");
+        save_calibration(&doc_cal, &tmp_path).unwrap();
+        let reloaded = load_calibration(&tmp_path).unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+        assert_eq!(reloaded.printer, "bambu-p1s");
+        assert_eq!(reloaded.horizontal_bore, doc_cal.horizontal_bore);
+    }
+
+    #[test]
+    fn calibration_coupon_is_watertight_with_all_named_features_and_passes_proof() {
+        let coupon = build_calibration_coupon("Bambu Lab P1S", 0.4);
+        assert!(coupon.watertight, "coupon must be watertight");
+        let sz = coupon.bounds.size();
+        assert!((50.0..=60.0).contains(&sz.x), "coupon X size: {}", sz.x);
+        assert!((24.0..=32.0).contains(&sz.y), "coupon Y size: {}", sz.y);
+        assert!((10.0..=14.0).contains(&sz.z), "coupon Z size: {}", sz.z);
+
+        let expected_cyls = [
+            ("coupon.v_bore_32", 3.2_f32, BoreOrientation::Vertical),
+            ("coupon.v_bore_40", 4.0, BoreOrientation::Vertical),
+            ("coupon.v_bore_50", 5.0, BoreOrientation::Vertical),
+            ("coupon.v_bore_80", 8.0, BoreOrientation::Vertical),
+            ("coupon.h_bore_40", 4.0, BoreOrientation::Horizontal),
+            ("coupon.h_bore_80", 8.0, BoreOrientation::Horizontal),
+            ("coupon.outer_boss_10", 10.0, BoreOrientation::Vertical),
+        ];
+        for (path, dia, orient) in expected_cyls {
+            let f = coupon
+                .face_by_path(path)
+                .unwrap_or_else(|| panic!("missing coupon face `{path}`"));
+            match f.kind {
+                SurfaceKind::Cylinder { radius, axis } => {
+                    assert!(
+                        (2.0 * radius - dia).abs() < 0.05,
+                        "face {path} expected Ø{dia}, got Ø{}",
+                        2.0 * radius
+                    );
+                    assert_eq!(classify_bore_orientation(axis), orient, "face {path} orientation");
+                }
+                other => panic!("expected Cylinder for {path}, got {other:?}"),
+            }
+        }
+
+        // Layer-contour & bridge analysis: 0 floating islands, 0 excessive bridges, valid 14 mm bridge
+        let cal = default_calibration();
+        let ib = analyze_layers_and_bridges(&coupon, &cal);
+        assert!(ib.floating_islands.is_empty(), "coupon islands: {:?}", ib.floating_islands);
+        assert!(ib.excessive_bridges.is_empty(), "coupon excessive bridges: {:?}", ib.excessive_bridges);
+        assert!(
+            ib.valid_bridges.iter().any(|b| (b.span_mm - 14.0).abs() < 1.0),
+            "expected ~14 mm calibration bridge arch, got {:?}",
+            ib.valid_bridges
+        );
+
+        // Coupon itself passes full parts-proof evaluation!
+        let doc = PartDoc {
+            source_path: None,
+            title: "5-Minute Calibration Coupon".into(),
+            model_kind: ModelKind::Declarative,
+            source: String::new(),
+            params: Vec::new(),
+            bought: Vec::new(),
+            must_rules: Vec::new(),
+            printer_profile: cal.printer.clone(),
+            material: cal.material.clone(),
+            nozzle_mm: cal.nozzle_mm,
+            layer_mm: cal.layer_mm,
+            face_source_lines: BTreeMap::new(),
+            unit_errors: Vec::new(),
+            ref_errors: Vec::new(),
+        };
+        let rep = evaluate(&doc, &coupon, &BTreeMap::new(), &cal);
+        assert!(rep.passed, "calibration coupon should pass proof: {:?}", rep.checks);
+    }
+
+    #[test]
+    fn one_to_one_bore_metrology_prevents_duplicate_matching() {
+        let cal = default_calibration();
+        let one_bore_two_bearings = r#"parts 1
+name = "Double Claim Test"
+buy bearings = "skf/608-2rs" x 2
+part plate {
+    box(60 mm, 44 mm, 8 mm)
+    seat = bore(22.20 mm, at: (0 mm, 0 mm), depth: through)
+}
+"#;
+        let doc = parse_parts(one_bore_two_bearings, None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+        let metrology = match_hardware_bores_1to1(&doc, &mesh);
+        assert_eq!(metrology.matches.len(), 1);
+        assert_eq!(metrology.unmatched_requirements.len(), 1);
+        assert_eq!(metrology.unmatched_requirements[0].2, 1);
+
+        let rep = evaluate(&doc, &mesh, &BTreeMap::new(), &cal);
+        assert!(!rep.passed);
+        assert!(
+            rep.checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Fit && c.severity == Severity::Fail && c.detail.contains("1-to-1"))
+        );
+    }
+
+    #[test]
+    fn approx_and_stale_diagnostics_behave_honestly() {
+        let cal = default_calibration();
+        let base_doc = parse_parts(
+            "parts 1\nname = \"Box\"\npart b {\n  box(20 mm, 20 mm, 10 mm)\n}\n",
+            None,
+        )
+        .unwrap();
+        let mesh = build_scene_for_doc(&base_doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut ext_doc = base_doc.clone();
+        ext_doc.model_kind = ModelKind::External(std::path::PathBuf::from("bracket.stl"));
+
+        // Default: mesh-only STL emits #APPROX! Warn (never silently Pass!)
+        let warn_rep = evaluate(&ext_doc, &mesh, &BTreeMap::new(), &cal);
+        let approx_warn = warn_rep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Approx)
+            .expect("expected #APPROX! check");
+        assert_eq!(approx_warn.severity, Severity::Warn);
+
+        // Strict exact B-rep requested: emits #APPROX! Fail + #STALE! Warn on hash mismatch
+        let strict_opts = ProofOptions {
+            require_exact_brep: true,
+            expected_graph_hash: Some(0x1111_2222_3333_4444),
+            actual_graph_hash: Some(0xAAAA_BBBB_CCCC_DDDD),
+        };
+        let strict_rep = evaluate_with_options(&ext_doc, &mesh, &BTreeMap::new(), &cal, &strict_opts);
+        assert!(!strict_rep.passed);
+        assert_eq!(
+            strict_rep
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Approx)
+                .unwrap()
+                .severity,
+            Severity::Fail
+        );
+        assert_eq!(
+            strict_rep
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Stale)
+                .unwrap()
+                .severity,
+            Severity::Warn
         );
     }
 }

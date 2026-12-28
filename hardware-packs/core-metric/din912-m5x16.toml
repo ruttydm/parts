@@ -1,0 +1,23 @@
+schema = "parts.hardware/v1"
+sku = "din912/m5x16"
+label = "M5×16 Socket Head Cap Screw"
+category = "screw"
+material = "12.9 Oxide Steel"
+density_g_cm3 = 7.85
+unit_cost_eur = 0.22
+color = [0.22, 0.24, 0.28]
+
+[dimensions]
+od_mm = { nominal = 5.00, min = 4.82, max = 5.00 }
+id_mm = { nominal = 0.00, min = 0.00, max = 0.00 }
+length_mm = { nominal = 16.00, min = 15.65, max = 16.35 }
+head_d_mm = { nominal = 8.50, min = 8.28, max = 8.50 }
+head_h_mm = { nominal = 5.00, min = 4.82, max = 5.00 }
+
+[mating.fdm_bore]
+fit_class = "clearance"
+recommended_bore_mm = { nominal = 5.40, min = 5.15, max = 5.70 }
+min_depth_mm = 6.0
+lead_in_chamfer_mm = 0.5
+min_surrounding_wall_mm = 2.0
+tool_access_mm = 35.0

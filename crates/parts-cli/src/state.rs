@@ -1,5 +1,7 @@
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
-use parts_fab::FabReport;
+use parts_fab::{
+    FabReport, GcodeOracleReport, InfillPattern, LayerToolpath, PlateLayout, SliceOptions,
+};
 use parts_geom::{BoreDrift, DiffTag, SceneMesh, SurfaceKind, Vec3};
 use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{CalibrationProfile, ProofReport};
@@ -79,6 +81,14 @@ impl Tab {
     }
 }
 
+/// Where the Build It scrubber stands: a layer of the build plate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlateLayer {
+    pub index: usize,
+    pub total: usize,
+    pub z_mm: f32,
+}
+
 pub struct AppState {
     pub active_sample: usize,
     pub external_path: Option<PathBuf>,
@@ -94,6 +104,16 @@ pub struct AppState {
     pub proof: ProofReport,
     pub sim: SimReport,
     pub fab: FabReport,
+    pub slice_options: SliceOptions,
+    pub layer_toolpath: Option<LayerToolpath>,
+    pub plate_layout: Option<PlateLayout>,
+    /// The oracle's verdict on the G-code of the one layer on screen.
+    pub gcode_oracle: Option<GcodeOracleReport>,
+    /// Its verdict on the whole build, known once that has been exported and dropped as soon as
+    /// anything that shapes the G-code changes.
+    pub build_oracle: Option<GcodeOracleReport>,
+    pub active_plate: usize,
+    pub gcode_show_travel: bool,
     pub cal: CalibrationProfile,
     pub sidecar: SidecarView,
     pub selected_face: Option<u32>,
@@ -132,6 +152,11 @@ impl AppState {
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         let mesh = Arc::new(SceneMesh::default());
         let viewport = Arc::new(Mutex::new(ViewportState::new(mesh.clone())));
+        let mut slice_options = SliceOptions::for_doc(&doc);
+        slice_options.vertical_bore_undersize_mm = cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(cal.xy_hole_shrink_mm);
         let mut state = Self {
             active_sample: sample_idx.min(2),
             external_path: None,
@@ -145,6 +170,13 @@ impl AppState {
             proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
             sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
             fab: parts_fab::plan_build(&doc, &mesh, 0.58),
+            slice_options,
+            layer_toolpath: None,
+            plate_layout: None,
+            gcode_oracle: None,
+            build_oracle: None,
+            active_plate: 0,
+            gcode_show_travel: false,
             cal,
             sidecar,
             selected_face: None,
@@ -210,6 +242,11 @@ impl AppState {
             | (_, "electronics-enclosure.parts") => (2, None),
             _ => (3, Some(path)),
         };
+        let mut slice_options = SliceOptions::for_doc(&doc);
+        slice_options.vertical_bore_undersize_mm = cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(cal.xy_hole_shrink_mm);
         let mut state = Self {
             active_sample,
             external_path,
@@ -223,6 +260,13 @@ impl AppState {
             proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
             sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
             fab: parts_fab::plan_build(&doc, &mesh, 0.58),
+            slice_options,
+            layer_toolpath: None,
+            plate_layout: None,
+            gcode_oracle: None,
+            build_oracle: None,
+            active_plate: 0,
+            gcode_show_travel: false,
             cal,
             sidecar,
             selected_face: None,
@@ -324,6 +368,10 @@ impl AppState {
                 self.sim = parts_sim::simulate(&self.doc, &mesh, &effective, &self.sim_inputs);
                 self.fab = parts_fab::plan_build(&self.doc, &mesh, self.layer_frac);
                 self.mesh = mesh.clone();
+                self.build_oracle = None;
+                if self.tab == Tab::BuildIt {
+                    self.refresh_slicer_preview();
+                }
 
                 if let Some(sel) = self.selected_face
                     && self.mesh.face_by_id(sel).is_none()
@@ -450,6 +498,7 @@ impl AppState {
                 self.source_error = None;
                 self.build_failed = false;
                 self.overrides.clear();
+                self.sync_slice_options_from_doc();
                 self.rebuild_geometry();
                 self.refresh_code_diff();
                 Ok(())
@@ -1020,6 +1069,13 @@ impl AppState {
                 self.hovered_face = None;
                 self.highlighted_code_line = None;
                 self.sim_inputs.latch_angle_deg = 0.0;
+                self.sync_slice_options_from_doc();
+                if self.tab != Tab::BuildIt {
+                    self.layer_toolpath = None;
+                    self.plate_layout = None;
+                    self.gcode_oracle = None;
+                    self.active_plate = 0;
+                }
                 if let Ok(mut vp) = self.viewport.lock() {
                     vp.hidden_parts.clear();
                     vp.explode = 0.0;
@@ -1043,6 +1099,13 @@ impl AppState {
         self.highlighted_code_line = None;
         self.sim_inputs.latch_angle_deg = 0.0;
         self.status_toast = None;
+        self.sync_slice_options_from_doc();
+        if self.tab != Tab::BuildIt {
+            self.layer_toolpath = None;
+            self.plate_layout = None;
+            self.gcode_oracle = None;
+            self.active_plate = 0;
+        }
         if let Ok(mut vp) = self.viewport.lock() {
             vp.hidden_parts.clear();
             vp.explode = 0.0;
@@ -1152,14 +1215,112 @@ impl AppState {
         self.rebuild_geometry();
     }
 
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        if tab == Tab::BuildIt {
+            self.refresh_slicer_preview();
+        }
+    }
+
+    fn sync_slice_options_from_doc(&mut self) {
+        let mut opts = SliceOptions::for_doc(&self.doc);
+        opts.infill_pattern = self.slice_options.infill_pattern;
+        opts.supports = self.slice_options.supports;
+        opts.vertical_bore_undersize_mm = self
+            .cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(self.cal.xy_hole_shrink_mm);
+        self.slice_options = opts;
+        self.build_oracle = None;
+    }
+
+    pub fn refresh_slicer_preview(&mut self) {
+        self.slice_options.vertical_bore_undersize_mm = self
+            .cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(self.cal.xy_hole_shrink_mm);
+        let (tp, plate, oracle) = parts_fab::slice_layer_preview(
+            &self.doc,
+            &self.mesh,
+            self.layer_frac,
+            &self.slice_options,
+        );
+        self.active_plate = self.active_plate.min(plate.plate_index);
+        self.layer_toolpath = Some(tp);
+        self.plate_layout = Some(plate);
+        self.gcode_oracle = Some(oracle);
+    }
+
+    /// Height of a printed part as it stands on the plate.
+    pub fn part_height_mm(&self, part_id: u32) -> f32 {
+        self.mesh
+            .parts
+            .iter()
+            .find(|part| part.part_id == part_id)
+            .map_or(0.0, |part| part.bounds.size().z)
+    }
+
+    /// The layer the plate shows. Parts print side by side, so a lid adds nothing to the height of
+    /// the box it closes: `fab.active_layer` cuts the assembled model and counts more layers.
+    pub fn plate_layer(&self) -> PlateLayer {
+        let (Some(tp), Some(plate)) = (&self.layer_toolpath, &self.plate_layout) else {
+            let layer = &self.fab.active_layer;
+            return PlateLayer {
+                index: layer.layer_index,
+                total: layer.total_layers.max(1),
+                z_mm: layer.z_mm,
+            };
+        };
+        let tallest = plate
+            .placements
+            .iter()
+            .map(|placed| self.part_height_mm(placed.part_id))
+            .fold(0.0, f32::max);
+        let layers = (tallest / self.slice_options.layer_height_mm.max(0.05)).ceil();
+        PlateLayer {
+            index: tp.layer_index,
+            total: (layers as usize).max(tp.layer_index + 1),
+            z_mm: tp.z_mm,
+        }
+    }
+
+    pub fn set_infill_pattern(&mut self, pattern: InfillPattern) {
+        if self.slice_options.infill_pattern == pattern {
+            return;
+        }
+        self.build_oracle = None;
+        self.slice_options.infill_pattern = pattern;
+        self.refresh_slicer_preview();
+    }
+
+    pub fn toggle_supports(&mut self) {
+        self.slice_options.supports = !self.slice_options.supports;
+        self.build_oracle = None;
+        self.refresh_slicer_preview();
+    }
+
+    pub fn toggle_gcode_travel(&mut self) {
+        self.gcode_show_travel = !self.gcode_show_travel;
+    }
+
+    pub fn select_plate(&mut self, idx: usize) {
+        self.active_plate = idx;
+        self.refresh_slicer_preview();
+    }
+
     pub fn set_layer_frac(&mut self, frac: f32) {
         self.layer_frac = frac.clamp(0.02, 0.98);
         self.fab = parts_fab::plan_build(&self.doc, &self.mesh, self.layer_frac);
+        if self.tab == Tab::BuildIt {
+            self.refresh_slicer_preview();
+        }
     }
 
     pub fn step_layer(&mut self, delta: isize) {
-        let total = self.fab.total_layers.max(1);
-        let cur = self.fab.active_layer.layer_index as isize;
+        let PlateLayer { index, total, .. } = self.plate_layer();
+        let cur = index as isize;
         let next = (cur + delta).clamp(0, (total.saturating_sub(1)) as isize) as usize;
         let frac = if total <= 1 {
             0.5
@@ -1169,18 +1330,33 @@ impl AppState {
         self.set_layer_frac(frac);
     }
 
+    /// Where a height on the plate falls in the assembled model, as a fraction of its height. The
+    /// tallest part on the plate decides, because it is the one every layer runs through.
+    fn model_frac_of_plate_z(&self, z_mm: f32) -> Option<f32> {
+        let plate = self.plate_layout.as_ref()?;
+        let tallest = plate
+            .placements
+            .iter()
+            .filter_map(|placed| self.mesh.parts.iter().find(|m| m.part_id == placed.part_id))
+            .max_by(|a, b| a.bounds.size().z.total_cmp(&b.bounds.size().z))?;
+        let (model, span) = (self.mesh.bounds, self.mesh.bounds.size().z);
+        (span > 1e-3).then(|| (tallest.bounds.min.z + z_mm - model.min.z) / span)
+    }
+
     pub fn preview_layer_in_3d(&mut self) {
+        let layer = self.plate_layer();
+        let frac = self.model_frac_of_plate_z(layer.z_mm);
         if let Ok(mut vp) = self.viewport.lock() {
             vp.section_axis = SectionAxis::Z;
-            vp.section_frac = self.layer_frac.clamp(0.05, 0.95);
+            vp.section_frac = frac.unwrap_or(self.layer_frac).clamp(0.05, 0.95);
             vp.dirty = true;
         }
         self.tab = Tab::View;
         self.status_toast = Some(format!(
             "Z-section at {:.2} mm (layer {}/{})",
-            self.fab.active_layer.z_mm,
-            self.fab.active_layer.layer_index + 1,
-            self.fab.total_layers.max(1)
+            layer.z_mm,
+            layer.index + 1,
+            layer.total
         ));
     }
 
@@ -1267,18 +1443,8 @@ impl AppState {
         [0.0, 0.0]
     }
 
-    pub fn export_artifact(&mut self, fmt: &str) -> Result<PathBuf, String> {
-        let ext = match fmt.to_ascii_lowercase().as_str() {
-            "step" | "stp" => "step",
-            "3mf" => "3mf",
-            "stl" => "stl",
-            other => return Err(format!("unsupported export format: {other}")),
-        };
-        let out_dir = PathBuf::from("exports");
-        std::fs::create_dir_all(&out_dir)
-            .map_err(|e| format!("failed to create exports directory: {e}"))?;
-        let stem = self
-            .doc
+    fn export_stem(&self) -> String {
+        self.doc
             .source_path
             .as_ref()
             .and_then(|p| p.file_stem())
@@ -1289,11 +1455,86 @@ impl AppState {
                 ModelKind::CableClip => "cable-clip".into(),
                 ModelKind::ElectronicsEnclosure => "electronics-enclosure".into(),
                 ModelKind::Declarative | ModelKind::External(_) => "model".into(),
-            });
-        let out_path = out_dir.join(format!("{stem}.{ext}"));
+            })
+    }
+
+    pub fn export_artifact(&mut self, fmt: &str) -> Result<PathBuf, String> {
+        let ext = match fmt.to_ascii_lowercase().as_str() {
+            "step" | "stp" => "step",
+            "3mf" => "3mf",
+            "stl" => "stl",
+            other => return Err(format!("unsupported export format: {other}")),
+        };
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}.{ext}", self.export_stem()));
         export_mesh_to_path(&self.mesh, ext, &out_path)?;
         self.status_toast = Some(format!("Exported {}", out_path.display()));
         Ok(out_path)
+    }
+
+    pub fn export_gcode(&mut self) -> Result<PathBuf, String> {
+        self.slice_options.vertical_bore_undersize_mm = self
+            .cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(self.cal.xy_hole_shrink_mm);
+        let build = parts_fab::slice_model(&self.doc, &self.mesh, &self.slice_options);
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}.gcode", self.export_stem()));
+        std::fs::write(&out_path, &build.gcode)
+            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        self.build_oracle = Some(build.oracle.clone());
+        self.status_toast = Some(format!(
+            "Exported {} ({} layers · {} arcs)",
+            out_path.display(),
+            build.total_layers,
+            build.oracle.g2_g3_arcs
+        ));
+        Ok(out_path)
+    }
+
+    pub fn export_bom_file(&mut self, fmt: &str) -> Result<PathBuf, String> {
+        let (ext, body) = match fmt.to_ascii_lowercase().as_str() {
+            "toml" => ("toml", parts_fab::export_bom_toml(&self.fab, &self.doc)),
+            "csv" => ("csv", parts_fab::export_bom_csv(&self.fab)),
+            "md" | "markdown" => ("md", parts_fab::export_bom_markdown(&self.fab, &self.doc)),
+            other => return Err(format!("unsupported BOM format: {other}")),
+        };
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-bom.{ext}", self.export_stem()));
+        std::fs::write(&out_path, body)
+            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        self.status_toast = Some(format!("Exported {}", out_path.display()));
+        Ok(out_path)
+    }
+
+    pub fn export_bundle_dir(&mut self) -> Result<PathBuf, String> {
+        self.slice_options.vertical_bore_undersize_mm = self
+            .cal
+            .vertical_bore
+            .map(|b| b.undersize_mm)
+            .unwrap_or(self.cal.xy_hole_shrink_mm);
+        let build = parts_fab::slice_model(&self.doc, &self.mesh, &self.slice_options);
+        let proof_json = serde_json::to_string_pretty(&self.proof)
+            .map_err(|e| format!("failed to serialize proof report: {e}"))?;
+        let out_dir = PathBuf::from("exports").join(format!("{}-bundle", self.export_stem()));
+        parts_fab::export_build_bundle(
+            &out_dir,
+            &self.doc,
+            &self.mesh,
+            &self.fab,
+            &build,
+            &proof_json,
+        )?;
+        self.build_oracle = Some(build.oracle.clone());
+        self.status_toast = Some(format!("Exported bundle {}", out_dir.display()));
+        Ok(out_dir)
     }
 
     pub fn poll_watchers(&mut self, now_secs: f64) -> bool {
