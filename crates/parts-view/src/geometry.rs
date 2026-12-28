@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 
 use parts_geom::{Aabb, EdgeSegment, PartKind, SceneMesh, Vec3};
 
+use crate::caliper::CaliperOverlayLine;
 use crate::{OrbitCamera, SectionAxis};
 
 /// Number of `f32` scalars per packed solid vertex (`pos3 + normal3 + color3 + meta4`).
@@ -24,6 +25,11 @@ pub const LINE_VERTEX_STRIDE: u64 = (LINE_VERTEX_FLOATS * 4) as u64;
 pub const TRIAD_VERTEX_FLOATS: usize = 6;
 /// Byte stride of one packed NDC triad vertex (`24` bytes).
 pub const TRIAD_VERTEX_STRIDE: u64 = (TRIAD_VERTEX_FLOATS * 4) as u64;
+
+/// Number of `f32` scalars per packed 3D caliper overlay vertex (`pos3 + other3 + color4 + width_side2`).
+pub const CALIPER_VERTEX_FLOATS: usize = 12;
+/// Byte stride of one packed 3D caliper overlay vertex (`48` bytes).
+pub const CALIPER_VERTEX_STRIDE: u64 = (CALIPER_VERTEX_FLOATS * 4) as u64;
 
 /// Signature identifying uploaded mesh buffers so camera orbit/pan/zoom/selection
 /// never trigger redundant GPU vertex/index/edge re-uploads.
@@ -566,6 +572,137 @@ pub fn build_triad_geometry(
     out
 }
 
+/// Builds screen-space-extruded 3D caliper overlay geometry (`TriangleList`):
+/// dark contrast halo casing first, followed by vivid signal-amber/gold dimension line,
+/// perpendicular `tick_length_mm` (default 3 mm) end-tick crossbars, and 3D octahedral diamond
+/// endpoint markers at `point_a` and `point_b`.
+pub fn build_caliper_overlay_geometry(overlay: &CaliperOverlayLine) -> Vec<f32> {
+    let a = overlay.point_a;
+    let b = overlay.point_b;
+    let delta = b.sub(a);
+    let dist = delta.len();
+    let dir = if dist > 1e-4 {
+        delta.scale(1.0 / dist)
+    } else {
+        Vec3::X
+    };
+    let ref_v = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+    let u = dir.cross(ref_v).normalize();
+    let v = dir.cross(u).normalize();
+
+    let tick_half = (overlay.tick_length_mm * 0.5).max(0.5);
+    let diamond_r = (overlay.tick_length_mm * 0.45).clamp(0.75, 2.2);
+    let diamond_col = [
+        overlay.color[0],
+        (overlay.color[1] + 0.10).min(1.0),
+        (overlay.color[2] + 0.08).min(1.0),
+        overlay.color[3],
+    ];
+
+    struct Seg {
+        p0: Vec3,
+        p1: Vec3,
+        core_half_w: f32,
+        halo_half_w: f32,
+        color: [f32; 4],
+    }
+
+    let mut segs: Vec<Seg> = Vec::with_capacity(32);
+
+    // 1. Main dimension shaft point_a -> point_b
+    if dist > 1e-4 {
+        segs.push(Seg {
+            p0: a,
+            p1: b,
+            core_half_w: 3.2,
+            halo_half_w: 5.8,
+            color: overlay.color,
+        });
+    }
+
+    // 2. Perpendicular 3 mm end-ticks + 3D octahedral diamond markers at both endpoints
+    for &pt in &[a, b] {
+        // Perpendicular crossbars along u and v so end-ticks read cleanly from every camera preset.
+        segs.push(Seg {
+            p0: pt.sub(u.scale(tick_half)),
+            p1: pt.add(u.scale(tick_half)),
+            core_half_w: 2.6,
+            halo_half_w: 5.0,
+            color: overlay.color,
+        });
+        segs.push(Seg {
+            p0: pt.sub(v.scale(tick_half)),
+            p1: pt.add(v.scale(tick_half)),
+            core_half_w: 2.6,
+            halo_half_w: 5.0,
+            color: overlay.color,
+        });
+
+        // Compact 3D diamond (12 octahedral edges) around the endpoint.
+        let pd_p = pt.add(dir.scale(diamond_r));
+        let pd_n = pt.sub(dir.scale(diamond_r));
+        let pu_p = pt.add(u.scale(diamond_r));
+        let pu_n = pt.sub(u.scale(diamond_r));
+        let pv_p = pt.add(v.scale(diamond_r));
+        let pv_n = pt.sub(v.scale(diamond_r));
+        let diamond_edges = [
+            (pd_p, pu_p),
+            (pu_p, pd_n),
+            (pd_n, pu_n),
+            (pu_n, pd_p),
+            (pd_p, pv_p),
+            (pv_p, pd_n),
+            (pd_n, pv_n),
+            (pv_n, pd_p),
+            (pu_p, pv_p),
+            (pv_p, pu_n),
+            (pu_n, pv_n),
+            (pv_n, pu_p),
+        ];
+        for (e0, e1) in diamond_edges {
+            segs.push(Seg {
+                p0: e0,
+                p1: e1,
+                core_half_w: 2.1,
+                halo_half_w: 4.2,
+                color: diamond_col,
+            });
+        }
+    }
+
+    let mut out = Vec::with_capacity(segs.len() * 2 * 6 * CALIPER_VERTEX_FLOATS);
+    let push_quad = |buf: &mut Vec<f32>, p0: Vec3, p1: Vec3, col: [f32; 4], half_w: f32| {
+        let a_neg = [
+            p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, col[0], col[1], col[2], col[3], half_w, -1.0,
+        ];
+        let a_pos = [
+            p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, col[0], col[1], col[2], col[3], half_w, 1.0,
+        ];
+        let b_pos = [
+            p1.x, p1.y, p1.z, p0.x, p0.y, p0.z, col[0], col[1], col[2], col[3], -half_w, 1.0,
+        ];
+        let b_neg = [
+            p1.x, p1.y, p1.z, p0.x, p0.y, p0.z, col[0], col[1], col[2], col[3], -half_w, -1.0,
+        ];
+        buf.extend_from_slice(&a_neg);
+        buf.extend_from_slice(&b_neg);
+        buf.extend_from_slice(&b_pos);
+        buf.extend_from_slice(&a_neg);
+        buf.extend_from_slice(&b_pos);
+        buf.extend_from_slice(&a_pos);
+    };
+
+    // Draw ALL dark contrast halos first so junctions never occlude the amber core strokes.
+    for seg in &segs {
+        push_quad(&mut out, seg.p0, seg.p1, overlay.halo_color, seg.halo_half_w);
+    }
+    for seg in &segs {
+        push_quad(&mut out, seg.p0, seg.p1, seg.color, seg.core_half_w);
+    }
+
+    out
+}
+
 /// Inputs packed into the 128-byte shader uniform block (`[f32; 32]`).
 pub struct UniformParams {
     pub camera: OrbitCamera,
@@ -591,6 +728,7 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::Thermal => 4.0,
         crate::RenderMode::FlowVelocity => 5.0,
         crate::RenderMode::ModalMode => 6.0,
+        crate::RenderMode::TopoDensity => 7.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

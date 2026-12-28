@@ -1010,18 +1010,41 @@ pub fn evaluate_with_options(
                 .iter()
                 .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Cylinder { .. }))
                 .count();
+            let analytic_count = mesh
+                .faces
+                .iter()
+                .filter(|f| {
+                    !f.is_bought
+                        && matches!(
+                            f.kind,
+                            SurfaceKind::Plane
+                                | SurfaceKind::Cylinder { .. }
+                                | SurfaceKind::Cone
+                                | SurfaceKind::Sphere { .. }
+                                | SurfaceKind::Torus { .. }
+                        )
+                })
+                .count();
             let freeform_count = mesh
                 .faces
                 .iter()
                 .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Freeform))
                 .count();
+            let brep_surface_count = analytic_count + freeform_count;
             let ext_lower = ext_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase())
                 .unwrap_or_default();
+            let is_step_format = matches!(ext_lower.as_str(), "step" | "stp");
             let is_mesh_format = matches!(ext_lower.as_str(), "stl" | "3mf" | "obj");
-            let is_approx = is_mesh_format || freeform_count > 0 || cyl_count == 0;
+            let is_triangle_soup_only = !mesh.faces.is_empty()
+                && mesh.faces.iter().all(|f| f.path.ends_with(".surface"));
+            let is_approx = if is_step_format && brep_surface_count > 0 && !is_triangle_soup_only {
+                false
+            } else {
+                is_mesh_format || freeform_count > 0 || cyl_count == 0
+            };
             let has_fit_rule = doc
                 .must_rules
                 .iter()
@@ -1042,9 +1065,11 @@ pub fn evaluate_with_options(
                 face: None,
                 detail: if !is_approx {
                     format!(
-                        "Imported exact analytic CAD ({} faces, {} analytic cylinders) from `{}`.",
+                        "Imported exact analytic/NURBS B-rep CAD ({} faces: {} analytic, {} cylinders, {} NURBS) from `{}`.",
                         mesh.faces.len(),
+                        analytic_count,
                         cyl_count,
+                        freeform_count,
                         ext_path.display()
                     )
                 } else {
@@ -1061,7 +1086,11 @@ pub fn evaluate_with_options(
                         }
                     )
                 },
-                measured: format!("{cyl_count} analytic cyl · {freeform_count} freeform"),
+                measured: if !is_approx {
+                    format!("{analytic_count} analytic · {freeform_count} NURBS")
+                } else {
+                    format!("{cyl_count} analytic cyl · {freeform_count} freeform")
+                },
                 limit: if opts.require_exact_brep {
                     "Exact analytic B-rep required".into()
                 } else {
@@ -4113,6 +4142,58 @@ part plate {
                 .unwrap()
                 .severity,
             Severity::Warn
+        );
+
+        // External analytic STEP (.step / .stp) with planar and/or NURBS faces passes `--require-exact`
+        // with ZERO #APPROX! warning or failure!
+        let mut step_doc = base_doc.clone();
+        step_doc.model_kind = ModelKind::External(std::path::PathBuf::from("solidworks_bracket.step"));
+        let step_opts = ProofOptions {
+            require_exact_brep: true,
+            ..ProofOptions::default()
+        };
+        let step_rep = evaluate_with_options(&step_doc, &mesh, &BTreeMap::new(), &cal, &step_opts);
+        assert!(
+            step_rep.passed && step_rep.warn_count == 0 && step_rep.fail_count == 0,
+            "analytic external STEP must pass --require-exact with 0 warns/fails: {:?}",
+            step_rep.checks
+        );
+        assert_eq!(
+            step_rep
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Approx)
+                .unwrap()
+                .severity,
+            Severity::Pass
+        );
+
+        // External STEP containing NURBS Freeform surfaces also passes --require-exact!
+        let mut nurbs_mesh = mesh.clone();
+        if let Some(first_face) = nurbs_mesh.faces.first_mut() {
+            first_face.kind = SurfaceKind::Freeform;
+        }
+        let nurbs_rep =
+            evaluate_with_options(&step_doc, &nurbs_mesh, &BTreeMap::new(), &cal, &step_opts);
+        assert!(
+            nurbs_rep.passed && nurbs_rep.warn_count == 0 && nurbs_rep.fail_count == 0,
+            "NURBS external STEP must pass --require-exact: {:?}",
+            nurbs_rep.checks
+        );
+
+        // External 3MF still flags #APPROX! Fail under --require-exact
+        let mut tmf_doc = base_doc;
+        tmf_doc.model_kind = ModelKind::External(std::path::PathBuf::from("bracket.3mf"));
+        let tmf_rep = evaluate_with_options(&tmf_doc, &mesh, &BTreeMap::new(), &cal, &step_opts);
+        assert!(!tmf_rep.passed);
+        assert_eq!(
+            tmf_rep
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Approx)
+                .unwrap()
+                .severity,
+            Severity::Fail
         );
     }
 

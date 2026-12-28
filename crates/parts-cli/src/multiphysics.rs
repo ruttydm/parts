@@ -4,7 +4,7 @@
 //! `parts-proof`, `parts-fab`, and `parts-view` for CLI, MCP, and desktop `AppState`.
 
 use parts_fab::{ExportedRoadKind, SliceOptions, WarpDisplacementSample, extract_toolpath_field};
-use parts_geom::SceneMesh;
+use parts_geom::{Aabb, PartKind, SceneMesh, StressField, StressZone, Vec3};
 use parts_lang::{ModelKind, PartDoc};
 use parts_proof::{
     BoreOrientation, CalibrationProfile, MonteCarloReport, run_monte_carlo_stackup,
@@ -820,4 +820,179 @@ pub fn warp_report_to_fab_samples(warp: &WarpReport) -> Vec<WarpDisplacementSamp
 /// Run model-level adjoint/Pareto parametric gradient ranking (`dSF/dp`, `dMass/dp`, `sf_per_gram`).
 pub fn run_gradients(doc: &PartDoc, mesh: &SceneMesh, load_n: f32) -> ModelGradientReport {
     compute_model_gradients(doc, mesh, load_n)
+}
+
+/// Project a 2D/3D SIMP [`parts_sim::TopoOptReport`] density grid onto `mesh.vertices` as a
+/// normalized `[0.0, 1.0]` [`StressField`] for `RenderMode::TopoDensity` visualization and
+/// graded-infill reinforcement zones in `parts-fab`.
+pub fn project_topo_density_to_field(
+    report: &parts_sim::TopoOptReport,
+    mesh: &SceneMesh,
+) -> StressField {
+    let n_verts = mesh.vertices.len();
+    if n_verts == 0 || report.nx == 0 || report.ny == 0 || report.density_grid.is_empty() {
+        return StressField {
+            vertex_stress_01: vec![0.5; n_verts],
+            peak_mpa: report.achieved_vol_frac as f32,
+            zones: Vec::new(),
+        };
+    }
+
+    let nx = report.nx;
+    let ny = report.ny;
+    let nz = report.nz.max(1);
+
+    // Use printed-part bounds so bought hardware doesn't distort the structural density domain.
+    let mut bounds = Aabb::EMPTY;
+    for p in &mesh.parts {
+        if matches!(p.kind, PartKind::Printed) {
+            bounds.include_aabb(p.bounds);
+        }
+    }
+    if !bounds.is_valid() {
+        bounds = mesh.bounds;
+    }
+    let sz = bounds.size();
+    let x_major = sz.x >= sz.y;
+    let span_u = if x_major { sz.x } else { sz.y }.max(1e-3);
+    let span_v = sz.z.max(1e-3);
+    let span_w = if x_major { sz.y } else { sz.x }.max(1e-3);
+
+    let sample_cell = |ix: usize, iy: usize, iz: usize| -> f32 {
+        let cx = ix.min(nx - 1);
+        let cy = iy.min(ny - 1);
+        let cz = iz.min(nz - 1);
+        let idx = (cz * ny + cy) * nx + cx;
+        report.density_grid.get(idx).copied().unwrap_or(0.5)
+    };
+
+    let sample_trilinear = |u01: f32, v01: f32, w01: f32| -> f32 {
+        let gx = (u01.clamp(0.0, 1.0) * (nx.saturating_sub(1)) as f32).clamp(0.0, (nx - 1) as f32);
+        let gy = (v01.clamp(0.0, 1.0) * (ny.saturating_sub(1)) as f32).clamp(0.0, (ny - 1) as f32);
+        let gz = if nz > 1 {
+            (w01.clamp(0.0, 1.0) * (nz.saturating_sub(1)) as f32).clamp(0.0, (nz - 1) as f32)
+        } else {
+            0.0
+        };
+
+        let x0 = gx.floor() as usize;
+        let y0 = gy.floor() as usize;
+        let z0 = gz.floor() as usize;
+        let x1 = (x0 + 1).min(nx - 1);
+        let y1 = (y0 + 1).min(ny - 1);
+        let z1 = (z0 + 1).min(nz - 1);
+        let fx = gx - x0 as f32;
+        let fy = gy - y0 as f32;
+        let fz = gz - z0 as f32;
+
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let c000 = sample_cell(x0, y0, z0);
+        let c100 = sample_cell(x1, y0, z0);
+        let c010 = sample_cell(x0, y1, z0);
+        let c110 = sample_cell(x1, y1, z0);
+        let c00 = lerp(c000, c100, fx);
+        let c10 = lerp(c010, c110, fx);
+        let c0 = lerp(c00, c10, fy);
+        if nz <= 1 {
+            return c0;
+        }
+        let c001 = sample_cell(x0, y0, z1);
+        let c101 = sample_cell(x1, y0, z1);
+        let c011 = sample_cell(x0, y1, z1);
+        let c111 = sample_cell(x1, y1, z1);
+        let c01 = lerp(c001, c101, fx);
+        let c11 = lerp(c011, c111, fx);
+        let c1 = lerp(c01, c11, fy);
+        lerp(c0, c1, fz)
+    };
+
+    let mut raw = Vec::with_capacity(n_verts);
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for v in &mesh.vertices {
+        let u01 = if x_major {
+            (v.pos[0] - bounds.min.x) / span_u
+        } else {
+            (v.pos[1] - bounds.min.y) / span_u
+        };
+        let v01 = (v.pos[2] - bounds.min.z) / span_v;
+        let w01 = if x_major {
+            (v.pos[1] - bounds.min.y) / span_w
+        } else {
+            (v.pos[0] - bounds.min.x) / span_w
+        };
+        let d = sample_trilinear(u01, v01, w01).clamp(0.0, 1.0);
+        lo = lo.min(d);
+        hi = hi.max(d);
+        raw.push(d);
+    }
+
+    let range = hi - lo;
+    let vertex_stress_01: Vec<f32> = if range > 1e-4 {
+        raw.into_iter()
+            .map(|d| ((d - lo) / range).clamp(0.0, 1.0))
+            .collect()
+    } else {
+        raw
+    };
+
+    // Extract top high-density load-path zones for graded infill / reinforcement in Build It.
+    let mut high_cells: Vec<(usize, usize, usize, f32)> = Vec::new();
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let d = sample_cell(ix, iy, iz);
+                if d >= 0.72 {
+                    high_cells.push((ix, iy, iz, d));
+                }
+            }
+        }
+    }
+    high_cells.sort_by(|a, b| b.3.total_cmp(&a.3));
+
+    let cell_r = (span_u / nx as f32).max(span_v / ny as f32).clamp(3.0, 12.0);
+    let mut zones: Vec<StressZone> = Vec::new();
+    for (ix, iy, iz, d) in high_cells {
+        if zones.len() >= 8 {
+            break;
+        }
+        let u = (ix as f32 + 0.5) / nx as f32;
+        let v = (iy as f32 + 0.5) / ny as f32;
+        let w = if nz > 1 {
+            (iz as f32 + 0.5) / nz as f32
+        } else {
+            0.5
+        };
+        let cx = if x_major {
+            bounds.min.x + u * span_u
+        } else {
+            bounds.min.x + w * span_w
+        };
+        let cy = if x_major {
+            bounds.min.y + w * span_w
+        } else {
+            bounds.min.y + u * span_u
+        };
+        let cz = bounds.min.z + v * span_v;
+        let center = Vec3::new(cx, cy, cz);
+        if zones
+            .iter()
+            .any(|z| z.center.sub(center).len() < cell_r * 1.15)
+        {
+            continue;
+        }
+        zones.push(StressZone {
+            center,
+            radius_mm: cell_r,
+            stress_mpa: d * 25.0,
+            z_tension_ratio: 0.5,
+            face_path: None,
+        });
+    }
+
+    StressField {
+        vertex_stress_01,
+        peak_mpa: report.achieved_vol_frac as f32,
+        zones,
+    }
 }

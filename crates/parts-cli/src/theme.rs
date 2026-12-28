@@ -382,6 +382,17 @@ impl Palette {
         }
     }
 
+    /// The amber of the 3D dimension line, for the glyph that stands for it on a floating pill. The
+    /// line itself has a dark casing; on light paper the glyph darkens instead.
+    pub fn caliper_ink(&self) -> Color {
+        ensure_contrast(hex_u32(0xffb347), self.panel, 3.2, self.is_dark)
+    }
+
+    /// Resting fill of a button on a floating panel, where `raised` can be as light as the panel.
+    pub fn on_panel(&self) -> Color {
+        self.text.alpha(if self.is_dark { 0.12 } else { 0.09 })
+    }
+
     /// Converts theme tokens to sRGB `[0..1]` colors for the 3D `wgpu` viewport:
     /// `(bg, grid, edge, accent)`.
     pub fn to_viewport_colors(&self) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 3]) {
@@ -666,6 +677,29 @@ mod tests {
             assert!(
                 contrast_ratio(p.on_accent, p.accent) >= 4.5,
                 "{}: Keep label is unreadable on the accent fill",
+                p.name
+            );
+        }
+    }
+
+    #[test]
+    fn floating_pills_are_readable_in_every_theme() {
+        for p in [
+            Palette::graphite(),
+            Palette::gruvbox(),
+            Palette::latte(),
+            Palette::rose_pine(),
+        ] {
+            let amber = contrast_ratio(p.caliper_ink(), p.panel);
+            assert!(amber >= 3.0, "{}: caliper glyph {amber:.2}:1", p.name);
+            let fill = p.on_panel();
+            let button = blend(p.panel, Color { a: 1.0, ..fill }, fill.a);
+            let label = contrast_ratio(p.text, button);
+            assert!(label >= 4.5, "{}: button label {label:.2}:1", p.name);
+            let edge = contrast_ratio(button, p.panel);
+            assert!(
+                edge >= 1.12,
+                "{}: the button melts away {edge:.2}:1",
                 p.name
             );
         }

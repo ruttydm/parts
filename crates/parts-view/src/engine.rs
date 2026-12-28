@@ -8,13 +8,17 @@ use std::sync::{Mutex, OnceLock};
 use parts_geom::SceneMesh;
 use rune::render::{Gpu, Offscreen};
 
+use crate::caliper::{CaliperMeasurement, CaliperOverlayLine};
 use crate::geometry::{
-    GridUploadKey, LINE_VERTEX_FLOATS, LINE_VERTEX_STRIDE, MeshUploadKey, SOLID_VERTEX_STRIDE,
-    TRIAD_VERTEX_FLOATS, TRIAD_VERTEX_STRIDE, UniformParams, build_ground_grid,
+    CALIPER_VERTEX_FLOATS, CALIPER_VERTEX_STRIDE, GridUploadKey, LINE_VERTEX_FLOATS,
+    LINE_VERTEX_STRIDE, MeshUploadKey, SOLID_VERTEX_STRIDE, TRIAD_VERTEX_FLOATS,
+    TRIAD_VERTEX_STRIDE, UniformParams, build_caliper_overlay_geometry, build_ground_grid,
     build_triad_geometry, compute_section_plane, effective_bounds, grid_extent_for_bounds,
     is_light_bg, pack_scene_geometry, pack_uniforms,
 };
-use crate::shaders::{BG_WGSL, LINE_WGSL, PAINT_WGSL, SOLID_WGSL, TRIAD_WGSL};
+use crate::shaders::{
+    BG_WGSL, CALIPER_OVERLAY_WGSL, LINE_WGSL, PAINT_WGSL, SOLID_WGSL, TRIAD_WGSL,
+};
 use crate::{HeadlessRenderOpts, OrbitCamera, RenderMode, ViewPreset};
 
 /// Offscreen supersampled color (`Rgba8Unorm`) + depth (`Depth32Float`) targets.
@@ -48,6 +52,7 @@ pub struct DrawParams<'a> {
     pub show_edges: bool,
     pub stress_values: Option<&'a [f32]>,
     pub stress_rev: u64,
+    pub caliper: Option<&'a CaliperMeasurement>,
 }
 
 /// All pipelines, buffers, and resizable offscreen targets bound to one `rune_gpu::Device`.
@@ -55,6 +60,7 @@ pub struct CadGpuEngine {
     bg_pipeline: rune_gpu::RenderPipeline,
     solid_pipeline: rune_gpu::RenderPipeline,
     line_pipeline: rune_gpu::RenderPipeline,
+    caliper_pipeline: rune_gpu::RenderPipeline,
     triad_pipeline: rune_gpu::RenderPipeline,
     uniform_buf: rune_gpu::Buffer,
     uniform_bind_group: rune_gpu::BindGroup,
@@ -70,6 +76,9 @@ pub struct CadGpuEngine {
     grid_vertex_count: u32,
     grid_key: Option<GridUploadKey>,
     grid_extent: f32,
+
+    caliper_vb: rune_gpu::Buffer,
+    caliper_vertex_count: u32,
 
     triad_vb: rune_gpu::Buffer,
     triad_vertex_count: u32,
@@ -300,6 +309,78 @@ impl CadGpuEngine {
             cache,
         });
 
+        // Pass 2a: Always-on-top 3D digital caliper dimension overlay (`CompareFunction::Always`).
+        let caliper_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("parts_caliper_wgsl"),
+            source: ShaderSource::Wgsl(CALIPER_OVERLAY_WGSL.into()),
+        });
+        let caliper_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("parts_caliper_layout"),
+            bind_group_layouts: &[Some(&uniform_bgl)],
+            immediate_size: 16,
+        });
+        let caliper_attrs = [
+            VertexAttribute {
+                format: VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            VertexAttribute {
+                format: VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 1,
+            },
+            VertexAttribute {
+                format: VertexFormat::Float32x4,
+                offset: 24,
+                shader_location: 2,
+            },
+            VertexAttribute {
+                format: VertexFormat::Float32x2,
+                offset: 40,
+                shader_location: 3,
+            },
+        ];
+        let caliper_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("parts_caliper_pipeline"),
+            layout: Some(&caliper_layout),
+            vertex: VertexState {
+                module: &caliper_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: CALIPER_VERTEX_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &caliper_attrs,
+                })],
+            },
+            fragment: Some(FragmentState {
+                module: &caliper_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache,
+        });
+
         // Pass 2b: Screen-corner NDC XYZ orientation triad (`TriangleList`, alpha-blended).
         let triad_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("parts_triad_wgsl"),
@@ -408,6 +489,7 @@ impl CadGpuEngine {
             bg_pipeline,
             solid_pipeline,
             line_pipeline,
+            caliper_pipeline,
             triad_pipeline,
             uniform_buf,
             uniform_bind_group,
@@ -421,6 +503,8 @@ impl CadGpuEngine {
             grid_vertex_count: 0,
             grid_key: None,
             grid_extent: 120.0,
+            caliper_vb: make_buf("parts_caliper_vb", 4096, BufferUsages::VERTEX | BufferUsages::COPY_DST),
+            caliper_vertex_count: 0,
             triad_vb: make_buf("parts_triad_vb", 16384, BufferUsages::VERTEX | BufferUsages::COPY_DST),
             triad_vertex_count: 0,
             paint_module,
@@ -685,6 +769,25 @@ impl CadGpuEngine {
         });
         write_buf(encoder, &self.uniform_buf, bytemuck::cast_slice(&uniforms));
 
+        if let Some(m) = params.caliper {
+            let overlay = CaliperOverlayLine::from_measurement(m);
+            let caliper_f = build_caliper_overlay_geometry(&overlay);
+            let caliper_bytes: &[u8] = bytemuck::cast_slice(&caliper_f);
+            if !caliper_bytes.is_empty() {
+                ensure_buffer_cap(
+                    device,
+                    &mut self.caliper_vb,
+                    "parts_caliper_vb",
+                    caliper_bytes.len() as u64,
+                    BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                );
+                write_buf(encoder, &self.caliper_vb, caliper_bytes);
+            }
+            self.caliper_vertex_count = (caliper_f.len() / CALIPER_VERTEX_FLOATS) as u32;
+        } else {
+            self.caliper_vertex_count = 0;
+        }
+
         let triad_f = build_triad_geometry(
             &params.camera,
             target_w as f32,
@@ -770,6 +873,16 @@ impl CadGpuEngine {
                 pass.set_vertex_buffer(0, self.edge_vb.slice(..));
                 pass.draw(0..self.edge_vertex_count, 0..1);
             }
+        }
+
+        // Pass 2a: Always-on-top 3D digital caliper dimension overlay
+        if self.caliper_vertex_count > 0 {
+            let overlay_imm: [f32; 4] = [target_w as f32, target_h as f32, 0.0, 0.0];
+            pass.set_pipeline(&self.caliper_pipeline);
+            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_immediates(0, bytemuck::cast_slice(&overlay_imm));
+            pass.set_vertex_buffer(0, self.caliper_vb.slice(..));
+            pass.draw(0..self.caliper_vertex_count, 0..1);
         }
 
         // Pass 2b: Compact screen-corner XYZ orientation triad
@@ -929,6 +1042,7 @@ pub fn render_headless_rgba(
                     None
                 },
                 stress_rev: rev,
+                caliper: opts.caliper.as_ref(),
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());
@@ -1044,6 +1158,7 @@ pub fn render_headless_rgba(
                     None
                 },
                 stress_rev: rev,
+                caliper: opts.caliper.as_ref(),
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());

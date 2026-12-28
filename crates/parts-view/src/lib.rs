@@ -1,10 +1,14 @@
 #![forbid(unsafe_code)]
 
+pub mod caliper;
 pub mod compute;
 mod engine;
 mod geometry;
 mod shaders;
 
+pub use caliper::{
+    CaliperKind, CaliperMeasurement, CaliperOverlayLine, measure_face_paths, measure_faces,
+};
 pub use compute::{
     ComputeBackend, GpuPhysicsCompute, LBM_D3Q19_WGSL, LbmGpuConfig, LbmGpuResult,
     THERMAL_JACOBI_WGSL, THERMAL_MASK_AIR, THERMAL_MASK_FIXED_TEMP, THERMAL_MASK_SOLID,
@@ -27,6 +31,7 @@ pub enum RenderMode {
     Thermal,
     FlowVelocity,
     ModalMode,
+    TopoDensity,
 }
 
 impl RenderMode {
@@ -36,17 +41,20 @@ impl RenderMode {
     pub const fn uses_scalar_field(self) -> bool {
         matches!(
             self,
-            Self::FeaStress | Self::Thermal | Self::FlowVelocity | Self::ModalMode
+            Self::FeaStress
+                | Self::Thermal
+                | Self::FlowVelocity
+                | Self::ModalMode
+                | Self::TopoDensity
         )
     }
 
     /// Default fallback scalar value when a scalar-field mode is active with `stress_values: None`.
-    /// `ModalMode` defaults to `0.5` (nodal zero-displacement neutral silver); sequential colormaps
-    /// default to `0.0`.
+    /// `ModalMode` and `TopoDensity` default to `0.5`; sequential colormaps default to `0.0`.
     #[inline]
     pub const fn default_scalar(self) -> f32 {
         match self {
-            Self::ModalMode => 0.5,
+            Self::ModalMode | Self::TopoDensity => 0.5,
             _ => 0.0,
         }
     }
@@ -214,6 +222,7 @@ pub struct ViewportState {
     pub show_edges: bool,
     pub stress_values: Option<Arc<Vec<f32>>>,
     pub stress_rev: u64,
+    pub caliper: Option<CaliperMeasurement>,
     pub dirty: bool,
     pub last_viewport_rect: [f32; 4],
 }
@@ -241,6 +250,7 @@ impl ViewportState {
             show_edges: true,
             stress_values: None,
             stress_rev: 0,
+            caliper: None,
             dirty: true,
             last_viewport_rect: [0.0; 4],
         }
@@ -248,6 +258,12 @@ impl ViewportState {
 
     pub fn section_plane(&self) -> Option<[f32; 4]> {
         geometry::compute_section_plane(&self.mesh.bounds, self.section_axis, self.section_frac)
+    }
+
+    /// Sets or clears the live 3D digital caliper measurement overlay and marks the viewport dirty.
+    pub fn set_caliper(&mut self, m: Option<CaliperMeasurement>) {
+        self.caliper = m;
+        self.dirty = true;
     }
 
     /// Sets normalized `[0.0, 1.0]` per-vertex FEA stress values and marks the viewport dirty.
@@ -336,6 +352,7 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                     state.show_edges,
                     state.stress_values.clone(),
                     state.stress_rev,
+                    state.caliper.clone(),
                 )
             };
 
@@ -357,6 +374,7 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 show_edges,
                 stress_values,
                 stress_rev,
+                caliper,
             ) = snapshot;
 
             let params = engine::DrawParams {
@@ -382,6 +400,7 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                     None
                 },
                 stress_rev,
+                caliper: caliper.as_ref(),
             };
 
             let (device, queue, ui) = (f.device, f.queue, &mut *f.ui);
@@ -461,6 +480,7 @@ pub struct HeadlessRenderOpts {
     pub selected_face: Option<u32>,
     pub hidden_parts: Vec<bool>,
     pub stress_values: Option<Arc<Vec<f32>>>,
+    pub caliper: Option<CaliperMeasurement>,
 }
 
 impl Default for HeadlessRenderOpts {
@@ -481,13 +501,14 @@ impl Default for HeadlessRenderOpts {
             selected_face: None,
             hidden_parts: Vec::new(),
             stress_values: None,
+            caliper: None,
         }
     }
 }
 
 impl HeadlessRenderOpts {
     /// Sets normalized `[0.0, 1.0]` per-vertex scalar field values (FEA stress, thermal
-    /// temperature, flow velocity, or modal displacement).
+    /// temperature, flow velocity, modal displacement, or topology density).
     pub fn set_scalar_field(&mut self, values: Option<Arc<Vec<f32>>>) -> &mut Self {
         self.stress_values = values;
         self
@@ -501,6 +522,18 @@ impl HeadlessRenderOpts {
     /// Builder-style helper attaching normalized `[0.0, 1.0]` per-vertex scalar field values.
     pub fn with_scalar_field(mut self, values: Arc<Vec<f32>>) -> Self {
         self.stress_values = Some(values);
+        self
+    }
+
+    /// Sets or clears a live 3D digital caliper dimension-line overlay for headless rendering.
+    pub fn set_caliper(&mut self, m: Option<CaliperMeasurement>) -> &mut Self {
+        self.caliper = m;
+        self
+    }
+
+    /// Builder-style helper attaching a 3D digital caliper dimension-line overlay.
+    pub fn with_caliper(mut self, m: CaliperMeasurement) -> Self {
+        self.caliper = Some(m);
         self
     }
 }

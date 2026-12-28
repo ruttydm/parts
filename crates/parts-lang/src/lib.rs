@@ -1211,10 +1211,151 @@ pub fn build_scene_for_doc(
         ModelKind::Declarative => {
             let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
             let prog = ast::parse_program(&doc.source, is_pd)?;
-            let evaluated = eval::eval_program(&prog, &merged, doc.source_path.as_deref())?;
+            let mut evaluated = eval::eval_program(&prog, &merged, doc.source_path.as_deref())?;
+            if latch_deg.abs() > 1e-4 && !doc.joints.is_empty() {
+                apply_declarative_joints(&mut evaluated.mesh, &doc.joints, latch_deg);
+            }
             Ok(evaluated.mesh)
         }
         ModelKind::External(path) => parts_geom::load_external_cad(path),
+    }
+}
+
+/// Transform child part geometry for declarative `joint` declarations (`revolute`, `prismatic`,
+/// `helical`) so custom `.parts` assemblies articulate live in 3D when `joint_value != 0`.
+pub fn apply_declarative_joints(
+    mesh: &mut SceneMesh,
+    joints: &[ast::JointDecl],
+    joint_value: f32,
+) {
+    if joint_value.abs() <= 1e-4 || joints.is_empty() {
+        return;
+    }
+
+    let rotate_vec = |v: parts_geom::Vec3, axis: parts_geom::Vec3, rad: f32| -> parts_geom::Vec3 {
+        let (s, c) = rad.sin_cos();
+        let k_dot_v = axis.dot(v);
+        let k_cross_v = axis.cross(v);
+        v.scale(c)
+            .add(k_cross_v.scale(s))
+            .add(axis.scale(k_dot_v * (1.0 - c)))
+    };
+
+    let mut any_transformed = false;
+    for joint in joints {
+        let kind_l = joint.kind.to_ascii_lowercase();
+        if kind_l == "fixed" {
+            continue;
+        }
+        let child_ids: Vec<u32> = mesh
+            .parts
+            .iter()
+            .filter(|p| p.name == joint.child)
+            .map(|p| p.part_id)
+            .collect();
+        if child_ids.is_empty() {
+            continue;
+        }
+
+        let raw_axis = parts_geom::Vec3::from_array(joint.axis);
+        let axis = if raw_axis.len_sq() > 1e-8 {
+            raw_axis.normalize()
+        } else {
+            parts_geom::Vec3::Z
+        };
+        let origin = parts_geom::Vec3::from_array(joint.origin_mm);
+        let val = if (joint.range_max - joint.range_min).abs() > 1e-4 {
+            joint_value.clamp(joint.range_min, joint.range_max)
+        } else {
+            joint_value
+        };
+
+        let xform_pt = |p: parts_geom::Vec3| -> parts_geom::Vec3 {
+            match kind_l.as_str() {
+                "prismatic" => p.add(axis.scale(val)),
+                "helical" => {
+                    let rad = val.to_radians();
+                    let rel = p.sub(origin);
+                    origin
+                        .add(rotate_vec(rel, axis, rad))
+                        .add(axis.scale(val * 0.05))
+                }
+                _ => {
+                    // revolute (default)
+                    let rad = val.to_radians();
+                    let rel = p.sub(origin);
+                    origin.add(rotate_vec(rel, axis, rad))
+                }
+            }
+        };
+
+        let xform_dir = |d: parts_geom::Vec3| -> parts_geom::Vec3 {
+            match kind_l.as_str() {
+                "prismatic" => d,
+                _ => rotate_vec(d, axis, val.to_radians()).normalize(),
+            }
+        };
+
+        any_transformed = true;
+        for v in &mut mesh.vertices {
+            if child_ids.contains(&v.part_id) {
+                v.pos = xform_pt(parts_geom::Vec3::from_array(v.pos)).to_array();
+                v.normal = xform_dir(parts_geom::Vec3::from_array(v.normal)).to_array();
+            }
+        }
+        for e in &mut mesh.edges {
+            if child_ids.contains(&e.part_id) {
+                e.a = xform_pt(parts_geom::Vec3::from_array(e.a)).to_array();
+                e.b = xform_pt(parts_geom::Vec3::from_array(e.b)).to_array();
+            }
+        }
+        for f in &mut mesh.faces {
+            if child_ids.contains(&f.part_id) {
+                f.centroid = xform_pt(f.centroid);
+                f.normal = xform_dir(f.normal);
+                f.kind = match f.kind {
+                    parts_geom::SurfaceKind::Cylinder { radius, axis: ca } => {
+                        parts_geom::SurfaceKind::Cylinder {
+                            radius,
+                            axis: xform_dir(ca),
+                        }
+                    }
+                    parts_geom::SurfaceKind::Torus {
+                        major_radius,
+                        minor_radius,
+                        axis: ta,
+                    } => parts_geom::SurfaceKind::Torus {
+                        major_radius,
+                        minor_radius,
+                        axis: xform_dir(ta),
+                    },
+                    other => other,
+                };
+            }
+        }
+        for p in &mut mesh.parts {
+            if child_ids.contains(&p.part_id) {
+                let mut pb = parts_geom::Aabb::EMPTY;
+                for v in &mesh.vertices {
+                    if v.part_id == p.part_id {
+                        pb.include_point(parts_geom::Vec3::from_array(v.pos));
+                    }
+                }
+                if pb.is_valid() {
+                    p.bounds = pb;
+                }
+            }
+        }
+    }
+
+    if any_transformed {
+        let mut all = parts_geom::Aabb::EMPTY;
+        for p in &mesh.parts {
+            all.include_aabb(p.bounds);
+        }
+        if all.is_valid() {
+            mesh.bounds = all;
+        }
     }
 }
 

@@ -1,9 +1,9 @@
 use crate::multiphysics;
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::{
-    AssemblyGuide, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
-    OrientationRecommendation, PlateLayout, SeamStyle, SheetUnfoldReport, SliceOptions,
-    SupportStyle,
+    AssemblyGuide, DrawingOptions, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
+    MouseEarDisk, OrientationRecommendation, PlateLayout, SeamStyle, SheetUnfoldReport,
+    SliceOptions, SupportStyle,
 };
 use parts_geom::{
     BoreDrift, DiffTag, PmiKind, SceneMesh, StepPmiAnnotation, StepStyleColor, SurfaceKind, Vec3,
@@ -15,13 +15,14 @@ use parts_proof::{
 };
 use parts_sim::{
     ChtReport, DeclaredLoadVerdict, DropTestReport, FeaConfig, FeaResult, FilamentKind,
-    LbmDuctReport, MagnetPullReport, ModalVibrationReport, ModelGradientReport, PrintOrientation,
-    SimInputs, SimReport, TryItSuiteReport, WarpReport,
+    LbmDuctReport, MagnetPullReport, MfgFilter, ModalVibrationReport, ModelGradientReport,
+    PrintOrientation, SimInputs, SimReport, ToolpathFeaResult, TopoOptReport, TryItSuiteReport,
+    WarpReport,
 };
 
 /// Alias for [`parts_sim::ModalVibrationReport`] exposed on [`AppState`].
 pub type ModalReport = ModalVibrationReport;
-use parts_view::{RenderMode, SectionAxis, ViewPreset, ViewportState};
+use parts_view::{CaliperMeasurement, RenderMode, SectionAxis, ViewPreset, ViewportState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -247,6 +248,21 @@ pub struct AppState {
     pub mag_report: Option<MagnetPullReport>,
     pub gradients_report: Option<ModelGradientReport>,
     pub warp_report: Option<WarpReport>,
+    pub topo_report: Option<TopoOptReport>,
+    /// `slice_options.stress_zones` holds the load paths of `topo_report`, not the FEA peaks.
+    pub topo_applied: bool,
+    pub toolpath_fea_report: Option<ToolpathFeaResult>,
+    /// The stress colours on the model come from `toolpath_fea_report`, not from `fea_result`.
+    toolpath_field_shown: bool,
+    pub pre_warp_enabled: bool,
+    pub mouse_ears_enabled: bool,
+    pub mouse_ear_disks: Vec<MouseEarDisk>,
+    pub caliper_mode: bool,
+    pub caliper_anchor_face: Option<u32>,
+    pub caliper_measurement: Option<CaliperMeasurement>,
+    pub joint_playing: bool,
+    joint_play_dir: f32,
+    pub last_play_secs: f64,
     pub xpbd_frame_idx: usize,
     pub orient_rec: Option<OrientationRecommendation>,
     pub fea_reinforce_enabled: bool,
@@ -255,11 +271,17 @@ pub struct AppState {
     pub layer_frac: f32,
     pub rebuild_ms: f32,
     pub status_toast: Option<String>,
+    /// When the poll first saw the copy confirmation, which leaves on its own.
+    copied_since: Option<f64>,
     pub drag_last: [f32; 2],
     pub file_mtime: Option<SystemTime>,
     pub omarchy_mtime: Option<SystemTime>,
     pub last_poll_secs: f64,
 }
+
+/// The footer's answer to a copy, and how long it stays.
+const COPIED: &str = "Copied to clipboard";
+const COPIED_SECS: f64 = 3.0;
 
 impl AppState {
     pub fn new_default() -> Self {
@@ -331,6 +353,19 @@ impl AppState {
             mag_report: None,
             gradients_report: None,
             warp_report: None,
+            topo_report: None,
+            topo_applied: false,
+            toolpath_fea_report: None,
+            toolpath_field_shown: false,
+            pre_warp_enabled: false,
+            mouse_ears_enabled: false,
+            mouse_ear_disks: Vec::new(),
+            caliper_mode: false,
+            caliper_anchor_face: None,
+            caliper_measurement: None,
+            joint_playing: false,
+            joint_play_dir: 1.0,
+            last_play_secs: 0.0,
             xpbd_frame_idx: 0,
             orient_rec: None,
             fea_reinforce_enabled: false,
@@ -339,6 +374,7 @@ impl AppState {
             layer_frac: 0.58,
             rebuild_ms: 0.0,
             status_toast: None,
+            copied_since: None,
             drag_last: [0.0; 2],
             file_mtime,
             omarchy_mtime: omarchy_colors_path().and_then(|p| file_mtime_of(&p)),
@@ -480,6 +516,19 @@ impl AppState {
             mag_report: None,
             gradients_report: None,
             warp_report: None,
+            topo_report: None,
+            topo_applied: false,
+            toolpath_fea_report: None,
+            toolpath_field_shown: false,
+            pre_warp_enabled: false,
+            mouse_ears_enabled: false,
+            mouse_ear_disks: Vec::new(),
+            caliper_mode: false,
+            caliper_anchor_face: None,
+            caliper_measurement: None,
+            joint_playing: false,
+            joint_play_dir: 1.0,
+            last_play_secs: 0.0,
             xpbd_frame_idx: 0,
             orient_rec: None,
             fea_reinforce_enabled: false,
@@ -488,6 +537,7 @@ impl AppState {
             layer_frac: 0.58,
             rebuild_ms: 0.0,
             status_toast: None,
+            copied_since: None,
             drag_last: [0.0; 2],
             file_mtime,
             omarchy_mtime: omarchy_colors_path().and_then(|p| file_mtime_of(&p)),
@@ -629,6 +679,24 @@ impl AppState {
                     }
                     vp.dirty = true;
                 }
+                if let Some(prev_cal) = self.caliper_measurement.clone() {
+                    match parts_view::measure_face_paths(
+                        &self.mesh,
+                        &prev_cal.face_a,
+                        &prev_cal.face_b,
+                    ) {
+                        Ok(updated) => {
+                            self.caliper_anchor_face = Some(updated.face_id_a);
+                            self.caliper_measurement = Some(updated.clone());
+                            if let Ok(mut vp) = self.viewport.lock() {
+                                vp.set_caliper(Some(updated));
+                            }
+                        }
+                        Err(_) => {
+                            self.clear_caliper();
+                        }
+                    }
+                }
                 let mode = self.render_mode();
                 if mode == RenderMode::FeaStress
                     || self.tab == Tab::TryIt
@@ -642,6 +710,7 @@ impl AppState {
                     RenderMode::Thermal => self.refresh_thermal_cfd(true),
                     RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
                     RenderMode::ModalMode => self.refresh_modal(),
+                    RenderMode::TopoDensity => self.run_topo_optimize(),
                     _ => {}
                 }
                 if self.tab == Tab::TryIt {
@@ -977,6 +1046,105 @@ impl AppState {
             vp.selected_face = id;
             vp.dirty = true;
         }
+        if self.caliper_mode
+            && let Some(clicked) = id
+        {
+            match (self.caliper_anchor_face, self.caliper_measurement.is_some()) {
+                (None, _) | (Some(_), true) => {
+                    self.caliper_anchor_face = Some(clicked);
+                    self.caliper_measurement = None;
+                    if let Ok(mut vp) = self.viewport.lock() {
+                        vp.set_caliper(None);
+                    }
+                    self.status_toast = None;
+                }
+                (Some(anchor), false) if anchor != clicked => {
+                    let _ = self.measure_face_pair(anchor, clicked);
+                }
+                (Some(_), false) => {}
+            }
+        }
+    }
+
+    /// Toggles 3D digital caliper mode; turning it off clears any active measurement overlay.
+    pub fn toggle_caliper_mode(&mut self) {
+        self.caliper_mode = !self.caliper_mode;
+        if self.caliper_mode {
+            self.caliper_anchor_face = None;
+            self.caliper_measurement = None;
+            if let Ok(mut vp) = self.viewport.lock() {
+                vp.set_caliper(None);
+            }
+        } else {
+            self.clear_caliper();
+        }
+        // The pill under the toolbar says what to do next; the footer would only repeat it.
+        self.status_toast = None;
+    }
+
+    /// Clears the active 3D caliper anchor & measurement overlay from viewport and state.
+    pub fn clear_caliper(&mut self) {
+        self.caliper_anchor_face = None;
+        self.caliper_measurement = None;
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_caliper(None);
+        }
+    }
+
+    /// Computes exact 3D caliper measurement between `face_a` and `face_b` and renders the amber
+    /// 3D dimension line in the viewport.
+    pub fn measure_face_pair(
+        &mut self,
+        face_a: u32,
+        face_b: u32,
+    ) -> Result<CaliperMeasurement, String> {
+        let m = parts_view::measure_faces(&self.mesh, face_a, face_b)?;
+        self.caliper_mode = true;
+        self.caliper_anchor_face = Some(face_a);
+        self.caliper_measurement = Some(m.clone());
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_caliper(Some(m.clone()));
+        }
+        self.status_toast = None;
+        Ok(m)
+    }
+
+    /// Computes exact 3D caliper measurement by semantic face paths and syncs the viewport overlay.
+    pub fn measure_face_paths(
+        &mut self,
+        path_a: &str,
+        path_b: &str,
+    ) -> Result<CaliperMeasurement, String> {
+        let m = parts_view::measure_face_paths(&self.mesh, path_a, path_b)?;
+        self.caliper_mode = true;
+        self.caliper_anchor_face = Some(m.face_id_a);
+        self.caliper_measurement = Some(m.clone());
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_caliper(Some(m.clone()));
+        }
+        self.status_toast = None;
+        Ok(m)
+    }
+
+    /// Copies the active caliper measurement's agent snippet to the system clipboard.
+    pub fn copy_caliper_snippet(&mut self) {
+        let Some(snippet) = self
+            .caliper_measurement
+            .as_ref()
+            .map(|m| m.agent_snippet.clone())
+        else {
+            return;
+        };
+        #[cfg(not(test))]
+        let copied = copy_to_system_clipboard(&snippet);
+        #[cfg(test)]
+        let copied = !snippet.is_empty();
+        self.copied_since = None;
+        self.status_toast = Some(if copied {
+            COPIED.into()
+        } else {
+            "No clipboard tool found (wl-copy, xclip, xsel or pbcopy)".into()
+        });
     }
 
     pub fn select_face_by_path(&mut self, path: &str) {
@@ -1214,7 +1382,10 @@ impl AppState {
         self.code_diff_base = CodeDiffBase::KeptFile;
     }
 
-    /// Spawns `$VISUAL` or `$EDITOR` non-blocking on the active document's file path.
+    /// Spawns `$VISUAL` or `$EDITOR` non-blocking on the active document's file path,
+    /// jumping directly to `highlighted_code_line` for `code`/`cursor`/`zed` (`--goto path:line`)
+    /// and `nvim`/`vim`/`nano`/`emacs` (`+line path`). Guarded under `#[cfg(test)]` so unit tests
+    /// never spawn real external editor processes.
     pub fn open_in_editor(&mut self) {
         let Some(path) = self.doc.source_path.clone() else {
             self.status_toast = Some("Built-in sample has no file on disk".into());
@@ -1232,19 +1403,27 @@ impl AppState {
             self.status_toast = Some("Set $VISUAL or $EDITOR to open files externally".into());
             return;
         };
-        let mut parts = editor_cmd.split_whitespace();
-        let Some(program) = parts.next() else {
+        let Some((program, args)) =
+            editor_launch_spec(&editor_cmd, &path, self.highlighted_code_line)
+        else {
             self.status_toast = Some("Set $VISUAL or $EDITOR to open files externally".into());
             return;
         };
-        let extra_args: Vec<&str> = parts.collect();
-        match Command::new(program).args(&extra_args).arg(&path).spawn() {
-            Ok(_) => {
-                self.status_toast =
-                    Some(format!("Opened {} in {program}", self.display_filename()));
-            }
-            Err(err) => {
-                self.status_toast = Some(format!("Failed to launch {program}: {err}"));
+        #[cfg(test)]
+        {
+            let _ = args;
+            self.status_toast = Some(format!("Opened {} in {program}", self.display_filename()));
+        }
+        #[cfg(not(test))]
+        {
+            match Command::new(&program).args(&args).spawn() {
+                Ok(_) => {
+                    self.status_toast =
+                        Some(format!("Opened {} in {program}", self.display_filename()));
+                }
+                Err(err) => {
+                    self.status_toast = Some(format!("Failed to launch {program}: {err}"));
+                }
             }
         }
     }
@@ -1359,6 +1538,10 @@ impl AppState {
                 self.selected_face = None;
                 self.hovered_face = None;
                 self.highlighted_code_line = None;
+                self.clear_caliper();
+                self.caliper_mode = false;
+                self.joint_playing = false;
+                self.joint_play_dir = 1.0;
                 self.sim_inputs.latch_angle_deg = 0.0;
                 self.sim_inputs.load_n = working_load_n(&self.doc);
                 self.fea_material = FilamentKind::from_material_str(&self.doc.material);
@@ -1399,6 +1582,10 @@ impl AppState {
         self.selected_face = None;
         self.hovered_face = None;
         self.highlighted_code_line = None;
+        self.clear_caliper();
+        self.caliper_mode = false;
+        self.joint_playing = false;
+        self.joint_play_dir = 1.0;
         self.sim_inputs.latch_angle_deg = 0.0;
         self.sim_inputs.load_n = working_load_n(&self.doc);
         self.fea_material = FilamentKind::from_material_str(&self.doc.material);
@@ -1446,6 +1633,7 @@ impl AppState {
     }
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
+        self.toolpath_field_shown = false;
         if let Ok(mut vp) = self.viewport.lock() {
             vp.mode = mode;
             vp.dirty = true;
@@ -1485,6 +1673,14 @@ impl AppState {
                     self.upload_scalar_field(modal.mode_field.vertex_stress_01.clone());
                 } else {
                     self.refresh_modal();
+                }
+            }
+            RenderMode::TopoDensity => {
+                if let Some(ref rep) = self.topo_report {
+                    let field = multiphysics::project_topo_density_to_field(rep, &self.mesh);
+                    self.upload_scalar_field(field.vertex_stress_01);
+                } else {
+                    self.run_topo_optimize();
                 }
             }
             _ => {}
@@ -1551,6 +1747,186 @@ impl AppState {
         self.mag_report = None;
         self.gradients_report = None;
         self.warp_report = None;
+        self.topo_report = None;
+        self.topo_applied = false;
+        self.toolpath_fea_report = None;
+        self.toolpath_field_shown = false;
+        self.mouse_ear_disks.clear();
+    }
+
+    /// Runs manufacturing-aware SIMP topology optimization (`vol_frac = 0.45`, 45° overhang),
+    /// projects its density grid onto the active mesh, and switches the viewport to `TopoDensity`.
+    pub fn run_topo_optimize(&mut self) {
+        let rep = parts_sim::optimize_part_for_doc(
+            &self.doc,
+            &self.mesh,
+            0.45,
+            MfgFilter::PrintOverhang {
+                max_angle_deg: 45.0,
+            },
+        );
+        let field = multiphysics::project_topo_density_to_field(&rep, &self.mesh);
+        self.topo_report = Some(rep);
+        self.toolpath_field_shown = false;
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.mode = RenderMode::TopoDensity;
+            vp.set_scalar_field(Some(Arc::new(field.vertex_stress_01)));
+        }
+        self.status_toast = self.topo_summary();
+    }
+
+    /// The optimizer's result in one line: `−52.3% compliance · vol 45% · 0% overhang`.
+    pub fn topo_summary(&self) -> Option<String> {
+        let rep = self.topo_report.as_ref()?;
+        let change = format!("{:+.1}%", -rep.compliance_reduction_pct).replace('-', "−");
+        Some(format!(
+            "{change} compliance · vol {:.0}% · {:.0}% overhang",
+            rep.achieved_vol_frac * 100.0,
+            rep.overhang_violation_pct
+        ))
+    }
+
+    /// Transfers high-density SIMP load paths from `topo_report` into `slice_options.stress_zones`
+    /// and enables graded reinforcement for Build It slicing.
+    pub fn apply_topo_to_build(&mut self) {
+        if self.topo_report.is_none() {
+            self.run_topo_optimize();
+        }
+        if let Some(ref rep) = self.topo_report {
+            let field = multiphysics::project_topo_density_to_field(rep, &self.mesh);
+            let zone_count = field.zones.len();
+            if zone_count == 0 {
+                self.status_toast = Some("No load path is dense enough to reinforce".into());
+                return;
+            }
+            self.slice_options.stress_zones = field.zones;
+            self.fea_reinforce_enabled = true;
+            self.topo_applied = true;
+            self.build_oracle = None;
+            if self.tab == Tab::BuildIt {
+                self.refresh_slicer_preview();
+            }
+            self.status_toast = Some(format!(
+                "Graded infill follows {zone_count} optimized load path{}",
+                if zone_count == 1 { "" } else { "s" }
+            ));
+        }
+    }
+
+    /// Slices with `parts-fab`, extracts toolpath roads & seams, runs toolpath-exact anisotropic
+    /// H8 FEA, and renders the seam-aware stress heatmap in the viewport.
+    pub fn run_toolpath_fea(&mut self) {
+        let bundle =
+            multiphysics::run_toolpath_exact_fea(&self.doc, &self.mesh, self.sim_inputs.load_n);
+        let stress_01 = bundle.result.per_vertex_stress.vertex_stress_01.clone();
+        self.toolpath_fea_report = Some(bundle.result);
+        self.toolpath_field_shown = true;
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.mode = RenderMode::FeaStress;
+            vp.set_scalar_field(Some(Arc::new(stress_01)));
+        }
+        self.status_toast = self.toolpath_fea_summary();
+    }
+
+    /// The toolpath solve in one line, its weakest suspect first:
+    /// `Seam SF 3.2× · XY 5.1× · Z 2.4× · 9.8 MPa`.
+    pub fn toolpath_fea_summary(&self) -> Option<String> {
+        let res = self.toolpath_fea_report.as_ref()?;
+        Some(format!(
+            "Seam SF {:.1}× · XY {:.1}× · Z {:.1}× · {:.1} MPa",
+            res.seam_safety_factor,
+            res.xy_safety_factor,
+            res.z_safety_factor,
+            res.peak_von_mises_mpa
+        ))
+    }
+
+    /// Whether the model wears the toolpath-exact stress field. Its render mode is the same as
+    /// the plain one's, so the mode alone can't tell the two apart.
+    pub fn shows_toolpath_fea(&self) -> bool {
+        self.toolpath_field_shown
+            && self.toolpath_fea_report.is_some()
+            && self.render_mode() == RenderMode::FeaStress
+    }
+
+    /// Toggles inverse thermal pre-warp compensation for Build It slicing & G-code export.
+    pub fn toggle_pre_warp(&mut self) {
+        self.pre_warp_enabled = !self.pre_warp_enabled;
+        self.build_oracle = None;
+        if self.pre_warp_enabled {
+            let warp = multiphysics::run_warpage(&self.doc, &self.mesh);
+            let lift = warp.max_corner_lift_mm;
+            self.warp_report = Some(warp);
+            self.status_toast = Some(format!(
+                "Pre-warp compensation on (predicted lift {lift:.2} mm)"
+            ));
+        } else {
+            self.status_toast = Some("Pre-warp compensation off".into());
+        }
+        if self.tab == Tab::BuildIt {
+            self.refresh_slicer_preview();
+        }
+    }
+
+    /// Toggles anti-warp corner mouse-ear adhesion disks for Build It slicing & G-code export.
+    pub fn toggle_mouse_ears(&mut self) {
+        self.mouse_ears_enabled = !self.mouse_ears_enabled;
+        self.build_oracle = None;
+        if self.mouse_ears_enabled {
+            self.refresh_mouse_ears();
+            self.status_toast = Some(format!(
+                "Anti-warp mouse ears on ({} disk{})",
+                self.mouse_ear_disks.len(),
+                if self.mouse_ear_disks.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ));
+        } else {
+            self.mouse_ear_disks.clear();
+            self.status_toast = Some("Anti-warp mouse ears off".into());
+        }
+        if self.tab == Tab::BuildIt {
+            self.refresh_slicer_preview();
+        }
+    }
+
+    fn refresh_mouse_ears(&mut self) {
+        if !self.mouse_ears_enabled {
+            self.mouse_ear_disks.clear();
+            return;
+        }
+        let mut raw_ears = parts_fab::generate_anti_warp_mouse_ears(
+            &self.mesh,
+            115.0,
+            6.0,
+            self.slice_options.layer_height_mm,
+        );
+        if raw_ears.is_empty() {
+            raw_ears = parts_fab::generate_anti_warp_mouse_ears(
+                &self.mesh,
+                165.0,
+                6.0,
+                self.slice_options.layer_height_mm,
+            );
+        }
+        if let Some(ref plate) = self.plate_layout {
+            for ear in &mut raw_ears {
+                let offset = plate
+                    .placements
+                    .iter()
+                    .find(|pl| pl.part_id == ear.part_id || pl.part_name == ear.part_name)
+                    .or_else(|| plate.placements.first())
+                    .map(|pl| pl.offset_xy)
+                    .unwrap_or([plate.plate_mm[0] * 0.5, plate.plate_mm[1] * 0.5]);
+                ear.center_xy[0] =
+                    (ear.center_xy[0] + offset[0]).clamp(8.0, plate.plate_mm[0] - 8.0);
+                ear.center_xy[1] =
+                    (ear.center_xy[1] + offset[1]).clamp(8.0, plate.plate_mm[1] - 8.0);
+            }
+        }
+        self.mouse_ear_disks = raw_ears;
     }
 
     /// Solves what the Try It bench reads out, keeping every result that is still current.
@@ -1828,6 +2204,9 @@ impl AppState {
 
     pub fn set_load_n(&mut self, load_n: f32) {
         self.sim_inputs.load_n = load_n.clamp(10.0, self.max_load_n());
+        // Solved at the old load.
+        self.toolpath_fea_report = None;
+        self.toolpath_field_shown = false;
         let effective = self.effective_params();
         self.sim = parts_sim::simulate(&self.doc, &self.mesh, &effective, &self.sim_inputs);
         if self.tab == Tab::TryIt
@@ -1848,8 +2227,77 @@ impl AppState {
         }
     }
 
+    /// Whether the active model has an articulated built-in or declarative kinematic joint.
+    pub fn has_articulated_joint(&self) -> bool {
+        matches!(
+            self.doc.model_kind,
+            ModelKind::CableClip | ModelKind::GearedLatch
+        ) || self
+            .doc
+            .joints
+            .iter()
+            .any(|j| !j.kind.eq_ignore_ascii_case("fixed"))
+    }
+
+    /// Min/max motion range for the active joint (degrees for revolute/helical, mm for prismatic).
+    pub fn joint_range_deg(&self) -> (f32, f32) {
+        match self.doc.model_kind {
+            ModelKind::GearedLatch => (0.0, 95.0),
+            ModelKind::CableClip => (0.0, 45.0),
+            _ => {
+                if let Some(j) = self
+                    .doc
+                    .joints
+                    .iter()
+                    .find(|j| !j.kind.eq_ignore_ascii_case("fixed"))
+                    && (j.range_max - j.range_min).abs() > 1e-3
+                {
+                    (j.range_min, j.range_max)
+                } else {
+                    (0.0, 90.0)
+                }
+            }
+        }
+    }
+
+    pub fn toggle_joint_playback(&mut self) {
+        self.joint_playing = !self.joint_playing;
+        self.status_toast = Some(if self.joint_playing {
+            "Joint playback running".into()
+        } else {
+            "Joint playback paused".into()
+        });
+    }
+
+    /// Smoothly advances `sim_inputs.latch_angle_deg` across the active model's joint range,
+    /// oscillating cleanly between `[range_min, range_max]`.
+    pub fn step_joint_playback(&mut self, dt_sec: f32) {
+        if !self.has_articulated_joint() {
+            self.joint_playing = false;
+            return;
+        }
+        let (lo, hi) = self.joint_range_deg();
+        let span = (hi - lo).max(1.0);
+        let speed = span * 0.45;
+        let dt = dt_sec.clamp(0.0, 0.25);
+        let mut next = self.sim_inputs.latch_angle_deg + self.joint_play_dir * speed * dt;
+        if next >= hi {
+            next = hi;
+            self.joint_play_dir = -1.0;
+        } else if next <= lo {
+            next = lo;
+            self.joint_play_dir = 1.0;
+        }
+        self.sim_inputs.latch_angle_deg = next;
+        self.rebuild_geometry();
+    }
+
     pub fn set_latch_angle(&mut self, deg: f32) {
-        self.sim_inputs.latch_angle_deg = deg.clamp(0.0, 95.0);
+        let (lo, hi) = match self.doc.model_kind {
+            ModelKind::CableClip | ModelKind::GearedLatch => (0.0, 95.0),
+            _ => self.joint_range_deg(),
+        };
+        self.sim_inputs.latch_angle_deg = deg.clamp(lo, hi);
         self.rebuild_geometry();
     }
 
@@ -1896,12 +2344,13 @@ impl AppState {
             vp.stress_values = Some(Arc::new(res.stress_field.vertex_stress_01.clone()));
             vp.stress_rev = vp.stress_rev.wrapping_add(1);
             vp.dirty = true;
+            self.toolpath_field_shown = false;
         }
         self.orient_rec = Some(parts_fab::recommend_orientation(
             &self.mesh,
             &res.stress_field.zones,
         ));
-        if self.fea_reinforce_enabled {
+        if self.fea_reinforce_enabled && !self.topo_applied {
             self.slice_options.stress_zones = res.stress_field.zones.clone();
         }
         self.fea_result = Some(res);
@@ -2058,6 +2507,7 @@ impl AppState {
 
     pub fn toggle_fea_reinforce(&mut self) {
         self.fea_reinforce_enabled = !self.fea_reinforce_enabled;
+        self.topo_applied = false;
         self.build_oracle = None;
         if self.fea_reinforce_enabled {
             if self.fea_result.is_none() {
@@ -2158,9 +2608,22 @@ impl AppState {
             .vertical_bore
             .map(|b| b.undersize_mm)
             .unwrap_or(self.cal.xy_hole_shrink_mm);
+        let working_mesh = if self.pre_warp_enabled {
+            let warp = self
+                .warp_report
+                .clone()
+                .unwrap_or_else(|| multiphysics::run_warpage(&self.doc, &self.mesh));
+            let samples = multiphysics::warp_report_to_fab_samples(&warp);
+            self.warp_report = Some(warp);
+            let (comp_mesh, _) =
+                parts_fab::apply_inverse_prewarp_to_mesh(&self.mesh, &samples, 1.5);
+            comp_mesh
+        } else {
+            SceneMesh::clone(&self.mesh)
+        };
         let (tp, plate, oracle) = parts_fab::slice_layer_preview(
             &self.doc,
-            &self.mesh,
+            &working_mesh,
             self.layer_frac,
             &self.slice_options,
         );
@@ -2168,6 +2631,9 @@ impl AppState {
         self.layer_toolpath = Some(tp);
         self.plate_layout = Some(plate);
         self.gcode_oracle = Some(oracle);
+        if self.mouse_ears_enabled {
+            self.refresh_mouse_ears();
+        }
     }
 
     /// Height of a printed part as it stands on the plate.
@@ -2383,6 +2849,7 @@ impl AppState {
             "ap242" | "step-ap242" => return self.export_ap242(),
             "dxf" => return self.export_dxf(),
             "cut-pdf" | "cut_pdf" => return self.export_cut_pdf(),
+            "drawing" | "drawing-pdf" | "blueprint" => return self.export_drawing_pdf(),
             "urdf" => return self.export_urdf(),
             _ => {}
         }
@@ -2445,13 +2912,59 @@ impl AppState {
         Ok(out_dir)
     }
 
+    pub fn export_drawing_pdf(&mut self) -> Result<PathBuf, String> {
+        let out_dir = PathBuf::from("dist");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create dist directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-drawing.pdf", self.export_stem()));
+        let opts = DrawingOptions::default();
+        let report = parts_fab::write_engineering_drawing_pdf(
+            &out_path, &self.doc, &self.mesh, &self.fab, &opts,
+        )?;
+        let kb = (report.pdf_bytes as f64 / 1024.0).max(0.1);
+        self.status_toast = Some(format!(
+            "Saved {} ({kb:.1} KB · {})",
+            out_path.display(),
+            report.scale_label
+        ));
+        Ok(out_path)
+    }
+
     pub fn export_gcode(&mut self) -> Result<PathBuf, String> {
         self.slice_options.vertical_bore_undersize_mm = self
             .cal
             .vertical_bore
             .map(|b| b.undersize_mm)
             .unwrap_or(self.cal.xy_hole_shrink_mm);
-        let build = parts_fab::slice_model(&self.doc, &self.mesh, &self.slice_options);
+        let working_mesh = if self.pre_warp_enabled {
+            let warp = self
+                .warp_report
+                .clone()
+                .unwrap_or_else(|| multiphysics::run_warpage(&self.doc, &self.mesh));
+            let samples = multiphysics::warp_report_to_fab_samples(&warp);
+            self.warp_report = Some(warp);
+            let (comp_mesh, _) =
+                parts_fab::apply_inverse_prewarp_to_mesh(&self.mesh, &samples, 1.5);
+            comp_mesh
+        } else {
+            SceneMesh::clone(&self.mesh)
+        };
+        let mut build = parts_fab::slice_model(&self.doc, &working_mesh, &self.slice_options);
+        if self.mouse_ears_enabled {
+            self.refresh_mouse_ears();
+            if !self.mouse_ear_disks.is_empty() {
+                let ears_gcode = parts_fab::mouse_ears_to_gcode(
+                    &self.mouse_ear_disks,
+                    self.slice_options.nozzle_mm,
+                    1200.0,
+                );
+                if let Some(pos) = build.gcode.find("; LAYER:0") {
+                    build.gcode.insert_str(pos, &ears_gcode);
+                } else {
+                    build.gcode.push_str(&ears_gcode);
+                }
+            }
+        }
         let out_dir = PathBuf::from("exports");
         std::fs::create_dir_all(&out_dir)
             .map_err(|e| format!("failed to create exports directory: {e}"))?;
@@ -2514,6 +3027,15 @@ impl AppState {
         }
         self.last_poll_secs = now_secs;
         let mut changed = false;
+
+        if self.status_toast.as_deref() == Some(COPIED) {
+            let since = *self.copied_since.get_or_insert(now_secs);
+            if now_secs - since >= COPIED_SECS {
+                self.status_toast = None;
+                self.copied_since = None;
+                changed = true;
+            }
+        }
 
         if let Some(path) = self.doc.source_path.clone() {
             let cur_mtime = file_mtime_of(&path);
@@ -2705,7 +3227,8 @@ pub fn sheet_spec_for_doc(
             && !params.is_empty()
             && !doc.source.is_empty()
             && let Ok(prog) = parts_lang::ast::parse_program(&doc.source, false)
-            && let Ok(ev) = parts_lang::eval::eval_program(&prog, params, doc.source_path.as_deref())
+            && let Ok(ev) =
+                parts_lang::eval::eval_program(&prog, params, doc.source_path.as_deref())
             && let Some(first) = ev.sheet_decls.into_iter().next()
         {
             first
@@ -3335,6 +3858,68 @@ pub fn compute_unified_diff(old: &str, new: &str, context: usize) -> Vec<CodeDif
     out
 }
 
+/// Builds `(program, args)` to launch an external editor at an optional 1-based line number.
+pub fn editor_launch_spec(
+    editor_cmd: &str,
+    path: &Path,
+    line: Option<usize>,
+) -> Option<(String, Vec<String>)> {
+    let mut parts = editor_cmd.split_whitespace();
+    let program = parts.next()?.to_string();
+    let mut args: Vec<String> = parts.map(str::to_string).collect();
+    let base = Path::new(&program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&program)
+        .to_ascii_lowercase();
+    let path_str = path.display().to_string();
+    match (base.as_str(), line) {
+        ("code" | "code-insiders" | "codium" | "cursor" | "windsurf", Some(ln)) => {
+            args.push("--goto".into());
+            args.push(format!("{path_str}:{ln}"));
+        }
+        ("zed" | "hx" | "helix", Some(ln)) => {
+            args.push(format!("{path_str}:{ln}"));
+        }
+        ("nvim" | "vim" | "vi" | "nano" | "emacs" | "emacsclient", Some(ln)) => {
+            args.push(format!("+{ln}"));
+            args.push(path_str);
+        }
+        _ => {
+            args.push(path_str);
+        }
+    }
+    Some((program, args))
+}
+
+#[cfg(not(test))]
+fn copy_to_system_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::Stdio;
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+        ("pbcopy", &[]),
+    ];
+    for &(prog, args) in candidates {
+        if let Ok(mut child) = Command::new(prog)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3657,5 +4242,164 @@ mod tests {
         state.switch_model(0);
         assert!(state.cht_report.is_none() && state.warp_report.is_none());
         assert_eq!(state.judge_rule(&die), None);
+    }
+
+    #[test]
+    fn v22_caliper_joint_playback_topo_toolpath_and_editor_spec() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+
+        // 1. Caliper mode 2-click flow & viewport sync
+        state.toggle_caliper_mode();
+        assert!(state.caliper_mode);
+        let id_l = state
+            .mesh
+            .face_by_path("housing.mounts[left]")
+            .unwrap()
+            .face_id;
+        let id_r = state
+            .mesh
+            .face_by_path("housing.mounts[right]")
+            .unwrap()
+            .face_id;
+        state.select_face(Some(id_l));
+        assert_eq!(state.caliper_anchor_face, Some(id_l));
+        assert!(state.caliper_measurement.is_none());
+        state.select_face(Some(id_r));
+        let m = state
+            .caliper_measurement
+            .as_ref()
+            .expect("caliper measurement computed on second click");
+        assert!((m.primary_mm - 54.0).abs() < 0.05);
+        assert!(state.viewport.lock().unwrap().caliper.is_some());
+        state.copy_caliper_snippet();
+        assert_eq!(state.status_toast.as_deref(), Some("Copied to clipboard"));
+        state.poll_watchers(10.0);
+        state.poll_watchers(12.0);
+        assert!(state.status_toast.is_some(), "long enough to read");
+        state.poll_watchers(13.5);
+        assert!(
+            state.status_toast.is_none(),
+            "then the footer is quiet again"
+        );
+        state.clear_caliper();
+        assert!(state.caliper_measurement.is_none());
+        assert!(state.viewport.lock().unwrap().caliper.is_none());
+
+        // 2. SIMP TopoDensity + apply to build + toolpath FEA + pre-warp / mouse-ears
+        state.run_topo_optimize();
+        assert!(state.topo_report.is_some());
+        assert_eq!(state.render_mode(), RenderMode::TopoDensity);
+        assert!(state.viewport.lock().unwrap().stress_values.is_some());
+        state.apply_topo_to_build();
+        assert!(state.fea_reinforce_enabled && state.topo_applied);
+        // Another load solves the stress again, and leaves the applied load paths alone.
+        let centers = |st: &AppState| -> Vec<Vec3> {
+            let zones = &st.slice_options.stress_zones;
+            zones.iter().map(|z| z.center).collect()
+        };
+        let applied = centers(&state);
+        assert!(!applied.is_empty());
+        state.set_load_n(60.0);
+        assert_eq!(centers(&state), applied);
+        state.toggle_fea_reinforce();
+        assert!(!state.topo_applied && state.slice_options.stress_zones.is_empty());
+
+        state.run_toolpath_fea();
+        assert!(state.toolpath_fea_report.is_some());
+        assert_eq!(state.render_mode(), RenderMode::FeaStress);
+        assert!(state.shows_toolpath_fea());
+        state.set_render_mode(RenderMode::FeaStress);
+        assert!(
+            !state.shows_toolpath_fea(),
+            "the plain field is another one"
+        );
+        state.run_toolpath_fea();
+        state.set_load_n(35.0);
+        assert!(
+            state.toolpath_fea_report.is_none(),
+            "solved at the old load"
+        );
+
+        state.toggle_pre_warp();
+        assert!(state.pre_warp_enabled);
+        state.toggle_mouse_ears();
+        assert!(state.mouse_ears_enabled);
+
+        // 3. Joint playback on geared latch & declarative revolute joint articulation
+        state.switch_model(3);
+        assert!(state.has_articulated_joint());
+        state.toggle_joint_playback();
+        assert!(state.joint_playing);
+        state.step_joint_playback(0.1);
+        assert!(state.sim_inputs.latch_angle_deg > 0.0);
+
+        let decl_src = r#"parts 1
+name = "Hinge Demo"
+part base {
+  solid = box(40 mm, 20 mm, 6 mm)
+}
+part arm {
+  solid = box(30 mm, 12 mm, 4 mm) |> translate(0 mm, 0 mm, 8 mm)
+}
+assembly hinge_asm {
+  place base at (0 mm, 0 mm, 0 mm)
+  place arm  at (0 mm, 0 mm, 0 mm)
+  joint swing = revolute(base, arm, axis: z, origin: (0 mm, 0 mm, 8 mm), range: 0 deg..90 deg)
+}
+"#;
+        state
+            .reload_source_str(decl_src)
+            .expect("parse hinged decl");
+        assert!(state.has_articulated_joint());
+        let before_c = state
+            .mesh
+            .parts
+            .iter()
+            .find(|p| p.name == "arm")
+            .unwrap()
+            .bounds
+            .center();
+        state.set_latch_angle(90.0);
+        let after_c = state
+            .mesh
+            .parts
+            .iter()
+            .find(|p| p.name == "arm")
+            .unwrap()
+            .bounds
+            .center();
+        // Rotating a 30x12 box 90 deg around Z swaps X and Y extents!
+        let before_sz = state
+            .mesh
+            .parts
+            .iter()
+            .find(|p| p.name == "arm")
+            .unwrap()
+            .bounds
+            .size();
+        assert!(
+            (before_sz.y - 30.0).abs() < 0.5 && (before_sz.x - 12.0).abs() < 0.5,
+            "expected arm rotated 90 deg around Z, got size {:?} (center {:?} -> {:?})",
+            before_sz,
+            before_c,
+            after_c
+        );
+
+        // 4. Editor launch spec formatting
+        let p = Path::new("/tmp/bracket.parts");
+        assert_eq!(
+            editor_launch_spec("code -r", p, Some(42)),
+            Some((
+                "code".into(),
+                vec!["-r".into(), "--goto".into(), "/tmp/bracket.parts:42".into()]
+            ))
+        );
+        assert_eq!(
+            editor_launch_spec("nvim", p, Some(17)),
+            Some((
+                "nvim".into(),
+                vec!["+17".into(), "/tmp/bracket.parts".into()]
+            ))
+        );
     }
 }

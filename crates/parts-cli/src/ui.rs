@@ -47,6 +47,8 @@ const READOUT: TextStyle = TextStyle::new(24.0, 500.0)
     .tracking(-0.55)
     .features("'tnum' 1");
 const MONO: TextStyle = TextStyle::new(11.0, 400.0).mono().features("'tnum' 1");
+/// The one figure a floating readout is about.
+const FIGURE: TextStyle = TextStyle::new(13.0, 600.0).mono().features("'tnum' 1");
 const MONO_SMALL: TextStyle = TextStyle::new(10.5, 400.0).mono().features("'tnum' 1");
 const CODE_LINE_H: f32 = 21.0;
 const CODE: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(CODE_LINE_H);
@@ -141,6 +143,11 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Escape => {
+            if s.caliper_mode || s.caliper_measurement.is_some() {
+                s.clear_caliper();
+                s.caliper_mode = false;
+                return true;
+            }
             if s.selected_face.is_some() {
                 s.select_face(None);
                 return true;
@@ -209,6 +216,10 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             }
             "r" | "R" => {
                 s.set_view_preset(ViewPreset::Iso);
+                true
+            }
+            "m" | "M" => {
+                s.toggle_caliper_mode();
                 true
             }
             _ => false,
@@ -932,6 +943,14 @@ fn calibration_footer(s: &AppState, p: &Palette) -> El {
         )
 }
 
+/// The last thing that happened, unless a readout over the model is saying it already.
+fn footer_toast(s: &AppState) -> Option<&str> {
+    let toast = s.status_toast.as_deref()?;
+    let told =
+        s.tab == Tab::TryIt && field_readout(s).is_some_and(|readout| readout.figures == toast);
+    (!told).then_some(toast)
+}
+
 fn status_bar(s: &AppState, p: &Palette) -> El {
     let live = if s.source_error.is_some() {
         p.fail
@@ -972,7 +991,7 @@ fn status_bar(s: &AppState, p: &Palette) -> El {
     if let Some((label, ink)) = solid {
         left = left.child(text(label).font(META).color(ink));
     }
-    if let Some(toast) = &s.status_toast {
+    if let Some(toast) = footer_toast(s) {
         left = left.child(
             text(toast)
                 .font(META_STRONG)
@@ -1025,10 +1044,26 @@ fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
         .min_w(0.0)
         .child(
             viewport_stage(s, p, frame, true)
-                .child(tool_dock(s, p))
+                .child(tool_stack().child(tool_dock(s, p)).children(caliper_pill(
+                    s,
+                    p,
+                    frame.content_w() - 28.0,
+                )))
                 .child(camera_dock(p)),
         )
         .child(params_rail(s, p, frame))
+}
+
+/// The floating controls in the top left corner, one under the other, so none can cover the next
+/// however long its words get.
+fn tool_stack() -> El {
+    col()
+        .key("viewport_tool_stack")
+        .pin(Some(14.0), Some(14.0), None, None)
+        .gap(8.0)
+        .items_start()
+        .hover_passes_below()
+        .wheel_passes_below()
 }
 
 fn tool_dock(s: &AppState, p: &Palette) -> El {
@@ -1072,11 +1107,15 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
             RenderMode::ModalMode,
             "Fundamental Lanczos vibration mode",
         ),
+        (
+            "mode_topo",
+            "Topo",
+            RenderMode::TopoDensity,
+            "SIMP topology optimization load-path density",
+        ),
     ];
 
-    let mut dock = hud(p)
-        .key("viewport_toolbar")
-        .pin(Some(14.0), Some(14.0), None, None);
+    let mut dock = hud(p).key("viewport_toolbar");
     for (key, label, target, help) in modes {
         let active = mode == target;
         dock = dock.child(
@@ -1139,6 +1178,15 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
         None,
         p,
         AppState::toggle_grid,
+    ))
+    .child(hud_toggle(
+        "toggle_caliper",
+        Glyph::Caliper,
+        "3D digital caliper (M)",
+        s.caliper_mode || s.caliper_measurement.is_some(),
+        None,
+        p,
+        AppState::toggle_caliper_mode,
     ))
 }
 
@@ -1253,8 +1301,9 @@ fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> El 
     for marker in pin_markers(s, p) {
         stage = stage.child(marker);
     }
-    if let Some(face) = selected_face(s) {
-        stage = stage.child(face_sheet(s, face, p));
+    // While measuring, a click picks an end of the measurement and the pill has the answer.
+    if let Some(face) = selected_face(s).filter(|_| !s.caliper_mode) {
+        stage = stage.child(face_sheet(s, face, p, frame));
     }
     stage
 }
@@ -1306,6 +1355,12 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
     };
     let red = Color::srgb_u8(239, 68, 68);
     let amber = Color::srgb_u8(245, 158, 11);
+    // Centred in the stage, or beside the axis gizmo in its corner where the stage is narrow.
+    let (gizmo, margin) = if !inspect && frame.compact {
+        (84.0, 14.0)
+    } else {
+        (0.0, 0.0)
+    };
     let mode = s.render_mode();
     if matches!(mode, RenderMode::Thermal | RenderMode::FlowVelocity) && s.cht_report.is_none() {
         let legend = row()
@@ -1322,7 +1377,7 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
         return Some(
             row()
                 .key("mode_legend_dock")
-                .pin(Some(0.0), None, Some(0.0), Some(14.0))
+                .pin(Some(gizmo), None, Some(margin), Some(14.0))
                 .justify_center()
                 .hover_passes_below()
                 .wheel_passes_below()
@@ -1361,6 +1416,12 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             ("Node 0", neutral),
             ("+Disp", Color::srgb_u8(226, 66, 52)),
         ],
+        RenderMode::TopoDensity => &[
+            ("Removable", Color::srgb_u8(37, 41, 51)),
+            ("Rib", Color::srgb_u8(42, 161, 152)),
+            ("Load path", Color::srgb_u8(240, 180, 41)),
+            ("Spine", Color::srgb_u8(255, 244, 194)),
+        ],
     };
     let mut keys = row().gap(14.0).items_center();
     for (label, color) in entries {
@@ -1368,7 +1429,13 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             row()
                 .gap(6.0)
                 .items_center()
-                .child(el().size(8.0, 8.0).radius(p.rounded(0.35)).fill(*color))
+                .child(
+                    el().size(8.0, 8.0)
+                        .radius(p.rounded(0.35))
+                        .fill(*color)
+                        // The lowest step of a scale can be as dark as the panel under it.
+                        .border(1.0, p.text.alpha(0.22)),
+                )
                 .child(text(*label).font(META_STRONG).color(p.text_muted)),
         );
     }
@@ -1404,7 +1471,7 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
     Some(
         row()
             .key("mode_legend_dock")
-            .pin(Some(0.0), None, Some(0.0), Some(14.0))
+            .pin(Some(gizmo), None, Some(margin), Some(14.0))
             .justify_center()
             .hover_passes_below()
             .wheel_passes_below()
@@ -1433,7 +1500,113 @@ fn change_figures(s: &AppState) -> String {
     out
 }
 
-fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
+/// A measurement as the engine words it, taken apart: the figure, what it is, and what else was
+/// measured along the way. `Center pitch: 54.000 mm · Ø4.50 / Ø4.50 mm` leads with `54.000 mm`.
+fn caliper_figures(summary: &str) -> (&str, &str, String) {
+    let (label, rest) = summary.split_once(": ").unwrap_or(("", summary));
+    let (first, more) = rest.split_once(" · ").unwrap_or((rest, ""));
+    // An angle rides along in brackets behind the distance.
+    let (figure, angle) = match first.split_once(" (") {
+        Some((figure, angle)) => (figure, angle.trim_end_matches(')')),
+        None => (first, ""),
+    };
+    let specs = [angle, more].into_iter().filter(|spec| !spec.is_empty());
+    (figure, label, specs.collect::<Vec<_>>().join(" · "))
+}
+
+/// The digital caliper's readout under the toolbar: what to click next, then what it measured.
+/// Its secondary figures move to a second line where `room` runs out.
+fn caliper_pill(s: &AppState, p: &Palette, room: f32) -> Option<El> {
+    if !s.caliper_mode && s.caliper_measurement.is_none() {
+        return None;
+    }
+    let mark = glyph(Glyph::Caliper, 13.0, p.caliper_ink());
+    let close = quiet_button("btn_caliper_clear", p)
+        .size(22.0, 22.0)
+        .center()
+        .label("Close caliper")
+        .help("Close caliper (Esc)")
+        .on_press(|st: &mut AppState| {
+            st.clear_caliper();
+            st.caliper_mode = false;
+        })
+        .child(glyph(Glyph::Close, 11.0, p.text_dim));
+    let bar = |content: El| {
+        row()
+            .key("caliper_pill")
+            .min_h(34.0)
+            .max_w(room)
+            .pl(11.0)
+            .pr(6.0)
+            .gap(8.0)
+            .items_center()
+            .radius(p.rounded(1.6))
+            .child(mark)
+            .child(content)
+    };
+
+    let Some(m) = &s.caliper_measurement else {
+        let anchor = s.caliper_anchor_face.and_then(|id| s.mesh.face_by_id(id));
+        let prompt = match anchor {
+            Some(face) => row()
+                .gap(8.0)
+                .items_baseline()
+                .child(face_path(&face.path, p))
+                .child(
+                    text("Click the second face")
+                        .font(META_STRONG)
+                        .color(p.text_muted),
+                ),
+            None => row().child(
+                text("Click two faces to measure")
+                    .font(META_STRONG)
+                    .color(p.text_muted),
+            ),
+        };
+        return Some(floating(bar(prompt).child(close), p));
+    };
+
+    let (figure, label, specs) = caliper_figures(&m.summary);
+    let mono_w = |shown: &str, size: f32| shown.chars().count() as f32 * size * MONO_ADVANCE;
+    // Around the words: the glyph, `Copy`, the close button, the divider and every gap.
+    const AROUND: f32 = 176.0;
+    let wide = mono_w(figure, FIGURE.size)
+        + sans_width(label, META.size)
+        + mono_w(&specs, MONO_SMALL.size)
+        + AROUND
+        <= room;
+    let lead = row()
+        .gap(8.0)
+        .items_baseline()
+        .child(text(figure).font(FIGURE).color(p.text))
+        .child(text(label).font(META).color(p.text_muted));
+    let specs = (!specs.is_empty()).then(|| text(specs).font(MONO_SMALL).color(p.text_muted));
+    let words = match specs {
+        None => lead,
+        Some(specs) if wide => row()
+            .gap(10.0)
+            .items_center()
+            .child(lead)
+            .child(el().w(1.0).h(14.0).fill(p.border_strong))
+            .child(specs),
+        Some(specs) => col().py(7.0).gap(3.0).child(lead).child(specs),
+    }
+    .help(m.agent_snippet.clone());
+    let copy = soft_button("btn_caliper_copy", p)
+        .h(22.0)
+        .px(8.0)
+        .ml(4.0)
+        .fill(p.on_panel())
+        .help("Copy the measurement with both face names")
+        .on_press(AppState::copy_caliper_snippet)
+        .child(text("Copy").font(META_STRONG).color(p.text));
+    Some(floating(
+        bar(words).child(row().gap(4.0).items_center().child(copy).child(close)),
+        p,
+    ))
+}
+
+fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette, frame: Frame) -> El {
     let over = face.overhang_deg > s.cal.max_overhang_deg;
     let part = s
         .mesh
@@ -1502,7 +1675,17 @@ fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
 
     let sheet = col()
         .key("selected_face_card")
-        .pin(None, Some(14.0), Some(14.0), None)
+        // Beside the toolbar where both fit, under it elsewhere.
+        .pin(
+            None,
+            Some(if frame.content_w() < 860.0 {
+                56.0
+            } else {
+                14.0
+            }),
+            Some(14.0),
+            None,
+        )
         .w(236.0)
         .padding(14.0)
         .gap(12.0)
@@ -2663,6 +2846,7 @@ impl SimTarget for AppState {
 }
 
 fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
+    let stage_w = frame.content_w() - frame.bench_w() - 28.0;
     col()
         .key("tab_body_try")
         .grow(1.0)
@@ -2674,15 +2858,213 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .min_h(0.0)
                 .min_w(0.0)
                 .child(
-                    el().key("try_vp_pane")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .child(viewport_stage(s, p, frame, false)),
+                    el().key("try_vp_pane").grow(1.0).min_w(0.0).h_full().child(
+                        viewport_stage(s, p, frame, false).child(
+                            tool_stack()
+                                .child(try_actions_dock(s, p))
+                                .children(field_readout(s).map(|r| readout_pill(s, r, stage_w, p)))
+                                .children(caliper_pill(s, p, stage_w)),
+                        ),
+                    ),
                 )
                 .child(test_bench(s, p, frame).w(frame.bench_w())),
         )
         .child(proof_audit(s, p, frame))
+}
+
+/// Compact viewport action dock in Try It for SIMP topology optimization, toolpath-exact FEA,
+/// and live joint playback.
+fn try_actions_dock(s: &AppState, p: &Palette) -> El {
+    let topo_active = s.render_mode() == RenderMode::TopoDensity;
+    let tp_active = s.shows_toolpath_fea();
+    let mut dock = hud(p)
+        .key("try_actions_dock")
+        .child(
+            hud_button("btn_try_optimize", topo_active, p)
+                .px(8.0)
+                .help(if topo_active {
+                    "Back to the material view"
+                } else {
+                    "Find the load paths worth printing dense, without new overhangs"
+                })
+                .on_press(|st: &mut AppState| {
+                    let lit = st.render_mode() == RenderMode::TopoDensity;
+                    st.set_render_mode(if lit {
+                        RenderMode::Shaded
+                    } else {
+                        RenderMode::TopoDensity
+                    });
+                })
+                .child(text("Optimize").font(META_STRONG).color(if topo_active {
+                    p.text
+                } else {
+                    p.text_muted
+                })),
+        )
+        .child(
+            hud_button("btn_try_toolpath_fea", tp_active, p)
+                .px(8.0)
+                .help(if tp_active {
+                    "Back to the material view"
+                } else {
+                    "Slice the part and solve stress along its real roads and seams"
+                })
+                .on_press(|st: &mut AppState| {
+                    if st.shows_toolpath_fea() {
+                        st.set_render_mode(RenderMode::Shaded);
+                    } else {
+                        st.run_toolpath_fea();
+                    }
+                })
+                .child(text("Toolpath FEA").font(META_STRONG).color(if tp_active {
+                    p.text
+                } else {
+                    p.text_muted
+                })),
+        );
+    if s.has_articulated_joint() {
+        let playing = s.joint_playing;
+        let ink = if playing { p.text } else { p.text_muted };
+        dock = dock
+            .child(el().w(1.0).h(14.0).mx(3.0).fill(p.border_strong))
+            .child(
+                hud_button("btn_joint_play", playing, p)
+                    .px(8.0)
+                    .gap(5.0)
+                    .help(if playing {
+                        "Hold the joint where it is"
+                    } else {
+                        "Swing the joint through its range"
+                    })
+                    .on_press(AppState::toggle_joint_playback)
+                    .child(glyph(
+                        if playing { Glyph::Pause } else { Glyph::Play },
+                        11.0,
+                        ink,
+                    ))
+                    .child(
+                        text(if playing { "Pause" } else { "Play" })
+                            .font(META_STRONG)
+                            .color(ink),
+                    ),
+            );
+    }
+    dock
+}
+
+/// What the field on the model came to, for the two solves that have no place on the bench.
+struct FieldReadout {
+    key: &'static str,
+    severity: Severity,
+    figures: String,
+    help: String,
+    /// The result can be handed to the slicer.
+    applies: bool,
+}
+
+fn field_readout(s: &AppState) -> Option<FieldReadout> {
+    let verdict = |passed: bool| {
+        if passed {
+            Severity::Pass
+        } else {
+            Severity::Warn
+        }
+    };
+    if s.render_mode() == RenderMode::TopoDensity {
+        let rep = s.topo_report.as_ref()?;
+        return Some(FieldReadout {
+            key: "topo_readout",
+            severity: verdict(rep.passed),
+            figures: s.topo_summary()?,
+            help: format!(
+                "Compliance against an even spread of the same material, share of the volume                  kept, and share of it that would need support. {} iterations",
+                rep.iterations
+            ),
+            applies: true,
+        });
+    }
+    if !s.shows_toolpath_fea() {
+        return None;
+    }
+    let res = s.toolpath_fea_report.as_ref()?;
+    Some(FieldReadout {
+        key: "toolpath_readout",
+        severity: verdict(res.passed),
+        figures: s.toolpath_fea_summary()?,
+        help: format!(
+            "Safety factors along the sliced roads. {}",
+            if res.seam_initiation_detected {
+                "A crack would start at the seam"
+            } else {
+                "The seam is not the weakest point"
+            }
+        ),
+        applies: false,
+    })
+}
+
+/// A solve's result under the dock that started it, with the one thing to do next.
+fn readout_pill(s: &AppState, readout: FieldReadout, room: f32, p: &Palette) -> El {
+    const ACTION: &str = "Apply to Build It";
+    const APPLIED: &str = "Open in Build It";
+    let line = row()
+        .gap(7.0)
+        .items_center()
+        .help(readout.help)
+        .child(severity_glyph(readout.severity, 12.0, p))
+        .child(
+            text(&readout.figures)
+                .font(META_STRONG.features("'tnum' 1"))
+                .color(p.text),
+        );
+    let words = sans_width(&readout.figures, META.size) + 19.0;
+    let action = readout.applies.then(|| {
+        let applied = s.topo_applied;
+        soft_button("btn_topo_apply", p)
+            .h(24.0)
+            .px(9.0)
+            .gap(5.0)
+            .fill(p.on_panel())
+            .help(if applied {
+                "Graded infill already follows these load paths"
+            } else {
+                "Print denser infill along these load paths"
+            })
+            .on_press(|st: &mut AppState| {
+                if !st.topo_applied {
+                    st.apply_topo_to_build();
+                }
+                // Without a load path to follow there is nothing to see over there.
+                if st.topo_applied {
+                    st.set_tab(Tab::BuildIt);
+                }
+            })
+            .child(
+                text(if applied { APPLIED } else { ACTION })
+                    .font(META_STRONG)
+                    .color(p.text),
+            )
+    });
+    let beside = words + sans_width(ACTION, META.size) + 18.0 + 12.0 + 16.0 <= room;
+    let pill = match action {
+        Some(action) if beside => row()
+            .h(34.0)
+            .pl(11.0)
+            .pr(5.0)
+            .gap(12.0)
+            .items_center()
+            .child(line)
+            .child(action),
+        Some(action) => col()
+            .pt(9.0)
+            .pb(6.0)
+            .px(6.0)
+            .gap(8.0)
+            .child(line.px(5.0))
+            .child(action.w_full()),
+        None => row().h(30.0).px(11.0).items_center().child(line),
+    };
+    floating(pill.key(readout.key).radius(p.rounded(1.6)), p)
 }
 
 /// The one word on the bench, judged on the same numbers the bench shows: the solved stress field
@@ -2727,10 +3109,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
     let target = s.sim_target();
     let (status, severity) = bench_verdict(s, target);
 
-    let articulated = matches!(
-        s.doc.model_kind,
-        ModelKind::CableClip | ModelKind::GearedLatch
-    );
+    let articulated = s.has_articulated_joint();
     let mut inputs = row().w_full().gap(24.0).child(bench_input(
         "load",
         BenchInput {
@@ -2747,8 +3126,14 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
     if articulated {
         let swing_label = if s.doc.model_kind == ModelKind::GearedLatch {
             "Cam angle"
-        } else {
+        } else if s.doc.model_kind == ModelKind::CableClip {
             "Latch swing"
+        } else {
+            "Joint travel"
+        };
+        let (j_min, j_max) = match s.doc.model_kind {
+            ModelKind::CableClip | ModelKind::GearedLatch => (0.0, 95.0),
+            _ => s.joint_range_deg(),
         };
         inputs = inputs.child(bench_input(
             "swing",
@@ -2756,7 +3141,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
                 label: swing_label,
                 value: s.sim_inputs.latch_angle_deg,
                 unit: "°",
-                range: [0.0, 95.0],
+                range: [j_min, j_max],
                 step: 5.0,
                 inline: false,
             },
@@ -2960,10 +3345,11 @@ fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
     let mode = s.render_mode();
     let pad = if frame.compact { 7.0 } else { 9.0 };
     let field = |key: &'static str, label: &'static str, help: &'static str, field: RenderMode| {
-        let active = mode == field;
+        // Toolpath FEA wears the stress colours too, and lights its own button.
+        let active = mode == field && !s.shows_toolpath_fea();
         // Pressing the lit field again gives the material view back.
         choice(key, label, active, p, move |st| {
-            let lit = st.render_mode() == field;
+            let lit = st.render_mode() == field && !st.shows_toolpath_fea();
             st.set_render_mode(if lit { RenderMode::Shaded } else { field });
         })
         .px(pad)
@@ -3843,8 +4229,13 @@ fn toolpath_legend(s: &AppState, p: &Palette, roomy: bool) -> El {
     let zone =
         canvas(exclusion_hatch(Shape::new(), [0.5, 0.5, 8.0, 8.0], 4.0, p).view_box(9.0, 9.0));
 
-    // Closer together when every optional kind is on, so the plate below keeps its place.
-    let full = s.gcode_show_travel && s.fea_reinforce_enabled;
+    // Closer together when more than one optional kind is on, so the plate below keeps its place.
+    let optional = [
+        s.gcode_show_travel,
+        s.fea_reinforce_enabled,
+        s.mouse_ears_enabled,
+    ];
+    let full = optional.into_iter().filter(|on| *on).count() > 1;
     let mut legend = row()
         .key("toolpath_legend")
         .flex_wrap()
@@ -3866,6 +4257,18 @@ fn toolpath_legend(s: &AppState, p: &Palette, roomy: bool) -> El {
     }
     if s.gcode_show_travel {
         legend = legend.child(kind("Travel", inks.travel, ToolpathKind::Travel));
+    }
+    if s.mouse_ears_enabled && !s.mouse_ear_disks.is_empty() {
+        let on = s
+            .layer_toolpath
+            .as_ref()
+            .is_some_and(|tp| tp.layer_index == 0);
+        let (fill, ring) = mouse_ear_inks(on, p);
+        let mark = ear_disc(Shape::new(), [4.5, 4.5], 3.8, fill, ring).view_box(9.0, 9.0);
+        legend = legend.child(
+            entry("Mouse ear", canvas(mark).size(9.0, 9.0), on)
+                .help("Brim discs on the first layer, there to keep the corners down"),
+        );
     }
     legend
         .child(entry("Seam", seam.size(9.0, 9.0), seams))
@@ -3960,6 +4363,7 @@ fn plate_shape(s: &AppState, size: f32, p: &Palette) -> Shape {
 
     if let Some(tp) = &s.layer_toolpath {
         let bed_map = PlateMap::of_bed(size, s.fab.plate_mm);
+        shape = draw_mouse_ears(shape, s, tp, bed_map, p);
         // One outline per part: solid enough while it prints, faint once this layer is above it.
         let fits = s.plate_layout.as_ref().is_none_or(|plate| plate.fits);
         for placed in s.plate_layout.iter().flat_map(|plate| &plate.placements) {
@@ -3993,6 +4397,50 @@ fn plate_shape(s: &AppState, size: f32, p: &Palette) -> Shape {
     };
     shape = dashed_rect(shape, [x - 4.0, y - 4.0, w + 8.0, h + 8.0], foot_ink);
     contours(shape, &s.fab.active_layer.segments, map, 1.4, p)
+}
+
+/// The brim discs that hold the corners down. They are one layer thick: inked on the first layer,
+/// and a faint footprint on every layer above it.
+fn draw_mouse_ears(
+    mut shape: Shape,
+    s: &AppState,
+    tp: &LayerToolpath,
+    map: PlateMap,
+    p: &Palette,
+) -> Shape {
+    let (fill, ring) = mouse_ear_inks(tp.layer_index == 0, p);
+    for ear in s.mouse_ear_disks.iter().filter(|_| s.mouse_ears_enabled) {
+        shape = ear_disc(
+            shape,
+            map.at(ear.center_xy),
+            ear.radius_mm * map.scale,
+            fill,
+            ring,
+        );
+    }
+    shape
+}
+
+fn mouse_ear_inks(printing: bool, p: &Palette) -> (Color, Color) {
+    if printing {
+        let ink = p.toolpath_inks().outer;
+        (ink.alpha(0.24), ink)
+    } else {
+        (p.text.alpha(0.07), p.text_muted.alpha(0.75))
+    }
+}
+
+fn ear_disc(shape: Shape, [x, y]: [f32; 2], r: f32, fill: Color, ring: Color) -> Shape {
+    const SIDES: usize = 40;
+    let edge = (0..SIDES)
+        .map(|k| {
+            let (sin, cos) = (k as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+            [x + r * cos, y + r * sin]
+        })
+        .collect::<Vec<_>>();
+    shape
+        .rounded_rect([x - r, y - r, r * 2.0, r * 2.0], r, fill)
+        .stroke_styled(edge, true, 1.0, StrokeStyle::new(), ring)
 }
 
 fn draw_exclusion_zones(
@@ -4605,7 +5053,13 @@ fn loupe(s: &AppState, size: f32, p: &Palette) -> Vec<El> {
         );
     }
 
-    let drawing = draw_toolpath_moves(Shape::new(), tp, map, s.gcode_show_travel, Some(covered), p);
+    // Up close, only what this layer prints.
+    let ears = if tp.layer_index == 0 {
+        draw_mouse_ears(Shape::new(), s, tp, map, p)
+    } else {
+        Shape::new()
+    };
+    let drawing = draw_toolpath_moves(ears, tp, map, s.gcode_show_travel, Some(covered), p);
     let size_mm = format!("{:.1} × {:.1} mm", detail.size[0], detail.size[1]);
     // A narrow lens names the bore rather than its own size.
     let named = detail
@@ -4735,18 +5189,37 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         })
     };
 
-    let primary = soft_button("export_gcode_btn", p)
-        .fill(p.text)
-        .hover_brightness(1.08)
+    let primary = row()
+        .key("export_primary_row")
         .w_full()
-        .h(32.0)
-        .help("Slice every layer and export Bambu or Klipper G-code")
-        .on_press(|st: &mut AppState| {
-            if let Err(err) = st.export_gcode() {
-                st.status_toast = Some(format!("G-code export failed: {err}"));
-            }
-        })
-        .child(text("Export G-code").font(LABEL).color(p.bg));
+        .gap(EXPORT_GAP)
+        .child(
+            soft_button("export_gcode_btn", p)
+                .fill(p.text)
+                .hover_brightness(1.08)
+                .w(0.0)
+                .grow(1.0)
+                .h(32.0)
+                .help("Slice every layer and export Bambu or Klipper G-code")
+                .on_press(|st: &mut AppState| {
+                    if let Err(err) = st.export_gcode() {
+                        st.status_toast = Some(format!("G-code export failed: {err}"));
+                    }
+                })
+                .child(text("Export G-code").font(LABEL).color(p.bg)),
+        )
+        .child(
+            soft_button("export_drawing_pdf_btn", p)
+                .w(export_w * 2.0 + EXPORT_GAP)
+                .h(32.0)
+                .help("Export ISO 128 / ASME Y14.5 2D shop drawing PDF")
+                .on_press(|st: &mut AppState| {
+                    if let Err(err) = st.export_drawing_pdf() {
+                        st.status_toast = Some(format!("Drawing PDF failed: {err}"));
+                    }
+                })
+                .child(text("Drawing PDF").font(LABEL).color(p.text)),
+        );
     // The whole model first, then what goes to the shop floor.
     let models = row()
         .key("export_model_formats")
@@ -4971,7 +5444,11 @@ fn slicer_settings(s: &AppState, p: &Palette, frame: Frame) -> El {
             switch(
                 "toggle_fea_reinforce_btn",
                 "FEA reinforce",
-                "Add walls and denser infill where the stress field peaks",
+                if s.topo_applied {
+                    "Denser infill along the load paths applied from Optimize"
+                } else {
+                    "Add walls and denser infill where the stress field peaks"
+                },
                 s.fea_reinforce_enabled,
                 p,
                 AppState::toggle_fea_reinforce,
@@ -4994,32 +5471,61 @@ fn slicer_settings(s: &AppState, p: &Palette, frame: Frame) -> El {
         below = Some(switches.ml(SETTING_LABEL_W - 8.0));
     }
 
+    let infill_row = setting(
+        "Infill",
+        segmented("infill_pattern_toggle", p)
+            .child(infill("infill_gyroid_btn", "Gyroid", InfillPattern::Gyroid))
+            .child(infill("infill_grid_btn", "Grid", InfillPattern::Grid)),
+    )
+    .child(el().grow(1.0))
+    .child(
+        switch(
+            "toggle_pre_warp_btn",
+            "Pre-warp",
+            "Apply inverse cooling thermal warpage compensation before slicing",
+            s.pre_warp_enabled,
+            p,
+            AppState::toggle_pre_warp,
+        )
+        .h(26.0)
+        .mr(-8.0),
+    );
+    let support_row = setting(
+        "Supports",
+        segmented("toggle_supports_btn", p)
+            .help("What holds up overhangs while they print")
+            .child(support("support_off_btn", "Off", None))
+            .child(support(
+                "support_grid_btn",
+                "Grid",
+                Some(SupportStyle::Grid),
+            ))
+            .child(support(
+                "support_tree_btn",
+                "Tree",
+                Some(SupportStyle::Tree),
+            )),
+    )
+    .child(el().grow(1.0))
+    .child(
+        switch(
+            "toggle_mouse_ears_btn",
+            "Mouse ears",
+            "Add anti-warp corner brim disks on layer 0",
+            s.mouse_ears_enabled,
+            p,
+            AppState::toggle_mouse_ears,
+        )
+        .h(26.0)
+        .mr(-8.0),
+    );
+
     col()
         .key("slicer_controls")
         .w_full()
         .gap(6.0)
-        .child(setting(
-            "Infill",
-            segmented("infill_pattern_toggle", p)
-                .child(infill("infill_gyroid_btn", "Gyroid", InfillPattern::Gyroid))
-                .child(infill("infill_grid_btn", "Grid", InfillPattern::Grid)),
-        ))
-        .child(setting(
-            "Supports",
-            segmented("toggle_supports_btn", p)
-                .help("What holds up overhangs while they print")
-                .child(support("support_off_btn", "Off", None))
-                .child(support(
-                    "support_grid_btn",
-                    "Grid",
-                    Some(SupportStyle::Grid),
-                ))
-                .child(support(
-                    "support_tree_btn",
-                    "Tree",
-                    Some(SupportStyle::Tree),
-                )),
-        ))
+        .child(infill_row)
+        .child(support_row)
         .child(seam_row)
         .children(below)
 }
@@ -5578,6 +6084,9 @@ enum Glyph {
     Minus,
     Close,
     Open,
+    Caliper,
+    Play,
+    Pause,
 }
 
 /// Line icons on a 16-unit grid, drawn as vectors so they stay crisp at any scale factor.
@@ -5662,6 +6171,21 @@ fn glyph(icon: Glyph, size: f32, ink: Color) -> El {
             shape = shape
                 .line([4.2, 4.2], [11.8, 11.8], 1.5, LineCap::Round, ink)
                 .line([11.8, 4.2], [4.2, 11.8], 1.5, LineCap::Round, ink);
+        }
+        Glyph::Caliper => {
+            shape = shape
+                .line([2.4, 8.0], [13.6, 8.0], 1.4, LineCap::Round, ink)
+                .line([2.4, 4.0], [2.4, 12.0], 1.5, LineCap::Round, ink)
+                .line([13.6, 4.0], [13.6, 12.0], 1.5, LineCap::Round, ink)
+                .line([8.0, 5.8], [8.0, 10.2], 1.1, LineCap::Round, ink);
+        }
+        Glyph::Play => {
+            shape = shape.fill(vec![[4.4, 2.6], [13.4, 8.0], [4.4, 13.4]], ink);
+        }
+        Glyph::Pause => {
+            shape = shape
+                .rounded_rect([3.6, 2.8, 3.2, 10.4], 0.9, ink)
+                .rounded_rect([9.2, 2.8, 3.2, 10.4], 0.9, ink);
         }
     }
     canvas(shape.view_box(16.0, 16.0)).size(size, size)
@@ -7484,5 +8008,291 @@ mod tests {
         assert_eq!(ink_of("buy fan = \"sunon/mf40101v1\" x 1", "fan"), None);
         assert_eq!(ink_of("install magnet into lid", "magnet"), None);
         assert_eq!(ink_of("param m = 3 mm", "m "), None);
+    }
+
+    /// Whether `key` has left the tree. `presented` still answers for what a frame just removed.
+    fn gone(rt: &Runtime<AppState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .all(|item| item.exiting || !item.path.contains(key))
+    }
+
+    /// Floating controls keep inside the viewport and off each other.
+    fn assert_floats_apart(rt: &Runtime<AppState>, keys: &[&str], context: &str) {
+        let rect = |key: &str| rt.presented(key).map(|(rect, _)| rect);
+        let [vx, vy, vw, vh] = rect("cad_viewport").expect("a viewport");
+        for (i, a) in keys.iter().enumerate() {
+            let [ax, ay, aw, ah] = rect(a).unwrap_or_else(|| panic!("{a} is up: {context}"));
+            assert!(
+                ax >= vx + 13.5
+                    && ay >= vy + 13.5
+                    && ax + aw <= vx + vw - 13.5
+                    && ay + ah <= vy + vh - 13.5,
+                "{a} leaves the viewport: {context}"
+            );
+            assert_no_overlap(rt, a, context);
+            for b in &keys[i + 1..] {
+                let [bx, by, bw, bh] = rect(b).unwrap_or_else(|| panic!("{b} is up: {context}"));
+                let across = (ax + aw).min(bx + bw) - ax.max(bx);
+                let down = (ay + ah).min(by + bh) - ay.max(by);
+                assert!(across <= -5.5 || down <= -5.5, "{a} touches {b}: {context}");
+            }
+        }
+    }
+
+    /// The legend never reaches the axis gizmo the viewport draws in its lower left corner.
+    fn assert_legend_clears_gizmo(rt: &Runtime<AppState>, context: &str) {
+        let left = |key: &str| rt.presented(key).expect("on screen").0[0];
+        let inset = left("mode_legend") - left("cad_viewport");
+        assert!(inset >= 80.0, "the legend starts at {inset}: {context}");
+    }
+
+    #[test]
+    fn a_measurement_is_taken_apart_by_rank() {
+        let read = |summary| {
+            let (figure, label, specs) = caliper_figures(summary);
+            (figure.to_string(), label.to_string(), specs)
+        };
+        let said = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(
+            read("Center pitch: 54.000 mm · Ø4.50 / Ø4.50 mm · wall 49.50 mm"),
+            said(
+                "54.000 mm",
+                "Center pitch",
+                "Ø4.50 / Ø4.50 mm · wall 49.50 mm"
+            )
+        );
+        assert_eq!(
+            read("Parallel distance: 18.000 mm (180.0°)"),
+            said("18.000 mm", "Parallel distance", "180.0°")
+        );
+        assert_eq!(
+            read("Plane angle: 90.0° · gap 3.000 mm"),
+            said("90.0°", "Plane angle", "gap 3.000 mm")
+        );
+    }
+
+    #[test]
+    fn the_caliper_pill_stands_clear_and_the_footer_stays_quiet() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        // The second click of a measurement leaves its face selected.
+        state.select_face_by_path("housing.mounts[right]");
+        state
+            .measure_face_paths("housing.mounts[left]", "housing.mounts[right]")
+            .expect("a measurement");
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                for tab in [Tab::View, Tab::TryIt] {
+                    state.tab = tab;
+                    let rt = window(state, size);
+                    let context = format!("{tab:?}, {}, {size:?}", theme.label());
+                    let docks: &[&str] = if tab == Tab::View {
+                        &["viewport_toolbar", "caliper_pill", "camera_dock"]
+                    } else {
+                        &["try_actions_dock", "caliper_pill"]
+                    };
+                    assert_floats_apart(&rt, docks, &context);
+                    assert!(rt.presented("selected_face_card").is_none(), "{context}");
+                    for words in [
+                        "54.000 mm",
+                        "Center pitch",
+                        "Ø4.50 / Ø4.50 mm · wall 49.50 mm",
+                        "Copy",
+                    ] {
+                        assert!(says(&rt, "caliper_pill", words), "{words}: {context}");
+                    }
+                    for (shown, _) in ink(&rt, "status_bar") {
+                        assert!(
+                            !shown.contains("54.0") && !shown.contains("pitch"),
+                            "the footer repeats {shown:?}: {context}"
+                        );
+                    }
+                    state = rt.state;
+                }
+            }
+        }
+
+        state.tab = Tab::View;
+        let mut rt = window(state, (1280.0, 800.0));
+        let at = center(&rt, "btn_caliper_copy");
+        drag(&mut rt, at, at);
+        assert!(says(&rt, "status_bar", "Copied to clipboard"));
+        // The empty part of the control stack belongs to the model.
+        let ([x, y, w, h], _) = rt.presented("caliper_pill").expect("the pill");
+        let before = camera(&rt);
+        let beside = [x + w + 24.0, y + h * 0.5];
+        drag(&mut rt, beside, [beside[0] + 40.0, beside[1] + 30.0]);
+        assert_ne!(camera(&rt), before, "a drag beside the pill orbits");
+        let at = center(&rt, "btn_caliper_clear");
+        drag(&mut rt, at, at);
+        assert!(gone(&rt, "caliper_pill") && !rt.state.caliper_mode);
+    }
+
+    #[test]
+    fn the_face_sheet_leaves_the_toolbar_alone() {
+        for size in BRACKET_DESKS {
+            let rt = desk(0, size, |st| st.select_face_by_path("housing.seat"));
+            let docks = ["viewport_toolbar", "selected_face_card", "camera_dock"];
+            assert_floats_apart(&rt, &docks, &format!("{size:?}"));
+        }
+    }
+
+    #[test]
+    fn optimize_reads_out_its_result_and_hands_it_to_the_slicer() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        state.set_render_mode(RenderMode::TopoDensity);
+        let summary = state.topo_summary().expect("a result");
+        assert!(summary.starts_with('−') && summary.ends_with("% overhang"));
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                let docks = ["try_actions_dock", "topo_readout", "mode_legend"];
+                assert_floats_apart(&rt, &docks, &context);
+                assert_legend_clears_gizmo(&rt, &context);
+                assert!(says(&rt, "topo_readout", &summary), "{context}");
+                assert!(says(&rt, "topo_readout", "Apply to Build It"), "{context}");
+                assert!(!says(&rt, "status_bar", &summary), "{context}");
+                assert!(inside(&rt, "try_physics", "try_bench_pane"), "{context}");
+                state = rt.state;
+            }
+        }
+
+        let mut rt = window(state, (1280.0, 800.0));
+        let at = center(&rt, "btn_topo_apply");
+        drag(&mut rt, at, at);
+        assert!(rt.state.tab == Tab::BuildIt && rt.state.topo_applied);
+        assert!(rt.state.fea_reinforce_enabled);
+        assert!(!rt.state.slice_options.stress_zones.is_empty());
+        assert!(says(&rt, "toolpath_legend", "Reinforced"));
+        rt.update(|st, _| st.set_tab(Tab::TryIt));
+        rt.frame(0.016);
+        assert!(says(&rt, "topo_readout", "Open in Build It"));
+        let at = center(&rt, "btn_try_optimize");
+        drag(&mut rt, at, at);
+        assert_eq!(rt.state.render_mode(), RenderMode::Shaded);
+        assert!(gone(&rt, "topo_readout"));
+    }
+
+    #[test]
+    fn toolpath_fea_reads_out_its_seam_and_lights_one_button() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        state.run_toolpath_fea();
+        let summary = state.toolpath_fea_summary().expect("a result");
+        assert!(summary.starts_with("Seam SF "));
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                let docks = ["try_actions_dock", "toolpath_readout", "mode_legend"];
+                assert_floats_apart(&rt, &docks, &context);
+                assert_legend_clears_gizmo(&rt, &context);
+                assert!(says(&rt, "toolpath_readout", &summary), "{context}");
+                assert!(!says(&rt, "status_bar", &summary), "{context}");
+                state = rt.state;
+            }
+        }
+
+        // `Stress` is the bench's own field: pressing it swaps the colours, not the mode.
+        let mut rt = window(state, (1280.0, 800.0));
+        let at = center(&rt, "btn_try_fea_stress");
+        drag(&mut rt, at, at);
+        assert_eq!(rt.state.render_mode(), RenderMode::FeaStress);
+        assert!(!rt.state.shows_toolpath_fea());
+        assert!(gone(&rt, "toolpath_readout"));
+        let at = center(&rt, "btn_try_toolpath_fea");
+        for lit in [true, false] {
+            drag(&mut rt, at, at);
+            assert_eq!(rt.state.shows_toolpath_fea(), lit);
+        }
+        assert_eq!(rt.state.render_mode(), RenderMode::Shaded);
+    }
+
+    #[test]
+    fn play_and_pause_fit_the_dock_beside_the_cam_angle() {
+        let mut state = AppState::new_with_sample(3, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                for (playing, word) in [(false, "Play"), (true, "Pause")] {
+                    state.joint_playing = playing;
+                    let rt = window(state, size);
+                    let context = format!("{word}, {}, {size:?}", theme.label());
+                    assert_floats_apart(&rt, &["try_actions_dock"], &context);
+                    assert!(says(&rt, "btn_joint_play", word), "{context}");
+                    assert!(says(&rt, "bench_swing", "Cam angle"), "{context}");
+                    assert_no_overlap(&rt, "try_bench_pane", &context);
+                    state = rt.state;
+                }
+            }
+        }
+        state.joint_playing = false;
+        let mut rt = window(state, (1280.0, 800.0));
+        for playing in [true, false] {
+            let at = center(&rt, "btn_joint_play");
+            drag(&mut rt, at, at);
+            assert_eq!(rt.state.joint_playing, playing);
+        }
+    }
+
+    #[test]
+    fn the_v22_build_controls_are_never_clipped() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        state.set_tab(Tab::BuildIt);
+        state.toggle_pre_warp();
+        state.toggle_mouse_ears();
+        assert!(!state.mouse_ear_disks.is_empty());
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                for pane in ["build_summary_pane", "build_plate_pane"] {
+                    assert_no_overlap(&rt, pane, &context);
+                }
+                for (key, label) in [
+                    ("toggle_pre_warp_btn", "Pre-warp"),
+                    ("toggle_mouse_ears_btn", "Mouse ears"),
+                    ("export_gcode_btn", "Export G-code"),
+                    ("export_drawing_pdf_btn", "Drawing PDF"),
+                ] {
+                    assert!(says(&rt, key, label), "{label}: {context}");
+                    assert!(inside(&rt, key, "build_summary_pane"), "{key}: {context}");
+                    let ([x, _, w, _], _) = rt.presented(key).expect("on screen");
+                    let ([left, _, wide, _], _) =
+                        rt.presented("build_summary_pane").expect("summary");
+                    assert!(x >= left && x + w <= left + wide - 9.5, "{key}: {context}");
+                }
+                assert!(says(&rt, "toolpath_legend", "Mouse ear"), "{context}");
+                state = rt.state;
+            }
+        }
+    }
+
+    #[test]
+    fn mouse_ears_show_on_the_plate_around_the_parts_they_hold() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        state.set_tab(Tab::BuildIt);
+        let ops = |st: &AppState| format!("{:?}", plate_shape(st, 512.0, &st.palette)).len();
+        let bare = ops(&state);
+        state.toggle_mouse_ears();
+        assert!(ops(&state) > bare, "the switch draws its discs at once");
+        let plate = state.plate_layout.as_ref().expect("a plate");
+        for ear in &state.mouse_ear_disks {
+            let [x, y] = ear.center_xy;
+            let held = plate.placements.iter().any(|placed| {
+                let [x0, y0, x1, y1] = placed.bounds_xy;
+                (x0 - 1.0..=x1 + 1.0).contains(&x) && (y0 - 1.0..=y1 + 1.0).contains(&y)
+            });
+            assert!(held, "an ear at {x:.1}, {y:.1} holds nothing");
+        }
+        state.toggle_mouse_ears();
+        assert_eq!(ops(&state), bare);
     }
 }

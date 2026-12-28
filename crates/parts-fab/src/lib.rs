@@ -2,6 +2,7 @@
 
 pub mod bom;
 pub mod dispatch;
+pub mod drawing;
 pub mod dxf;
 pub mod gcode;
 pub mod guide;
@@ -22,6 +23,10 @@ pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
 pub use dispatch::{
     DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
     dispatch_gcode,
+};
+pub use drawing::{
+    DrawingOptions, DrawingPaperSize, DrawingReport, ExtractedDimension, ProjectionAngle,
+    export_engineering_drawing_pdf, extract_drawing_dimensions, write_engineering_drawing_pdf,
 };
 pub use dxf::{
     A4_LONG_MM, A4_MARGIN_MM, A4_PRINTABLE_LONG_MM, A4_PRINTABLE_SHORT_MM, A4_SHORT_MM,

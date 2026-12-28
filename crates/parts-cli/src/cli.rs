@@ -6,10 +6,11 @@ use crate::state::{
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{
-    InfillPattern, MouseEarDisk, OrientationRecommendation, PrinterFlavor, PrinterTarget,
-    PurgeReport, SeamStyle, SheetMaterial, SliceOptions, SupportStyle, WarpCompensationReport,
+    DrawingOptions, DrawingPaperSize, InfillPattern, MouseEarDisk, OrientationRecommendation,
+    PrinterFlavor, PrinterTarget, ProjectionAngle, PurgeReport, SeamStyle, SheetMaterial,
+    SliceOptions, SupportStyle, WarpCompensationReport,
 };
-use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
+use parts_geom::{BoreDrift, SceneMesh, StepFeatureReport, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, SidecarView};
 use parts_proof::{
     BoreCalibration, CalibrationProfile, CncDfmConfig, CncMachineMode, CncMaterial, ProofOptions,
@@ -17,7 +18,8 @@ use parts_proof::{
 };
 use parts_sim::{FeaConfig, FeaResult, FilamentKind, MfgFilter, PrintOrientation, SimInputs};
 use parts_view::{
-    CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
+    CadCompositor, CaliperKind, CaliperMeasurement, HeadlessRenderOpts, RenderMode, SectionAxis,
+    ViewPreset,
 };
 use rune::compose::{Compositor, Frame};
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -53,11 +55,15 @@ USAGE:
                    [--drop <m>] [--montecarlo <N>] [--param k=v ...] [--json] [-o <out.png>]
   parts optimize <file> [--vol-frac 0.45] [--overhang 45|--cnc-3axis|--free] [--param k=v ...] [--json]
   parts guide <file> [--format md|pdf] [--param k=v ...] [-o <path>]
-  parts inspect <file> [face] [--json]
+  parts drawing <file> [--paper a3|a4] [--projection third|first] [--rev A] [--no-hidden]
+                       [--param k=v ...] [-o <sheet.pdf>] [--json]
+  parts measure <file> <face_a> <face_b> [--param k=v ...] [--views iso|quad|front|right|top]
+                       [--theme <preset>] [-o <measure.png>] [--json]
+  parts inspect <file> [face] [--features] [--json]
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
   parts render <file> [options] -o <out.png>
-  parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|urdf [--param k=v ...] [-o <out>]
+  parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf [--param k=v ...] [-o <out>]
   parts cnc <file> [--mode 3axis|3axis-flip|3plus2|5axis]
                    [--material al6061|al7075|ss304|steel1018|brass360|delrin]
                    [--tool-d <mm>] [--fit <face:diam:spec> ...] [--param k=v ...] [--json]
@@ -118,9 +124,12 @@ RENDER OPTIONS:
   --dfm                              Overhang / DFM heatmap mode
   --changes                          3D spatial diff mode (added green / removed red / shifted amber)
   --fea                              3D orthotropic H8 FEA von Mises stress heatmap
+  --toolpath-fea                     3D toolpath-exact seam-aware anisotropic H8 FEA heatmap
+  --optimize | --topo                3D overhang-aware SIMP topology load-path density heatmap
   --thermal                          3D CHT temperature heatmap
   --flow | --cfd                     3D D3Q19 LBM airflow velocity heatmap
   --modal                            3D fundamental Lanczos vibration mode shape
+  --measure <face_a> <face_b>        Overlay live 3D amber caliper dimension line between faces
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --section none|x|y|z               Cross-section plane axis
   --section-frac <0..1>              Section plane position (default: 0.52)
@@ -135,7 +144,10 @@ SNAP OPTIONS (headless full-window Rune screenshot):
   --tab view|code|try|build          Active tab (default: view)
   --theme <preset>                   Theme preset (default: graphite)
   --dfm | --diff | --fea             Viewport overlay mode
+  --optimize | --topo                3D SIMP topology optimization load-path density mode
+  --toolpath-fea                     Toolpath-exact seam-aware FEA heatmap mode
   --thermal | --flow | --modal       v2.0 multi-physics colormap overlay mode
+  --measure <face_a> <face_b>        Overlay 3D caliper dimension line & readout pill
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --support-style grid|tree          Support style in Build It tab
   --seam-style aligned|scarf         Seam style in Build It tab
@@ -166,6 +178,8 @@ pub struct SnapOpts {
     pub guide_step: Option<usize>,
     pub params: BTreeMap<String, f32>,
     pub select_face: Option<String>,
+    pub measure_faces: Option<(String, String)>,
+    pub toolpath_fea: bool,
     pub code_diff: bool,
     pub width: u32,
     pub height: u32,
@@ -189,6 +203,8 @@ impl Default for SnapOpts {
             guide_step: None,
             params: BTreeMap::new(),
             select_face: None,
+            measure_faces: None,
+            toolpath_fea: false,
             code_diff: false,
             width: 1280,
             height: 800,
@@ -224,6 +240,8 @@ where
         "try" => cmd_try(&tail[1..]),
         "optimize" => cmd_optimize(&tail[1..]),
         "guide" => cmd_guide(&tail[1..]),
+        "drawing" => cmd_drawing(&tail[1..]),
+        "measure" => cmd_measure(&tail[1..]),
         "inspect" => cmd_inspect(&tail[1..]),
         "diff" => cmd_diff(&tail[1..]),
         "notes" => cmd_notes(&tail[1..]),
@@ -317,8 +335,21 @@ fn launch_desktop(target: Option<&str>, theme: ThemePreset) -> i32 {
 }
 
 fn poll_app(s: &mut AppState, now_secs: f64, tx: &mut Tx) -> bool {
-    let changed = s.poll_watchers(now_secs);
-    tx.wake_after(Duration::from_millis(400));
+    let mut changed = s.poll_watchers(now_secs);
+    if s.joint_playing {
+        let dt = if s.last_play_secs > 0.0 {
+            (now_secs - s.last_play_secs).clamp(0.005, 0.25) as f32
+        } else {
+            0.033
+        };
+        s.last_play_secs = now_secs;
+        s.step_joint_playback(dt);
+        changed = true;
+        tx.wake_after(Duration::from_millis(33));
+    } else {
+        s.last_play_secs = 0.0;
+        tx.wake_after(Duration::from_millis(400));
+    }
     changed
 }
 
@@ -756,36 +787,92 @@ struct InspectSummary<'a> {
     part_count: usize,
     face_count: usize,
     faces: &'a [parts_geom::FaceMeta],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recognized_features: Option<StepFeatureReport>,
 }
 
 fn cmd_inspect(args: &[String]) -> i32 {
     let mut positional = Vec::new();
     let mut json = false;
+    let mut features = false;
+    let mut overrides = BTreeMap::new();
 
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        if let Some(v) = raw_arg.strip_prefix("--param=") {
+            match parse_param_kv(v) {
+                Ok((k, val)) => {
+                    overrides.insert(k, val);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        match raw_arg {
+            "-h" | "--help" => {
+                println!("usage: parts inspect <file> [face] [--features] [--param k=v ...] [--json]");
+                return 0;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--features" => {
+                features = true;
+                i += 1;
+            }
+            "--param" => {
+                let Some(kv) = args.get(i + 1) else {
+                    eprintln!("error: --param requires k=v");
+                    return 2;
+                };
+                match parse_param_kv(kv) {
+                    Ok((k, v)) => {
+                        overrides.insert(k, v);
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
             a if a.starts_with('-') => {
                 eprintln!("error: unknown option '{a}' for inspect");
                 return 2;
             }
-            p => positional.push(p.to_string()),
+            p => {
+                positional.push(p.to_string());
+                i += 1;
+            }
         }
     }
 
     let Some(file) = positional.first() else {
-        eprintln!("usage: parts inspect <file> [face] [--json]");
+        eprintln!("usage: parts inspect <file> [face] [--features] [--json]");
         return 2;
     };
     let face_query = positional.get(1);
 
-    let (doc, mesh, _) = match load_model_for_cli(file, &BTreeMap::new()) {
+    let (doc, mesh, _) = match load_model_for_cli(file, &overrides) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("error: {e}");
             return 2;
         }
     };
+
+    let is_external_step = matches!(&doc.model_kind, ModelKind::External(p)
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp")));
+    let recognized_features = (features || is_external_step)
+        .then(|| parts_geom::inspect_step_features(&mesh));
 
     if let Some(query) = face_query {
         let found = mesh
@@ -836,6 +923,7 @@ fn cmd_inspect(args: &[String]) -> i32 {
             part_count: mesh.parts.len(),
             face_count: mesh.faces.len(),
             faces: &mesh.faces,
+            recognized_features,
         };
         match serde_json::to_string_pretty(&summary) {
             Ok(s) => println!("{s}"),
@@ -869,6 +957,38 @@ fn cmd_inspect(args: &[String]) -> i32 {
                 f.area_mm2,
                 f.overhang_deg
             );
+        }
+        if let Some(ref feat) = recognized_features {
+            println!(
+                "\nRecognized Features ({} total · {} bores · {} counterbores · {} bosses · {} datums · {} pockets):",
+                feat.features.len(),
+                feat.bores,
+                feat.counterbores,
+                feat.bosses,
+                feat.datums,
+                feat.pockets
+            );
+            for rf in &feat.features {
+                let mut detail = Vec::new();
+                if let Some(d) = rf.diameter_mm {
+                    detail.push(format!("Ø{d:.2} mm"));
+                }
+                if let Some(cb) = rf.counterbore_diameter_mm {
+                    detail.push(format!("CB Ø{cb:.2} mm"));
+                }
+                if let Some(depth) = rf.depth_mm {
+                    detail.push(format!("depth {depth:.1} mm"));
+                }
+                if let Some(ref hint) = rf.metric_thread_hint {
+                    detail.push(hint.clone());
+                }
+                println!(
+                    "  {:<13} {:<26} {}",
+                    format!("{:?}", rf.kind),
+                    rf.path,
+                    detail.join(" · ")
+                );
+            }
         }
     }
     0
@@ -1292,6 +1412,8 @@ fn cmd_render(args: &[String]) -> i32 {
     let mut theme = ThemePreset::Graphite;
     let mut overrides = BTreeMap::new();
     let mut select_face: Option<String> = None;
+    let mut measure_faces: Option<(String, String)> = None;
+    let mut toolpath_fea = false;
     let mut out_path: Option<PathBuf> = None;
     let mut latch_deg: f32 = 0.0;
     let mut fea_load_n: f32 = 35.0;
@@ -1359,6 +1481,23 @@ fn cmd_render(args: &[String]) -> i32 {
             "--fea" => {
                 opts.mode = RenderMode::FeaStress;
                 i += 1;
+            }
+            "--toolpath-fea" => {
+                toolpath_fea = true;
+                opts.mode = RenderMode::FeaStress;
+                i += 1;
+            }
+            "--optimize" | "--topo" => {
+                opts.mode = RenderMode::TopoDensity;
+                i += 1;
+            }
+            "--measure" => {
+                let (Some(fa), Some(fb)) = (args.get(i + 1), args.get(i + 2)) else {
+                    eprintln!("error: --measure requires two face selectors (<face_a> <face_b>)");
+                    return 2;
+                };
+                measure_faces = Some((fa.clone(), fb.clone()));
+                i += 3;
             }
             "--thermal" => {
                 opts.mode = RenderMode::Thermal;
@@ -1557,15 +1696,34 @@ fn cmd_render(args: &[String]) -> i32 {
 
     match opts.mode {
         RenderMode::FeaStress => {
-            let fea_cfg = FeaConfig {
-                material: FilamentKind::from_material_str(&doc.material),
-                orientation: fea_orientation,
-                creep_hours: fea_creep_hours,
-                load_n: fea_load_n,
-                ..FeaConfig::default()
-            };
-            let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
-            opts.stress_values = Some(Arc::new(fea.stress_field.vertex_stress_01));
+            if toolpath_fea {
+                let bundle = multiphysics::run_toolpath_exact_fea(&doc, &mesh, fea_load_n);
+                opts.stress_values = Some(Arc::new(
+                    bundle.result.per_vertex_stress.vertex_stress_01,
+                ));
+            } else {
+                let fea_cfg = FeaConfig {
+                    material: FilamentKind::from_material_str(&doc.material),
+                    orientation: fea_orientation,
+                    creep_hours: fea_creep_hours,
+                    load_n: fea_load_n,
+                    ..FeaConfig::default()
+                };
+                let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
+                opts.stress_values = Some(Arc::new(fea.stress_field.vertex_stress_01));
+            }
+        }
+        RenderMode::TopoDensity => {
+            let rep = parts_sim::optimize_part_for_doc(
+                &doc,
+                &mesh,
+                0.45,
+                MfgFilter::PrintOverhang {
+                    max_angle_deg: 45.0,
+                },
+            );
+            let field = multiphysics::project_topo_density_to_field(&rep, &mesh);
+            opts.stress_values = Some(Arc::new(field.vertex_stress_01));
         }
         RenderMode::Thermal => {
             let bundle = multiphysics::run_thermal_and_cfd(&doc, &mesh, &overrides);
@@ -1580,6 +1738,18 @@ fn cmd_render(args: &[String]) -> i32 {
             opts.stress_values = Some(Arc::new(modal.mode_field.vertex_stress_01));
         }
         _ => {}
+    }
+
+    if let Some((ref fa, ref fb)) = measure_faces {
+        match parts_view::measure_face_paths(&mesh, fa, fb) {
+            Ok(m) => {
+                opts.set_caliper(Some(m));
+            }
+            Err(e) => {
+                eprintln!("error: #REF! --measure failed: {e}");
+                return 1;
+            }
+        }
     }
 
     let pal = theme.resolve();
@@ -1649,13 +1819,13 @@ fn cmd_build(args: &[String]) -> i32 {
         match raw_arg {
             "-h" | "--help" => {
                 println!(
-                    "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|urdf [--param k=v ...] [-o <out>]"
+                    "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf [--param k=v ...] [-o <out>]"
                 );
                 return 0;
             }
             "--format" | "-f" => {
                 let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --format requires step|ap242|3mf|stl|dxf|cut-pdf|urdf");
+                    eprintln!("error: --format requires step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf");
                     return 2;
                 };
                 format = Some(v.to_ascii_lowercase());
@@ -1785,6 +1955,30 @@ fn cmd_build(args: &[String]) -> i32 {
             );
             0
         }
+        "drawing" | "drawing-pdf" | "blueprint" => {
+            let out_p = out_path
+                .unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-drawing.pdf")));
+            let fab = parts_fab::plan_build(&doc, &mesh, 0.5);
+            let d_opts = DrawingOptions::default();
+            match parts_fab::write_engineering_drawing_pdf(&out_p, &doc, &mesh, &fab, &d_opts) {
+                Ok(rep) => {
+                    let kb = (rep.pdf_bytes as f64 / 1024.0).max(0.1);
+                    println!(
+                        "Built {} (DRAWING PDF · {} · {} vis/{} hid · {kb:.1} KB) -> {}",
+                        doc.title,
+                        rep.scale_label,
+                        rep.visible_edges,
+                        rep.hidden_edges,
+                        out_p.display()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: drawing PDF export failed: {e}");
+                    2
+                }
+            }
+        }
         "urdf" => {
             let out_dir =
                 out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-urdf")));
@@ -1866,6 +2060,23 @@ fn cmd_snap(args: &[String]) -> i32 {
             "--fea" => {
                 opts.mode = RenderMode::FeaStress;
                 i += 1;
+            }
+            "--toolpath-fea" => {
+                opts.toolpath_fea = true;
+                opts.mode = RenderMode::FeaStress;
+                i += 1;
+            }
+            "--optimize" | "--topo" => {
+                opts.mode = RenderMode::TopoDensity;
+                i += 1;
+            }
+            "--measure" => {
+                let (Some(fa), Some(fb)) = (args.get(i + 1), args.get(i + 2)) else {
+                    eprintln!("error: --measure requires two face selectors (<face_a> <face_b>)");
+                    return 2;
+                };
+                opts.measure_faces = Some((fa.clone(), fb.clone()));
+                i += 3;
             }
             "--thermal" => {
                 opts.mode = RenderMode::Thermal;
@@ -2066,9 +2277,13 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     if opts.reinforce_fea && !state.fea_reinforce_enabled {
         state.toggle_fea_reinforce();
     }
-    state.set_render_mode(opts.mode);
-    if opts.mode == RenderMode::FeaStress || opts.tab == Tab::TryIt {
-        state.refresh_fea();
+    if opts.toolpath_fea {
+        state.run_toolpath_fea();
+    } else {
+        state.set_render_mode(opts.mode);
+        if opts.mode == RenderMode::FeaStress || opts.tab == Tab::TryIt {
+            state.refresh_fea();
+        }
     }
     if opts.tab == Tab::TryIt {
         state.refresh_try_it();
@@ -2092,6 +2307,9 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     }
     if let Some(face) = &opts.select_face {
         state.select_face_by_path(face);
+    }
+    if let Some((ref fa, ref fb)) = opts.measure_faces {
+        state.measure_face_paths(fa, fb)?;
     }
     state.show_code_diff(opts.code_diff);
 
@@ -6371,6 +6589,505 @@ fn cmd_calibrate_strength_record(args: &[String]) -> i32 {
         }
         if let Some(ref out_p) = out_path {
             println!("  Saved:      {}", out_p.display());
+        }
+    }
+
+    0
+}
+
+pub(crate) fn caliper_kind_str(kind: CaliperKind) -> &'static str {
+    match kind {
+        CaliperKind::PlaneToPlane => "plane_to_plane",
+        CaliperKind::CylinderToCylinder => "cylinder_to_cylinder",
+        CaliperKind::CylinderToPlane => "cylinder_to_plane",
+        CaliperKind::SurfaceToSurface => "surface_to_surface",
+    }
+}
+
+pub(crate) fn caliper_measurement_json(m: &CaliperMeasurement) -> serde_json::Value {
+    serde_json::json!({
+        "face_id_a": m.face_id_a,
+        "face_id_b": m.face_id_b,
+        "face_a": m.face_a,
+        "face_b": m.face_b,
+        "kind": caliper_kind_str(m.kind),
+        "point_a": [m.point_a.x, m.point_a.y, m.point_a.z],
+        "point_b": [m.point_b.x, m.point_b.y, m.point_b.z],
+        "primary_mm": m.primary_mm,
+        "primary_label": m.primary_label,
+        "angle_deg": m.angle_deg,
+        "coaxiality_mm": m.coaxiality_mm,
+        "bore_diameters_mm": m.bore_diameters_mm.map(|(a, b)| [a, b]),
+        "wall_clearance_mm": m.wall_clearance_mm,
+        "delta_xyz_mm": m.delta_xyz_mm,
+        "min_surface_gap_mm": m.min_surface_gap_mm,
+        "summary": m.summary,
+        "agent_snippet": m.agent_snippet,
+    })
+}
+
+fn cmd_drawing(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut paper = DrawingPaperSize::A3Landscape;
+    let mut projection = ProjectionAngle::ThirdAngle;
+    let mut rev = "A".to_string();
+    let mut include_hidden_lines = true;
+    let mut overrides = BTreeMap::new();
+    let mut out_path: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts drawing <file> [--paper a3|a4] [--projection third|first] [--rev A] [--no-hidden] [--param k=v ...] [-o <sheet.pdf>] [--json]"
+                );
+                return 0;
+            }
+            "--paper" => match take_val("--paper", &mut i) {
+                Ok(v) => match v.to_ascii_lowercase().as_str() {
+                    "a3" | "a3-landscape" => paper = DrawingPaperSize::A3Landscape,
+                    "a4" | "a4-landscape" => paper = DrawingPaperSize::A4Landscape,
+                    other => {
+                        eprintln!("error: unknown --paper '{other}' (expected a3|a4)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--projection" => match take_val("--projection", &mut i) {
+                Ok(v) => match v.to_ascii_lowercase().as_str() {
+                    "third" | "third-angle" | "asme" => projection = ProjectionAngle::ThirdAngle,
+                    "first" | "first-angle" | "iso" => projection = ProjectionAngle::FirstAngle,
+                    other => {
+                        eprintln!("error: unknown --projection '{other}' (expected third|first)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--rev" => match take_val("--rev", &mut i) {
+                Ok(v) => rev = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--no-hidden" => {
+                include_hidden_lines = false;
+                i += 1;
+            }
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for drawing");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts drawing <file> [--paper a3|a4] [--projection third|first] [--rev A] [--no-hidden] [--param k=v ...] [-o <sheet.pdf>] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let out_p = out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-drawing.pdf")));
+    let fab = parts_fab::plan_build(&doc, &mesh, 0.5);
+    let opts = DrawingOptions {
+        paper,
+        projection,
+        revision: rev.clone(),
+        include_hidden_lines,
+        ..DrawingOptions::default()
+    };
+
+    let report = match parts_fab::write_engineering_drawing_pdf(&out_p, &doc, &mesh, &fab, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    let kb = (report.pdf_bytes as f64 / 1024.0).max(0.1);
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "out": out_p.display().to_string(),
+            "paper": paper.code(),
+            "projection": projection.label(),
+            "revision": rev,
+            "include_hidden_lines": include_hidden_lines,
+            "scale_label": report.scale_label,
+            "scale_ratio": report.scale_ratio,
+            "visible_edges": report.visible_edges,
+            "hidden_edges": report.hidden_edges,
+            "outer_dims_mm": report.outer_dims_mm,
+            "bore_callouts": report.bore_callouts,
+            "datum_count": report.datum_count,
+            "bom_rows": report.bom_rows,
+            "pdf_bytes": report.pdf_bytes,
+            "pdf_kb": (kb * 10.0).round() / 10.0,
+            "report": report,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize drawing report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Engineering Shop Drawing: {} [{} · {} · Rev {} · Scale {}]",
+            doc.title,
+            paper.code(),
+            projection.label(),
+            rev,
+            report.scale_label
+        );
+        println!(
+            "  Envelope:     {:.1} × {:.1} × {:.1} mm",
+            report.outer_dims_mm[0], report.outer_dims_mm[1], report.outer_dims_mm[2]
+        );
+        println!(
+            "  HLR Edges:    {} visible · {} hidden",
+            report.visible_edges, report.hidden_edges
+        );
+        println!(
+            "  Annotations:  {} bore callout(s) · {} datum(s) · {} BOM row(s)",
+            report.bore_callouts.len(),
+            report.datum_count,
+            report.bom_rows
+        );
+        if !report.bore_callouts.is_empty() {
+            println!("  Bores:        {}", report.bore_callouts.join(" | "));
+        }
+        println!("  Saved PDF:    {} ({kb:.1} KB)", out_p.display());
+    }
+
+    0
+}
+
+fn cmd_measure(args: &[String]) -> i32 {
+    let mut positional: Vec<String> = Vec::new();
+    let mut overrides = BTreeMap::new();
+    let mut quad = false;
+    let mut preset = ViewPreset::Iso;
+    let mut theme = ThemePreset::Graphite;
+    let mut width: u32 = 1280;
+    let mut height: u32 = 840;
+    let mut latch_deg: f32 = 0.0;
+    let mut out_path: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts measure <file> <face_a> <face_b> [--param k=v ...] [--views iso|quad|front|right|top] [--theme <preset>] [-o <measure.png>] [--json]"
+                );
+                return 0;
+            }
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--views" => match take_val("--views", &mut i) {
+                Ok(v) => match v.to_ascii_lowercase().as_str() {
+                    "quad" => quad = true,
+                    "iso" => {
+                        quad = false;
+                        preset = ViewPreset::Iso;
+                    }
+                    "front" => {
+                        quad = false;
+                        preset = ViewPreset::Front;
+                    }
+                    "right" => {
+                        quad = false;
+                        preset = ViewPreset::Right;
+                    }
+                    "top" => {
+                        quad = false;
+                        preset = ViewPreset::Top;
+                    }
+                    other => {
+                        eprintln!("error: unknown --views '{other}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--theme" => match take_val("--theme", &mut i) {
+                Ok(v) => {
+                    let Some(p) = ThemePreset::from_str_name(&v) else {
+                        eprintln!("error: unknown theme '{v}'");
+                        return 2;
+                    };
+                    theme = p;
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--width" => match take_val("--width", &mut i) {
+                Ok(v) => match v.parse::<u32>() {
+                    Ok(n) => width = n.clamp(128, 4096),
+                    Err(_) => {
+                        eprintln!("error: --width requires an integer");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--height" => match take_val("--height", &mut i) {
+                Ok(v) => match v.parse::<u32>() {
+                    Ok(n) => height = n.clamp(128, 4096),
+                    Err(_) => {
+                        eprintln!("error: --height requires an integer");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--latch" => match take_val("--latch", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(d) if d.is_finite() => latch_deg = d.clamp(0.0, 115.0),
+                    _ => {
+                        eprintln!("error: invalid --latch '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for measure");
+                return 2;
+            }
+            pos => {
+                positional.push(pos.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    if positional.len() < 3 {
+        eprintln!(
+            "usage: parts measure <file> <face_a> <face_b> [--param k=v ...] [--views iso|quad|front|right|top] [--theme <preset>] [-o <measure.png>] [--json]"
+        );
+        return 2;
+    }
+    let file = &positional[0];
+    let face_a = &positional[1];
+    let face_b = &positional[2];
+
+    let (doc, mesh, _) = match load_model_for_cli_at(file, &overrides, latch_deg) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let m = match parts_view::measure_face_paths(&mesh, face_a, face_b) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: #REF! {e}");
+            return 1;
+        }
+    };
+
+    let (rendered_out, rendered_bytes) = if let Some(ref out_p) = out_path {
+        let pal = theme.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let opts = HeadlessRenderOpts {
+            width,
+            height,
+            quad,
+            preset,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            ..HeadlessRenderOpts::default()
+        }
+        .with_caliper(m.clone());
+        let png = match parts_view::render_mesh_png(&mesh, &opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("error: caliper render failed: {e}");
+                return 2;
+            }
+        };
+        if let Err(e) = write_output_file(out_p, &png) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        (Some(out_p.display().to_string()), Some(png.len()))
+    } else {
+        (None, None)
+    };
+
+    if json {
+        let mut payload = caliper_measurement_json(&m);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("file".into(), serde_json::json!(file));
+            obj.insert("title".into(), serde_json::json!(doc.title));
+            obj.insert("out".into(), serde_json::json!(rendered_out));
+            obj.insert("bytes".into(), serde_json::json!(rendered_bytes));
+        }
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize measurement: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "3D Caliper: {} — {} ↔ {} [{}]",
+            doc.title,
+            m.face_a,
+            m.face_b,
+            caliper_kind_str(m.kind)
+        );
+        println!("  {:<18} {:.3} mm", format!("{}:", m.primary_label), m.primary_mm);
+        if let Some(ang) = m.angle_deg {
+            println!("  Angle:             {ang:.2}°");
+        }
+        if let Some(coax) = m.coaxiality_mm {
+            println!("  Coaxiality:        {coax:.3} mm");
+        }
+        if let Some((da, db)) = m.bore_diameters_mm {
+            println!("  Bore Diameters:    Ø{da:.3} mm / Ø{db:.3} mm");
+        }
+        if let Some(wall) = m.wall_clearance_mm {
+            println!("  Wall Clearance:    {wall:.3} mm");
+        }
+        println!("  Min Surface Gap:   {:.3} mm", m.min_surface_gap_mm);
+        println!(
+            "  Delta XYZ:         ({:+.3}, {:+.3}, {:+.3}) mm",
+            m.delta_xyz_mm[0], m.delta_xyz_mm[1], m.delta_xyz_mm[2]
+        );
+        println!("  Agent Snippet:     {}", m.agent_snippet);
+        if let (Some(out), Some(bytes)) = (rendered_out, rendered_bytes) {
+            println!("  Rendered PNG:      {out} ({width}×{height}, {bytes} bytes)");
         }
     }
 

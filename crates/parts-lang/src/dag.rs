@@ -398,8 +398,12 @@ pub fn build_scene_incremental(
 
     // Fast path: full assembly root hit!
     if let Some(cached_root) = cache.entries.get(&graph.root_hash) {
+        let mut out_mesh = cached_root.clone();
+        if latch_deg.abs() > 1e-4 && !doc.joints.is_empty() {
+            crate::apply_declarative_joints(&mut out_mesh, &doc.joints, latch_deg);
+        }
         return Ok((
-            cached_root.clone(),
+            out_mesh,
             DagStats {
                 total_nodes: eval_node_count,
                 cache_hits: eval_node_count,
@@ -505,8 +509,13 @@ pub fn build_scene_incremental(
     cache.write_disk_manifest("assembly.root", graph.root_hash, &mesh);
     cache.entries.insert(graph.root_hash, mesh.clone());
 
+    let mut final_mesh = mesh;
+    if latch_deg.abs() > 1e-4 && !doc.joints.is_empty() {
+        crate::apply_declarative_joints(&mut final_mesh, &doc.joints, latch_deg);
+    }
+
     Ok((
-        mesh,
+        final_mesh,
         DagStats {
             total_nodes: eval_node_count,
             cache_hits,

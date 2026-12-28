@@ -1,18 +1,21 @@
 #![forbid(unsafe_code)]
 
-//! Ten-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Twelve-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
-//! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, and `parts_multiphysics`
-//! directly over newline-delimited stdin/stdout with zero external transport dependencies.
+//! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
+//! `parts_measure`, and `parts_drawing` directly over newline-delimited stdin/stdout
+//! with zero external transport dependencies.
 
 use crate::cli::{
-    FEA_PROVENANCE_NOTE, OrientationArg, fea_summary_json, load_git_head_mesh,
-    load_model_for_cli_at, parse_cnc_fit_arg, parse_cnc_material, parse_cnc_mode,
-    parse_filament_kind, parse_print_orientation, parse_sheet_material, resolve_model_disk_path,
+    FEA_PROVENANCE_NOTE, OrientationArg, caliper_measurement_json, fea_summary_json,
+    load_git_head_mesh, load_model_for_cli_at, parse_cnc_fit_arg, parse_cnc_material,
+    parse_cnc_mode, parse_filament_kind, parse_print_orientation, parse_sheet_material,
+    resolve_model_disk_path,
 };
 use crate::multiphysics;
 use crate::theme::ThemePreset;
+use parts_fab::{DrawingOptions, DrawingPaperSize, ProjectionAngle};
 use parts_geom::{SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{CncDfmConfig, CncMachineMode};
@@ -135,7 +138,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 10 MCP verbs.
+/// Returns the JSON Schema definitions for all 12 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -182,6 +185,10 @@ pub fn tool_definitions() -> Value {
                         "type": "string",
                         "description": "Optional semantic face path (e.g. `housing.seat`) to inspect in detail."
                     },
+                    "features": {
+                        "type": "boolean",
+                        "description": "Run automatic mechanical feature recognition (bores, counterbores, bosses, datums, pockets; enabled automatically on external `.step`/`.stp` files)."
+                    },
                     "params": params_schema
                 },
                 "required": ["file"],
@@ -226,6 +233,14 @@ pub fn tool_definitions() -> Value {
                     "modal": {
                         "type": "boolean",
                         "description": "Run Lanczos modal vibration analysis and render fundamental mode shape (default: false)."
+                    },
+                    "topo": {
+                        "type": "boolean",
+                        "description": "Run overhang-aware SIMP topology optimization and render 3D load-path density colormap (default: false)."
+                    },
+                    "optimize": {
+                        "type": "boolean",
+                        "description": "Alias for `topo`: run SIMP topology optimization and render load-path density colormap (default: false)."
                     },
                     "latch": {
                         "type": "number",
@@ -521,6 +536,81 @@ pub fn tool_definitions() -> Value {
                 "required": ["file"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "parts_measure",
+            "description": "Measure exact 3D plane-to-plane, cylinder-to-cylinder (pitch, coaxiality, bore diameters, wall clearance), cylinder-to-plane, or BVH surface-to-surface distances between two semantic CAD faces, optionally rendering an amber 3D caliper overlay PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample."
+                    },
+                    "face_a": {
+                        "type": "string",
+                        "description": "First semantic face selector (e.g. `housing.mounts[left]`)."
+                    },
+                    "face_b": {
+                        "type": "string",
+                        "description": "Second semantic face selector (e.g. `housing.mounts[right]`)."
+                    },
+                    "views": {
+                        "type": "string",
+                        "enum": ["iso", "front", "right", "top", "quad"],
+                        "description": "Optional camera preset when `out` is provided (default: `iso`)."
+                    },
+                    "theme": {
+                        "type": "string",
+                        "description": "Optional studio theme preset (default: `graphite`)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional PNG path to render the 3D amber caliper overlay."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file", "face_a", "face_b"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_drawing",
+            "description": "Generate an ISO 128 / ASME Y14.5 2D dimensioned multi-view engineering shop drawing PDF (A3/A4, third/first angle, BVH hidden-line removal, outer dimensions, ISO 286 bore callouts, GD&T datums, BOM & title block).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample."
+                    },
+                    "paper": {
+                        "type": "string",
+                        "enum": ["a3", "a4"],
+                        "description": "Sheet paper size in landscape orientation (default: `a3`)."
+                    },
+                    "projection": {
+                        "type": "string",
+                        "enum": ["third", "first"],
+                        "description": "Orthographic projection convention: ASME `third` or ISO `first` (default: `third`)."
+                    },
+                    "rev": {
+                        "type": "string",
+                        "description": "Drawing revision string in the title block (default: `A`)."
+                    },
+                    "include_hidden": {
+                        "type": "boolean",
+                        "description": "Draw BVH-classified dashed hidden internal edges (default: true)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output PDF path (defaults to a deterministic temp file path if omitted)."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -556,6 +646,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_unfold" => call_parts_unfold(args),
         "parts_optimize" => call_parts_optimize(args),
         "parts_multiphysics" => call_parts_multiphysics(args),
+        "parts_measure" => call_parts_measure(args),
+        "parts_drawing" => call_parts_drawing(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -618,9 +710,16 @@ fn call_parts_check(args: &Map<String, Value>) -> Result<Value, Value> {
 fn call_parts_inspect(args: &Map<String, Value>) -> Result<Value, Value> {
     let file = require_str(args, "file")?;
     let face_query = optional_str(args, "face")?;
+    let want_features = optional_bool(args, "features")?.unwrap_or(false);
     let overrides = parse_params_map(args.get("params"))?;
 
     let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let is_external_step = matches!(&loaded.doc.model_kind, ModelKind::External(p)
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp")));
+    let recognized_features = (want_features || is_external_step)
+        .then(|| parts_geom::inspect_step_features(&loaded.mesh));
 
     if let Some(query) = face_query {
         let found = loaded
@@ -679,6 +778,7 @@ fn call_parts_inspect(args: &Map<String, Value>) -> Result<Value, Value> {
         "parts": loaded.mesh.parts,
         "bores": bores,
         "faces": loaded.mesh.faces,
+        "recognized_features": recognized_features,
     }))
 }
 
@@ -691,6 +791,8 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     let thermal = optional_bool(args, "thermal")?.unwrap_or(false);
     let flow = optional_bool(args, "flow")?.unwrap_or(false);
     let modal = optional_bool(args, "modal")?.unwrap_or(false);
+    let topo = optional_bool(args, "topo")?.unwrap_or(false)
+        || optional_bool(args, "optimize")?.unwrap_or(false);
     let latch_deg = optional_f32(args, "latch")?.unwrap_or(0.0).clamp(0.0, 115.0);
     let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
     let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
@@ -729,7 +831,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         ))
     })?;
 
-    let mode = if thermal {
+    let mode = if topo {
+        RenderMode::TopoDensity
+    } else if thermal {
         RenderMode::Thermal
     } else if flow {
         RenderMode::FlowVelocity
@@ -750,7 +854,19 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     for (k, v) in &overrides {
         effective.insert(k.clone(), *v);
     }
-    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::Thermal {
+    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::TopoDensity {
+        let rep = parts_sim::optimize_part_for_doc(
+            &loaded.doc,
+            &loaded.mesh,
+            0.45,
+            MfgFilter::PrintOverhang {
+                max_angle_deg: 45.0,
+            },
+        );
+        let field = multiphysics::project_topo_density_to_field(&rep, &loaded.mesh);
+        let sv = Some(Arc::new(field.vertex_stress_01));
+        (loaded.mesh, sv, None)
+    } else if mode == RenderMode::Thermal {
         let bundle = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
         let sv = Some(Arc::new(bundle.cht.thermal_field.vertex_stress_01.clone()));
         (loaded.mesh, sv, None)
@@ -815,6 +931,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::Thermal => "thermal",
         RenderMode::FlowVelocity => "flow",
         RenderMode::ModalMode => "modal",
+        RenderMode::TopoDensity => "topo",
     };
 
     Ok(json!({
@@ -1529,6 +1646,151 @@ fn call_parts_multiphysics(args: &Map<String, Value>) -> Result<Value, Value> {
     }))
 }
 
+fn call_parts_measure(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let face_a = require_str(args, "face_a")?;
+    let face_b = require_str(args, "face_b")?;
+    let views_str = optional_str(args, "views")?.unwrap_or_else(|| "iso".into());
+    let theme_str = optional_str(args, "theme")?.unwrap_or_else(|| "graphite".into());
+    let out_opt = optional_str(args, "out")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let (quad, preset) = match views_str.to_ascii_lowercase().as_str() {
+        "quad" => (true, ViewPreset::Iso),
+        "iso" => (false, ViewPreset::Iso),
+        "front" => (false, ViewPreset::Front),
+        "right" => (false, ViewPreset::Right),
+        "top" => (false, ViewPreset::Top),
+        other => {
+            return Err(err_json(format!(
+                "unknown views '{other}' (expected iso|front|right|top|quad)"
+            )));
+        }
+    };
+    let theme = ThemePreset::from_str_name(&theme_str).ok_or_else(|| {
+        err_json(format!(
+            "unknown theme '{theme_str}' (expected omarchy|graphite|gruvbox|latte|rose-pine)"
+        ))
+    })?;
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let m = parts_view::measure_face_paths(&loaded.mesh, &face_a, &face_b).map_err(|e| {
+        json!({
+            "code": "#REF!",
+            "error": e,
+        })
+    })?;
+
+    let (rendered_out, rendered_bytes) = if let Some(out_str) = out_opt {
+        let pal = theme.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let opts = HeadlessRenderOpts {
+            width: 1200,
+            height: 840,
+            quad,
+            preset,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            ..HeadlessRenderOpts::default()
+        }
+        .with_caliper(m.clone());
+        let png = parts_view::render_mesh_png(&loaded.mesh, &opts).map_err(err_json)?;
+        let out_path = PathBuf::from(&out_str);
+        write_output_file(&out_path, &png).map_err(err_json)?;
+        (Some(out_path.display().to_string()), Some(png.len()))
+    } else {
+        (None, None)
+    };
+
+    let mut payload = caliper_measurement_json(&m);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("file".into(), json!(file));
+        obj.insert("title".into(), json!(loaded.doc.title));
+        obj.insert("out".into(), json!(rendered_out));
+        obj.insert("bytes".into(), json!(rendered_bytes));
+    }
+    Ok(payload)
+}
+
+fn call_parts_drawing(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let paper_str = optional_str(args, "paper")?.unwrap_or_else(|| "a3".into());
+    let proj_str = optional_str(args, "projection")?.unwrap_or_else(|| "third".into());
+    let rev = optional_str(args, "rev")?.unwrap_or_else(|| "A".into());
+    let include_hidden_lines = optional_bool(args, "include_hidden")?.unwrap_or(true);
+    let out_opt = optional_str(args, "out")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let paper = match paper_str.to_ascii_lowercase().as_str() {
+        "a3" | "a3-landscape" => DrawingPaperSize::A3Landscape,
+        "a4" | "a4-landscape" => DrawingPaperSize::A4Landscape,
+        other => {
+            return Err(err_json(format!(
+                "unknown paper '{other}' (expected a3|a4)"
+            )));
+        }
+    };
+    let projection = match proj_str.to_ascii_lowercase().as_str() {
+        "third" | "third-angle" | "asme" => ProjectionAngle::ThirdAngle,
+        "first" | "first-angle" | "iso" => ProjectionAngle::FirstAngle,
+        other => {
+            return Err(err_json(format!(
+                "unknown projection '{other}' (expected third|first)"
+            )));
+        }
+    };
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let out_path = out_opt.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("parts_mcp_drawing_{stem}.pdf"))
+    });
+    let fab = parts_fab::plan_build(&loaded.doc, &loaded.mesh, 0.5);
+    let opts = DrawingOptions {
+        paper,
+        projection,
+        revision: rev.clone(),
+        include_hidden_lines,
+        ..DrawingOptions::default()
+    };
+
+    let report = parts_fab::write_engineering_drawing_pdf(
+        &out_path,
+        &loaded.doc,
+        &loaded.mesh,
+        &fab,
+        &opts,
+    )
+    .map_err(err_json)?;
+    let kb = (report.pdf_bytes as f64 / 1024.0).max(0.1);
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "out": out_path.display().to_string(),
+        "paper": paper.code(),
+        "projection": projection.label(),
+        "revision": rev,
+        "include_hidden_lines": include_hidden_lines,
+        "scale_label": report.scale_label,
+        "scale_ratio": report.scale_ratio,
+        "visible_edges": report.visible_edges,
+        "hidden_edges": report.hidden_edges,
+        "outer_dims_mm": report.outer_dims_mm,
+        "bore_callouts": report.bore_callouts,
+        "datum_count": report.datum_count,
+        "bom_rows": report.bom_rows,
+        "pdf_bytes": report.pdf_bytes,
+        "pdf_kb": (kb * 10.0).round() / 10.0,
+        "report": report,
+    }))
+}
+
 // ============================================================================
 // Model Loading & JSON Argument Helpers
 // ============================================================================
@@ -1693,7 +1955,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 10 verbs
+        // tools/list returns exact 12 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -1712,7 +1974,9 @@ mod tests {
                 "parts_cnc",
                 "parts_unfold",
                 "parts_optimize",
-                "parts_multiphysics"
+                "parts_multiphysics",
+                "parts_measure",
+                "parts_drawing"
             ]
         );
     }

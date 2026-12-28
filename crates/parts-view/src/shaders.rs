@@ -154,7 +154,41 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 5.5) {
+    if (mode >= 6.5) {
+        // Topology Optimization Load-Path Density mode:
+        // - Bought hardware: calm neutral brushed titanium so structural load paths stand out.
+        // - Printed parts: 4-stop load-path density colormap:
+        //   0.00..0.25 dark charcoal slate #252933 (removable low-stress material)
+        //   0.50       crisp emerald teal  #2aa198 (secondary rib structure)
+        //   0.78       warm golden amber   #f0b429 (high-utilization load path)
+        //   1.00       bright ivory-gold   #fff4c2 (critical primary load spine)
+        //   plus crisp iso-density contour lines.
+        if (is_bought) {
+            albedo_srgb = select(vec3<f32>(0.50, 0.52, 0.55), vec3<f32>(0.72, 0.74, 0.77), is_light);
+        } else {
+            let t = clamp(overhang_deg, 0.0, 1.0);
+            let c0 = vec3<f32>(0.145, 0.161, 0.200); // 0.00..0.25 dark charcoal slate #252933
+            let c1 = vec3<f32>(0.165, 0.631, 0.596); // 0.50       crisp emerald teal  #2aa198
+            let c2 = vec3<f32>(0.941, 0.706, 0.161); // 0.78       warm golden amber   #f0b429
+            let c3 = vec3<f32>(1.000, 0.957, 0.761); // 1.00       bright ivory-gold   #fff4c2
+            var ramp = c0;
+            if (t < 0.25) {
+                ramp = mix(c0 * 0.88, c0, t * 4.0);
+            } else if (t < 0.50) {
+                ramp = mix(c0, c1, (t - 0.25) * 4.0);
+            } else if (t < 0.78) {
+                ramp = mix(c1, c2, (t - 0.50) / 0.28);
+            } else {
+                ramp = mix(c2, c3, (t - 0.78) / 0.22);
+            }
+            // Crisp iso-density contours every 0.125 across the load-path density field.
+            let iso_raw = smoothstep(0.44, 0.47, abs(fract(t * 8.0) - 0.5));
+            let interior = smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(0.985, 1.0, t));
+            let low_zone = 1.0 - smoothstep(0.20, 0.30, t);
+            let iso_col = mix(ramp * 0.80, ramp + vec3<f32>(0.10, 0.13, 0.16), low_zone);
+            albedo_srgb = clamp(mix(ramp, iso_col, iso_raw * interior * 0.85), vec3<f32>(0.04), vec3<f32>(0.99));
+        }
+    } else if (mode >= 5.5) {
         // Modal Eigenmode Displacement mode:
         // Diverging Cobalt (-) -> Neutral Silver (0) -> Coral Red (+) across normalized [0, 1]
         // where t = 0.5 is the nodal zero-displacement line, with a crisp nodal-line highlight
@@ -315,7 +349,7 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     let metal = select(
         0.0,
         smoothstep(0.34, 0.58, luma(albedo_srgb)),
-        is_bought && (shaded_mode || (mode >= 2.5 && mode < 3.5)),
+        is_bought && (shaded_mode || (mode >= 2.5 && mode < 3.5) || mode >= 6.5),
     );
     if (shaded_mode && !is_bought) {
         // Real PETG is a little chalkier than its swatch colour.
@@ -378,7 +412,8 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     let flagged = (mode >= 0.5 && mode < 1.5 && overhang_deg > 30.0)
         || (mode >= 1.5 && mode < 2.5 && abs(diff_tag) > 0.5)
         || (mode >= 2.5 && mode < 3.5 && !is_bought)
-        || (mode >= 3.5);
+        || (mode >= 3.5 && mode < 6.5)
+        || (mode >= 6.5 && !is_bought);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));
     }
@@ -538,6 +573,72 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     // Muted enamel axis colours; the gizmo should not outshine the part.
     let grey = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(mix(vec3<f32>(grey), in.color.rgb, 0.70), in.color.a * 0.94);
+}
+"#;
+
+/// Always-on-top 3D digital caliper dimension-line overlay shader (`TriangleList`, screen-space
+/// thickness extrusion with anti-aliased edges and `CompareFunction::Always` depth test).
+pub const CALIPER_OVERLAY_WGSL: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    eye_and_mode: vec4<f32>,
+    section_plane: vec4<f32>,
+    accent_and_bg: vec4<f32>,
+    select_and_hover: vec4<f32>,
+}
+
+struct OverlayParams {
+    viewport: vec2<f32>,
+    pad: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+var<immediate> overlay: OverlayParams;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) other: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) width_side: vec2<f32>, // x: signed half-width in px (+start / -end), y: -1.0 or +1.0
+}
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) side: f32,
+}
+
+@vertex
+fn vs(in: VsIn) -> VsOut {
+    let vp = max(overlay.viewport, vec2<f32>(1.0, 1.0));
+    var clip_a = u.view_proj * vec4<f32>(in.pos, 1.0);
+    let clip_b = u.view_proj * vec4<f32>(in.other, 1.0);
+    let wa = max(clip_a.w, 1e-4);
+    let wb = max(clip_b.w, 1e-4);
+    let ndc_a = clip_a.xy / wa;
+    let ndc_b = clip_b.xy / wb;
+    let delta_px = (ndc_b - ndc_a) * (vp * 0.5);
+    let d_len = length(delta_px);
+    let dir_px = select(vec2<f32>(1.0, 0.0), delta_px / d_len, d_len > 1e-4);
+    let perp_px = vec2<f32>(-dir_px.y, dir_px.x);
+    let half_w = in.width_side.x;
+    let cap_px = -dir_px * (abs(half_w) * 0.45);
+    let shift_px = perp_px * (half_w * in.width_side.y) + cap_px;
+    let offset_ndc = shift_px * (2.0 / vp);
+    clip_a.x = clip_a.x + offset_ndc.x * wa;
+    clip_a.y = clip_a.y + offset_ndc.y * wa;
+    clip_a.z = 0.0;
+    return VsOut(clip_a, in.color, in.width_side.y);
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let aa = 1.0 - smoothstep(0.76, 1.0, abs(in.side));
+    let alpha = in.color.a * aa;
+    if (alpha < 0.01) {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, alpha);
 }
 "#;
 

@@ -12,6 +12,7 @@ pub mod ops;
 pub mod profile2d;
 pub mod step_ap214;
 pub mod step_ap242;
+pub mod step_import;
 
 pub use advanced_ops::{
     LoftSection, ThreadSpec, draft_extrude, fillet_edges, fillet_top_bottom_edges, helical_thread,
@@ -51,6 +52,10 @@ pub use profile2d::{
     triangulate_polygon_with_holes, union_2d,
 };
 pub use step_ap214::{brep_to_step_string, export_brep_step, export_scene_step};
+pub use step_import::{
+    FeatureKind, RecognizedFeature, StepFeatureReport, inspect_step_features,
+    load_universal_step_bytes, recognize_step_features,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -341,6 +346,18 @@ pub struct FaceMeta {
     pub color: [f32; 3],
     pub is_bought: bool,
     pub diff: DiffTag,
+}
+
+impl FaceMeta {
+    /// Analytic diameter in millimeters for cylindrical and spherical faces.
+    pub fn diameter_mm(&self) -> Option<f32> {
+        match self.kind {
+            SurfaceKind::Cylinder { radius, .. } | SurfaceKind::Sphere { radius } => {
+                Some(2.0 * radius)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
