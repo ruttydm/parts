@@ -153,6 +153,19 @@ build cable_clip {
 4. **Shared nouns across FEA and slicing:** `bed on solid.side_left` simultaneously defines the Z-delamination axis for `parts-sim` and the build-plate orientation for `parts-fab`.
 5. **Surgical slider edits:** Top-level `param name = value in min..max "Label"` declarations allow `Keep` to rewrite a single literal span without reformatting.
 
-### 2.5 Secondary Front-Ends & Raw Import Mode
-- **Partdown 2 importer (`parts-lang/src/partdown.rs`):** Compiles Partdown 2 `.part` files directly into the exact same `FeatureGraph` IR so Claude 3D Builds designs can be opened, diffed, verified, and sliced natively in `parts`.
-- **Direct STEP / 3MF / STL Review Mode:** Running `parts external.step` skips `parts-lang` compilation and loads the solid straight into `parts-geom` → `parts-proof` → `parts-fab` → `parts-view`—giving instant review, diffs, DFM heatmaps, bore metrology, and slicing for exports from `build123d`, Fusion, SolidWorks, or Claude 3D Builds with zero setup.
+### 2.5 Existing CAD Files, Secondary Front-Ends & Reverse Engineering
+
+`parts` requires zero upfront rewrite to deliver daily value on existing CAD libraries (McMaster, GrabCAD, Printables, MakerWorld, Fusion, SolidWorks, Onshape, FreeCAD, `build123d`, Claude 3D Builds):
+
+1. **Mode 1 — Drop-In Native Viewer, Proof Checker & B-Rep Slicer (Zero Conversion):**
+   - `parts bracket.step` / `parts housing.3mf` / `parts holder.stl` opens immediately with no `.parts.toml` required.
+   - Full `View` inspection (orbit, section cut, explode, bore/wall caliper, **3D spatial diff between any two STEP/3MF files** via `parts diff v1.step v2.step`, review pins), `parts check` (analytic bore extraction on STEP or BVH cylinder fitting on STL/3MF), and **direct B-rep-to-`G2`/`G3`-arc slicing** on any imported `.step` file.
+2. **Mode 2 — `import()` Inside `.parts` (Hybrid Assemblies & Remixes):**
+   - `use board = import("vendor/rpi5.step")` (exact B-rep), `use grip = import("scans/handle.3mf")` (explicitly typed mesh; flags `#APPROX!` if exact B-rep precision is demanded), and `use flange = import_2d("laser/mount.dxf")` (exact 2D profile).
+   - Boolean modifications (new holes, mounting ears, IKEA SKÅDIS hooks, shells) on imported STEP parts remain exact B-rep.
+3. **Mode 3 — Agent-Assisted Reverse Engineering (`STEP`/Scan → Parametric `.parts`):**
+   - `parts inspect legacy.step --json` extracts every planar face, cylindrical bore (axis, Ø, depth), fillet radius, symmetry plane, bbox, and volume.
+   - A coding agent reconstructs a clean parametric `legacy.parts` and mathematically proves equivalence with `parts diff legacy.parts --against legacy.step` (volumetric IoU + bore drift `< 0.01 mm` + green/red 3D diff PNG).
+   - **Direct code front-end:** Native **Partdown 2 (`.part`)** importer compiles straight into `parts-lang`'s `FeatureGraph`.
+4. **Mode 4 — Proprietary Binary CAD (`.sldprt`, `.f3d`, `.fcstd`):**
+   - Closed binary formats (SolidWorks `.sldprt`, Fusion `.f3d`) integrate cleanly through **STEP AP214/AP242** export rather than fragile binary reverse engineering. FreeCAD `.fcstd` (ZIP of BREP/STEP + XML) can be added later as an optional clean-room reader.

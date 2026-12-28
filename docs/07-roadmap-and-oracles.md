@@ -61,12 +61,15 @@ Every phase must **ship a working binary and physically print/measure a real mec
 
 ---
 
-## 3. Initial Linear Project Breakdown (`parts`)
+## 3. Linear Build Plan (`parts` Project)
 
-Tracked in Linear under team `GIN`, project **[parts](https://linear.app/ginger-media/project/parts-c18e480d4824)**:
-- **`GIN-5817`** (Research): LLM-driven CAD design ecosystem map & tool inventory (complete; PR `ginger-hq#39`).
-- **`GIN-5818`** (Phase 0 · Todo): Rune `App::with_gpu` + `Compositor` depth-buffered 3D viewport, face picking, Omarchy theme & headless PNG parity.
-- **`GIN-5819`** (Phase 1 · `v0.1`): `parts-geom` analytic core + `parts-lang` `.parts` DSL + `View`/`Code` Review Desk + Spatial Diff + Named-Face Pins + CLI/Skill/MCP.
-- **`GIN-5820`** (Phase 2 · `v0.2`): `parts calibrate` + `#FIT!`/`#CAL!`/`#RETAIN!` proof engine + Direct B-Rep Slicer MVP (`parts-fab`) + Open Hardware Pack BOM.
-- **`GIN-5821`** (Phase 3 · `v0.5`): `parts-sim` (`Try It`: XPBD/Featherstone kinematics + anisotropic print-aware FEA) + FEA-to-Slicer loop.
-- **`GIN-5822`** (Phase 4 · `v1.0`): Full NURBS/variable fillets, STEP AP242, CNC & sheet-metal DFM, cross-platform packaging.
+Tracked in Linear under team `GIN`, project **[parts](https://linear.app/ginger-media/project/parts-c18e480d4824)** (5 milestones, 5 parent epics, 22 estimated sub-issues = **111 story points**, full `blocks` dependency DAG):
+
+| Milestone (Target) | Parent Epic | Sub-Issues (Estimate · Blocked By) |
+|---|---|---|
+| **Research** | `GIN-5817` | LLM-driven CAD ecosystem map & 54-tool dataset (`ginger-hq#39`, Done/In Review) |
+| **M0 · Rune GPU Viewport** (`2027-01-11`) | `GIN-5818` *(Todo)* | **`GIN-5823`** P0.1 Workspace & Bowerbird CI (`3 pt`, unblocked start) → **`GIN-5824`** P0.2 Rune `wgpu` 3D & face picking (`5 pt`, ← `5823`) → **`GIN-5825`** P0.3 Omarchy live theme & shell (`3 pt`, ← `5824`), **`GIN-5826`** P0.4 Drop-in STEP/3MF/STL viewer (`3 pt`, ← `5824`), **`GIN-5827`** P0.5 Headless `parts render` + `rune-headless` oracle (`3 pt`, ← `5824`, `5825`) |
+| **M1 · v0.1 Bearing Block & Review Desk** (`2027-02-22`) | `GIN-5819` *(← `5818`)* | **`GIN-5828`** P1.1 `parts-geom` analytic B-rep core (`8 pt`) → **`GIN-5829`** P1.2 OCCT STEP CI oracle (`3 pt`, ← `5828`), **`GIN-5830`** P1.3 `parts-lang` `.parts` DSL + Partdown 2 (`5 pt`, ← `5828`), **`GIN-5831`** P1.4 `parts-proof` v0.1 diagnostics (`5 pt`, ← `5828`, `5830`) → **`GIN-5832`** P1.5 Review Desk `Code` tab, Spatial Diff, pins, sliders+Keep (`5 pt`, ← `5827`, `5830`, `5831`) → **`GIN-5833`** P1.6 CLI/Skill/MCP, 50-task benchmark & Bearing Block print (`3 pt`, ← `5832`) |
+| **M2 · v0.2 Enclosure, `#FIT!` & B-Rep Slicer** (`2027-04-30`) | `GIN-5820` *(← `5819`)* | **`GIN-5834`** P2.1 Open Hardware Pack + `parts calibrate` + `#FIT!`/`#CAL!` (`5 pt`), **`GIN-5835`** P2.2 `#RETAIN!`/`#APPROX!`/islands + MARB CI oracle (`5 pt`) → **`GIN-5836`** P2.3 Direct B-Rep Slicer MVP (`G2`/`G3` arcs, named seams) + G-code oracle (`8 pt`, ← `5834`, `5835`) → **`GIN-5837`** P2.4 `Build It` G-code viewer, Bambu/Klipper dispatch, provider seam & 20-print gate (`5 pt`, ← `5836`) |
+| **M3 · v0.5 Try It Physics & Anisotropic FEA** (`2027-08-31`) | `GIN-5821` *(← `5820`)* | **`GIN-5838`** P3.1 `parts-geom` general 3D booleans, threads, lofts, shells + 5k OCCT oracle (`8 pt`) → **`GIN-5839`** P3.2 `parts-sim` XPBD/Featherstone kinematics (`5 pt`, ← `5838`), **`GIN-5840`** P3.3 Anisotropic print-aware FEA + CalculiX oracle (`8 pt`, ← `5838`) → **`GIN-5841`** P3.4 FEA-to-Slicer loop, tree supports, animated guide & mechanism gate (`5 pt`, ← `5840`) |
+| **M4 · v1.0 NURBS, CNC/Sheet & Release** (`2027-12-31`) | `GIN-5822` *(← `5821`)* | **`GIN-5842`** P4.1 Trimmed NURBS, variable rolling-ball fillets & STEP AP242 (`8 pt`), **`GIN-5843`** P4.2 CNC 3/5-axis, ISO 286, sheet-metal DXF & URDF (`5 pt`) → **`GIN-5844`** P4.3 v1.0 release, Bowerbird hardware CI templates, installers & `crates.io` (`3 pt`, ← `5842`, `5843`) |
