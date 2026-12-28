@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
-use parts_geom::SceneMesh;
+use parts_geom::{PartKind, SceneMesh, measure_part_min_wall};
 use parts_lang::{ModelKind, PartDoc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::f32::consts::PI;
 
 const PETG_YIELD_XY_MPA: f32 = 48.0;
 const PETG_YIELD_Z_MPA: f32 = 26.0; // anisotropic Z-layer interlayer tensile strength
@@ -61,6 +62,8 @@ pub fn simulate(
     match &doc.model_kind {
         ModelKind::BearingBlock => simulate_bearing_block(doc, params, inputs),
         ModelKind::CableClip => simulate_cable_clip(doc, params, inputs),
+        ModelKind::ElectronicsEnclosure => simulate_electronics_enclosure(doc, params, inputs),
+        ModelKind::Declarative => simulate_declarative(doc, mesh, params, inputs),
         ModelKind::External(_) => simulate_external(mesh, inputs),
     }
 }
@@ -195,6 +198,132 @@ fn simulate_cable_clip(
     }
 }
 
+fn simulate_electronics_enclosure(
+    doc: &PartDoc,
+    params: &BTreeMap<String, f32>,
+    inputs: &SimInputs,
+) -> SimReport {
+    let length = param_val(doc, params, "length", 78.0).clamp(40.0, 200.0);
+    let width = param_val(doc, params, "width", 52.0).clamp(30.0, 160.0);
+    let height = param_val(doc, params, "height", 26.0).clamp(12.0, 90.0);
+    let wall = param_val(doc, params, "wall", 2.8).max(0.8);
+
+    let load_n = inputs.load_n.max(0.1);
+    let bolt_preload_n = inputs.snap_force_n.max(10.0);
+
+    // 1. Vented lid central bending under top load (simply supported across inner width)
+    let lid_h = 3.2_f32.min(height * 0.22).max(1.2);
+    let span = (width - 2.0 * wall).max(12.0);
+    let eff_width = (length * 0.55).max(12.0); // vent slots reduce effective solid strip width
+    let z_lid = (eff_width * lid_h * lid_h) / 6.0;
+    let i_lid = (eff_width * lid_h.powi(3)) / 12.0;
+    let sigma_lid = 1.45 * (load_n * span * 0.25) / z_lid.max(1e-3);
+    let defl_lid = (load_n * span.powi(3)) / (48.0 * PETG_MODULUS_MPA * i_lid.max(1e-3));
+
+    // 2. Corner M3 brass heat-set insert boss Z-layer pull-out + sidewall cantilever stress
+    let boss_od = 7.4_f32;
+    let boss_pilot = 4.14_f32;
+    let boss_area = 0.25 * PI * (boss_od * boss_od - boss_pilot * boss_pilot);
+    let wall_scale = (wall / 2.8).clamp(0.45, 1.6);
+    let sigma_boss = (1.85 * (load_n * 0.25 + bolt_preload_n)) / (boss_area * wall_scale).max(1.0);
+    let defl_boss = (load_n * height * 0.25) / (PETG_MODULUS_MPA * boss_area.max(1.0));
+
+    let (peak_stress_mpa, deflection_mm, critical_face) = if sigma_lid >= sigma_boss {
+        (sigma_lid, defl_lid, "lid.top".to_string())
+    } else {
+        (sigma_boss, defl_boss, "body.boss[0]".to_string())
+    };
+
+    let safety_factor_xy = (PETG_YIELD_XY_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let safety_factor_z = (PETG_YIELD_Z_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let passed = safety_factor_z >= 1.5;
+
+    SimReport {
+        peak_stress_mpa,
+        yield_xy_mpa: PETG_YIELD_XY_MPA,
+        yield_z_mpa: PETG_YIELD_Z_MPA,
+        safety_factor_xy,
+        safety_factor_z,
+        deflection_mm,
+        critical_face: critical_face.clone(),
+        swept_collision: false,
+        swept_note: "Static 4-screw bolted enclosure assembly".into(),
+        summary: format!(
+            "Estimated enclosure lid & M3 boss orthotropic check ({load_n:.0} N lid load / {bolt_preload_n:.0} N boss pull): peak {peak_stress_mpa:.1} MPa on {critical_face} (XY SF {safety_factor_xy:.2}, Z-layer SF {safety_factor_z:.2}, δ {deflection_mm:.3} mm)."
+        ),
+        passed,
+    }
+}
+
+fn simulate_declarative(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    inputs: &SimInputs,
+) -> SimReport {
+    let size = mesh.bounds.size();
+    let max_dim = size.x.max(size.y).max(size.z).max(10.0);
+    let min_dim = size.x.min(size.y).min(size.z).max(1.0);
+    let mid_dim = ((size.x + size.y + size.z) - max_dim - min_dim).max(min_dim);
+
+    // Measure actual minimum wall thickness across printed parts via BVH ray-casting
+    let mut bvh_wall = f32::INFINITY;
+    let mut critical_face: Option<String> = None;
+    for p in &mesh.parts {
+        if matches!(p.kind, PartKind::Printed)
+            && let Some((w, face)) = measure_part_min_wall(mesh, p.part_id)
+            && w < bvh_wall
+        {
+            bvh_wall = w;
+            critical_face = Some(face);
+        }
+    }
+    let param_wall = params
+        .get("wall")
+        .copied()
+        .or_else(|| doc.params.iter().find(|p| p.name == "wall").map(|p| p.value));
+
+    let t_eff = if bvh_wall.is_finite() {
+        param_wall.map_or(bvh_wall, |pw| bvh_wall.min(pw))
+    } else {
+        param_wall.unwrap_or(min_dim)
+    }
+    .clamp(0.6, min_dim.max(0.6));
+
+    let load_n = inputs.load_n.max(0.1);
+    let span = (max_dim * 0.55).max(4.0);
+    let b_sec = mid_dim.max(t_eff);
+    let z_mod = (b_sec * t_eff * t_eff) / 6.0;
+    let i_sec = (b_sec * t_eff.powi(3)) / 12.0;
+
+    let sigma_bend = 1.35 * (load_n * span) / z_mod.max(1e-3);
+    let tau_shear = load_n / (b_sec * t_eff).max(1e-3);
+    let peak_stress_mpa = (sigma_bend * sigma_bend + 3.0 * tau_shear * tau_shear).sqrt();
+    let deflection_mm = (load_n * span.powi(3)) / (3.0 * PETG_MODULUS_MPA * i_sec.max(1e-3));
+
+    let safety_factor_xy = (PETG_YIELD_XY_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let safety_factor_z = (PETG_YIELD_Z_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let crit = critical_face
+        .or_else(|| mesh.faces.first().map(|f| f.path.clone()))
+        .unwrap_or_else(|| "part.body".into());
+
+    SimReport {
+        peak_stress_mpa,
+        yield_xy_mpa: PETG_YIELD_XY_MPA,
+        yield_z_mpa: PETG_YIELD_Z_MPA,
+        safety_factor_xy,
+        safety_factor_z,
+        deflection_mm,
+        critical_face: crit.clone(),
+        swept_collision: false,
+        swept_note: "Static declarative B-rep geometry".into(),
+        summary: format!(
+            "Estimated cantilever beam check (t_min={t_eff:.2} mm, span={span:.1} mm, {load_n:.0} N): peak {peak_stress_mpa:.1} MPa on {crit} (XY SF {safety_factor_xy:.2}, Z-layer SF {safety_factor_z:.2}, δ {deflection_mm:.3} mm)."
+        ),
+        passed: safety_factor_z >= 1.5,
+    }
+}
+
 fn simulate_external(mesh: &SceneMesh, inputs: &SimInputs) -> SimReport {
     let size = mesh.bounds.size();
     let l = size.x.max(size.y).max(size.z).max(10.0);
@@ -235,6 +364,7 @@ mod tests {
     use super::*;
     use parts_lang::{
         build_scene_for_doc, parse_parts, sample_bearing_block_source, sample_cable_clip_source,
+        sample_electronics_enclosure_source,
     };
 
     #[test]
@@ -249,7 +379,6 @@ mod tests {
         assert!(rep.safety_factor_z < rep.safety_factor_xy);
         assert!(rep.peak_stress_mpa > 1.0 && rep.deflection_mm > 0.0);
 
-        // Under high load on thin wall, Z-layer fails while XY might still look okay!
         let mut thin = params.clone();
         thin.insert("wall".into(), 2.8);
         let high_load = SimInputs {
@@ -292,5 +421,37 @@ mod tests {
         );
         assert!(clash.swept_collision);
         assert!(!clash.passed);
+    }
+
+    #[test]
+    fn electronics_enclosure_and_declarative_orthotropic_sim() {
+        let edoc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
+        let eparams = edoc.current_params();
+        let emesh = build_scene_for_doc(&edoc, &BTreeMap::new(), 0.0).unwrap();
+        let erep = simulate(&edoc, &emesh, &eparams, &SimInputs::default());
+        assert!(erep.passed, "default enclosure should pass sim: {}", erep.summary);
+        assert!(erep.safety_factor_z < erep.safety_factor_xy);
+        assert!(erep.critical_face == "lid.top" || erep.critical_face == "body.boss[0]");
+
+        // Declarative thick bracket passes; thin shelled cantilever fails under heavy load
+        let ddoc = parse_parts(
+            "parts 1\nname = \"Cantilever\"\npart arm {\n  box(60 mm, 24 mm, 8 mm)\n}\n",
+            None,
+        )
+        .unwrap();
+        let dmesh = build_scene_for_doc(&ddoc, &BTreeMap::new(), 0.0).unwrap();
+        let drep = simulate(&ddoc, &dmesh, &BTreeMap::new(), &SimInputs::default());
+        assert!(drep.passed, "8 mm thick arm should pass: {}", drep.summary);
+        assert!(drep.safety_factor_z < drep.safety_factor_xy);
+
+        let thin_doc = parse_parts(
+            "parts 1\nname = \"Thin Shell\"\npart tray {\n  box(60 mm, 24 mm, 14 mm) |> shell(1.2 mm, 1.2 mm)\n}\n",
+            None,
+        )
+        .unwrap();
+        let thin_mesh = build_scene_for_doc(&thin_doc, &BTreeMap::new(), 0.0).unwrap();
+        let thin_rep = simulate(&thin_doc, &thin_mesh, &BTreeMap::new(), &SimInputs::default());
+        assert!(thin_rep.safety_factor_z < thin_rep.safety_factor_xy);
+        assert!(!thin_rep.passed, "thin 1.2 mm cantilevered shell should fail 35 N load");
     }
 }

@@ -1,0 +1,18 @@
+[camera]
+yaw = 0.78
+pitch = 0.46
+distance = 148.0
+
+[[pins]]
+id = "pin-1"
+face = "body.usbc_port"
+author = "Rutger"
+text = "Verify USB-C shroud clearance (9.4×3.8 mm slot) aligns with ESP32 board on 5 mm standoffs."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "body.boss[0]"
+author = "Rutger"
+text = "Confirm Ruthex M3×5.7 brass heat-set insert pilot (Ø4.14 mm drawn → Ø4.00 mm printed) seats flush."
+resolved = false

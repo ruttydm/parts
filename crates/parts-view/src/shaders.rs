@@ -176,15 +176,18 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
             albedo_srgb = mix(danger_lo, danger_hi, 0.45 + 0.55 * stripe);
         }
     } else if (mode >= 1.5) {
-        // Spatial Diff mode:
-        // Unchanged -> clean muted cool-gray
-        // Added (> 0.5) -> green
-        // Removed (< -0.5) -> red
+        // Spatial Diff mode (`parts_geom::DiffTag::as_f32()`):
+        //  0.0 (Unchanged)        -> calm neutral cool slate/gray
+        //  1.0 (> 0.5 && < 1.5)   -> crisp studio emerald green (#22c55e)
+        // -1.0 (< -0.5)           -> crisp studio coral crimson (#ef4444)
+        //  2.0 (> 1.5)            -> vivid warm amber (#f59e0b) for shifted bores/features
         let neutral = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.72, 0.73, 0.75), is_light);
-        if (diff_tag > 0.5) {
-            albedo_srgb = vec3<f32>(0.24, 0.72, 0.44);
+        if (diff_tag > 1.5) {
+            albedo_srgb = vec3<f32>(0.961, 0.620, 0.043);
+        } else if (diff_tag > 0.5) {
+            albedo_srgb = vec3<f32>(0.133, 0.773, 0.369);
         } else if (diff_tag < -0.5) {
-            albedo_srgb = vec3<f32>(0.90, 0.32, 0.29);
+            albedo_srgb = vec3<f32>(0.937, 0.267, 0.267);
         } else {
             albedo_srgb = neutral;
         }

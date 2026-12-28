@@ -1,0 +1,27 @@
+parts 1
+
+# Parametric PETG ESP32 Sensor Enclosure with Ruthex M3 Inserts & Vented Lid
+name     = "ESP32 Sensor Enclosure"
+model    = "electronics_enclosure"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param length   = 78.0 mm in 48.0..180.0 step 1.0 "Enclosure length"
+param width    = 52.0 mm in 36.0..140.0 step 1.0 "Enclosure width"
+param height   = 26.0 mm in 16.0..80.0  step 1.0 "Total height"
+param wall     = 2.8 mm  in 1.6..6.0    step 0.2 "Shell wall"
+param corner_r = 6.0 mm  in 2.4..14.0   step 0.5 "Corner radius"
+
+# Off-the-shelf bought hardware (exact solids + BOM costing)
+buy inserts = "ruthex/rx-m3x5.7" x 4 @ 0.14 "Ruthex M3×5.7 Heat-Set Insert"
+buy screws  = "din912/m3x10"     x 4 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# Inline physical proofs (checked by `parts check`)
+must watertight(enclosure_body, enclosure_lid)
+must no_clash(enclosure_body, enclosure_lid, screws, inserts)
+must wall >= 1.8 mm
+must fit(inserts in body.boss[0])
+must printable(overhang <= 48 deg)

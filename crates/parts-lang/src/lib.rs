@@ -1,5 +1,17 @@
 #![forbid(unsafe_code)]
 
+pub mod ast;
+pub mod dag;
+pub mod eval;
+pub mod hardware;
+pub mod partdown;
+pub mod units;
+
+pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode, build_scene_incremental};
+pub use hardware::{HardwareSpec, all_hardware_specs, lookup_sku};
+pub use partdown::{is_partdown_source, parse_partdown2};
+pub use units::{Quantity, UnitDim, UnitEnv, eval_expr};
+
 use parts_geom::SceneMesh;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,6 +23,8 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 pub enum ModelKind {
     BearingBlock,
     CableClip,
+    ElectronicsEnclosure,
+    Declarative,
     External(PathBuf),
 }
 
@@ -57,6 +71,12 @@ pub struct PartDoc {
     pub material: String,
     pub nozzle_mm: f32,
     pub layer_mm: f32,
+    #[serde(default)]
+    pub face_source_lines: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub unit_errors: Vec<String>,
+    #[serde(default)]
+    pub ref_errors: Vec<String>,
 }
 
 impl PartDoc {
@@ -149,6 +169,35 @@ must wall >= 1.6 mm
 must hold 18 N snap on latch.lip, safety_factor: 1.8
 "#;
 
+const SAMPLE_ELECTRONICS_ENCLOSURE: &str = r#"parts 1
+
+# Parametric PETG ESP32 Sensor Enclosure with Ruthex M3 Inserts & Vented Lid
+name     = "ESP32 Sensor Enclosure"
+model    = "electronics_enclosure"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param length   = 78.0 mm in 48.0..180.0 step 1.0 "Enclosure length"
+param width    = 52.0 mm in 36.0..140.0 step 1.0 "Enclosure width"
+param height   = 26.0 mm in 16.0..80.0  step 1.0 "Total height"
+param wall     = 2.8 mm  in 1.6..6.0    step 0.2 "Shell wall"
+param corner_r = 6.0 mm  in 2.4..14.0   step 0.5 "Corner radius"
+
+# Off-the-shelf bought hardware (exact solids + BOM costing)
+buy inserts = "ruthex/rx-m3x5.7" x 4 @ 0.14 "Ruthex M3×5.7 Heat-Set Insert"
+buy screws  = "din912/m3x10"     x 4 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# Inline physical proofs (checked by `parts check`)
+must watertight(enclosure_body, enclosure_lid)
+must no_clash(enclosure_body, enclosure_lid, screws, inserts)
+must wall >= 1.8 mm
+must fit(inserts in body.boss[0])
+must printable(overhang <= 48 deg)
+"#;
+
 pub fn sample_bearing_block_source() -> &'static str {
     SAMPLE_BEARING_BLOCK
 }
@@ -157,118 +206,239 @@ pub fn sample_cable_clip_source() -> &'static str {
     SAMPLE_CABLE_CLIP
 }
 
+pub fn sample_electronics_enclosure_source() -> &'static str {
+    SAMPLE_ELECTRONICS_ENCLOSURE
+}
+
+/// Parse a `.parts` (0.1 / 1) or Partdown 2 (`.part`) source into a `PartDoc`.
+/// Automatically delegates to `parse_partdown2` when `is_partdown_source(source, path)` is true.
 pub fn parse_parts(source: &str, path: Option<&Path>) -> Result<PartDoc, String> {
-    let mut saw_header = false;
-    let mut title = path
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .unwrap_or("Untitled Part")
-        .to_string();
-    let mut model_name: Option<String> = None;
-    let mut printer_profile = "Bambu Lab P1S".to_string();
-    let mut material = "PETG".to_string();
-    let mut nozzle_mm = 0.4_f32;
-    let mut layer_mm = 0.20_f32;
-    let mut params = Vec::new();
-    let mut bought = Vec::new();
-    let mut must_rules = Vec::new();
+    if is_partdown_source(source, path) {
+        return parse_partdown2(source, path);
+    }
+    parse_parts_inner(source, path, false)
+}
 
-    for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let line = strip_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
+pub(crate) fn parse_parts_inner(
+    source: &str,
+    path: Option<&Path>,
+    allow_partdown: bool,
+) -> Result<PartDoc, String> {
+    let prog = ast::parse_program(source, allow_partdown)?;
 
-        if !saw_header {
-            if let Some(ver) = line.strip_prefix("parts ") {
-                if ver.trim().is_empty() {
-                    return Err(format!("line {line_no}: expected version after `parts`"));
-                }
-                saw_header = true;
-                continue;
+    let title = prog.title.clone().unwrap_or_else(|| {
+        path.and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled Part")
+            .to_string()
+    });
+
+    let model_kind = if !prog.parts.is_empty() || !prog.imports.is_empty() || prog.is_partdown {
+        ModelKind::Declarative
+    } else {
+        match prog.model_name.as_deref().map(|s| s.to_ascii_lowercase()) {
+            Some(ref m) if m == "bearing_block" || m == "bearing-block" => ModelKind::BearingBlock,
+            Some(ref m) if m == "cable_clip" || m == "cable-clip" => ModelKind::CableClip,
+            Some(ref m)
+                if m == "electronics_enclosure" || m == "electronics-enclosure" =>
+            {
+                ModelKind::ElectronicsEnclosure
             }
-            return Err(format!(
-                "line {line_no}: expected `parts 0.1` header, found `{line}`"
-            ));
-        }
-
-        if let Some(rest) = line.strip_prefix("param ") {
-            params.push(parse_param_line(rest.trim(), line_no)?);
-        } else if let Some(rest) = line.strip_prefix("buy ") {
-            bought.push(parse_buy_line(rest.trim(), line_no)?);
-        } else if let Some(rest) = line.strip_prefix("must ") {
-            let expr = rest.trim();
-            must_rules.push(MustRule {
-                raw: line.to_string(),
-                line: line_no,
-                summary: summarize_must(expr),
-            });
-        } else if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            match key {
-                "name" => title = parse_quoted_or_raw(val),
-                "model" => model_name = Some(parse_quoted_or_raw(val)),
-                "printer" => printer_profile = parse_quoted_or_raw(val),
-                "material" => material = parse_quoted_or_raw(val),
-                "nozzle" => nozzle_mm = parse_length_mm(val, line_no, "nozzle")?,
-                "layer" => layer_mm = parse_length_mm(val, line_no, "layer")?,
-                _ => {
-                    return Err(format!(
-                        "line {line_no}: unknown metadata key `{key}`"
-                    ));
+            Some(other) => {
+                let p = other.strip_prefix("external:").unwrap_or(&other);
+                let pb = PathBuf::from(p);
+                if pb.is_relative()
+                    && let Some(src_dir) = path.and_then(|sp| sp.parent())
+                {
+                    ModelKind::External(src_dir.join(pb))
+                } else {
+                    ModelKind::External(pb)
                 }
             }
-        } else {
-            return Err(format!(
-                "line {line_no}: unrecognized statement `{line}`"
-            ));
-        }
-    }
-
-    if !saw_header {
-        return Err("empty `.parts` source (missing `parts 0.1` header)".into());
-    }
-
-    let model_kind = match model_name.as_deref().map(|s| s.to_ascii_lowercase()) {
-        Some(ref m) if m == "bearing_block" || m == "bearing-block" => ModelKind::BearingBlock,
-        Some(ref m) if m == "cable_clip" || m == "cable-clip" => ModelKind::CableClip,
-        Some(other) => {
-            let p = other.strip_prefix("external:").unwrap_or(&other);
-            let pb = PathBuf::from(p);
-            if pb.is_relative()
-                && let Some(src_dir) = path.and_then(|sp| sp.parent())
-            {
-                ModelKind::External(src_dir.join(pb))
-            } else {
-                ModelKind::External(pb)
-            }
-        }
-        None => {
-            if title.to_ascii_lowercase().contains("cable")
-                || title.to_ascii_lowercase().contains("clip")
-            {
-                ModelKind::CableClip
-            } else {
-                ModelKind::BearingBlock
+            None => {
+                let lower_t = title.to_ascii_lowercase();
+                if lower_t.contains("enclosure") || lower_t.contains("esp32") {
+                    ModelKind::ElectronicsEnclosure
+                } else if lower_t.contains("cable") || lower_t.contains("clip") {
+                    ModelKind::CableClip
+                } else {
+                    ModelKind::BearingBlock
+                }
             }
         }
     };
+
+    let mut face_source_lines = BTreeMap::new();
+    let mut ref_errors = Vec::new();
+    let unit_errors = prog.unit_errors.clone();
+
+    match &model_kind {
+        ModelKind::Declarative => {
+            // Compile once at default params to enforce dimensional `#UNIT!` checking,
+            // populate exact `face_source_lines`, and capture any `#REF!` errors!
+            let evaluated = eval::eval_program(&prog, &BTreeMap::new(), path)?;
+            face_source_lines = evaluated.face_source_lines;
+            ref_errors = evaluated.ref_errors;
+        }
+        ModelKind::BearingBlock => {
+            populate_bearing_block_source_lines(&prog, &mut face_source_lines);
+        }
+        ModelKind::CableClip => {
+            populate_cable_clip_source_lines(&prog, &mut face_source_lines);
+        }
+        ModelKind::ElectronicsEnclosure => {
+            populate_enclosure_source_lines(&prog, &mut face_source_lines);
+        }
+        ModelKind::External(_) => {}
+    }
 
     Ok(PartDoc {
         source_path: path.map(Path::to_path_buf),
         title,
         model_kind,
         source: source.to_string(),
-        params,
-        bought,
-        must_rules,
-        printer_profile,
-        material,
-        nozzle_mm,
-        layer_mm,
+        params: prog.params,
+        bought: prog.bought,
+        must_rules: prog.must_rules,
+        printer_profile: prog
+            .printer_profile
+            .unwrap_or_else(|| "Bambu Lab P1S".into()),
+        material: prog.material.unwrap_or_else(|| "PETG".into()),
+        nozzle_mm: prog.nozzle_mm.unwrap_or(0.4),
+        layer_mm: prog.layer_mm.unwrap_or(0.20),
+        face_source_lines,
+        unit_errors,
+        ref_errors,
     })
+}
+
+fn param_line(prog: &ast::PartsProgram, name: &str) -> Option<usize> {
+    prog.params.iter().find(|p| p.name == name).map(|p| p.line)
+}
+
+fn buy_line(prog: &ast::PartsProgram, name: &str) -> Option<usize> {
+    prog.bought.iter().find(|b| b.name == name).map(|b| b.line)
+}
+
+fn populate_bearing_block_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "bore_d") {
+        map.insert("housing.seat".into(), l);
+        map.insert("housing.seat_rim_front".into(), l);
+        map.insert("housing.seat_rim_back".into(), l);
+    }
+    if let Some(l) = param_line(prog, "pitch") {
+        map.insert("housing.mounts[left]".into(), l);
+        map.insert("housing.mounts[right]".into(), l);
+    }
+    if let Some(l) = param_line(prog, "wall") {
+        map.insert("housing".into(), l);
+        map.insert("housing.tower".into(), l);
+        map.insert("housing.rib_left".into(), l);
+        map.insert("housing.rib_right".into(), l);
+    }
+    if let Some(l) = param_line(prog, "height") {
+        map.insert("housing.base_top".into(), l);
+        map.insert("housing.base_bottom".into(), l);
+        map.insert("housing.base_side".into(), l);
+    }
+    if let Some(l) = param_line(prog, "depth") {
+        map.insert("housing.tower_front".into(), l);
+        map.insert("housing.tower_back".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "bearing") {
+        map.insert("bearing".into(), l);
+        map.insert("bearing.outer_race".into(), l);
+        map.insert("bearing.inner_race".into(), l);
+        map.insert("bearing.seal_front".into(), l);
+        map.insert("bearing.seal_back".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "bolts") {
+        map.insert("bolt_left".into(), l);
+        map.insert("bolt_right".into(), l);
+        map.insert("bolt_left.head".into(), l);
+        map.insert("bolt_right.head".into(), l);
+    }
+}
+
+fn populate_cable_clip_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "wall") {
+        map.insert("clamp".into(), l);
+        map.insert("clamp.neck".into(), l);
+    }
+    if let Some(l) = param_line(prog, "desk") {
+        map.insert("clamp.top".into(), l);
+        map.insert("clamp.bottom".into(), l);
+    }
+    if let Some(l) = param_line(prog, "cable") {
+        map.insert("clamp.cradle".into(), l);
+        map.insert("latch.lip".into(), l);
+    }
+    if let Some(l) = param_line(prog, "width") {
+        map.insert("clamp.side".into(), l);
+        map.insert("latch".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "insert") {
+        map.insert("clamp.insert_bore".into(), l);
+        map.insert("insert_m3".into(), l);
+        map.insert("insert_m3.outer".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "pin") {
+        map.insert("clamp.hinge_bore".into(), l);
+        map.insert("latch.pivot_bore".into(), l);
+        map.insert("pin_m3".into(), l);
+        map.insert("pin_m3.shaft".into(), l);
+    }
+}
+
+fn populate_enclosure_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "wall") {
+        map.insert("enclosure_body".into(), l);
+        map.insert("body.outer".into(), l);
+        map.insert("body.inner".into(), l);
+        map.insert("body.rim".into(), l);
+        map.insert("body.floor".into(), l);
+        map.insert("body.bottom".into(), l);
+    }
+    if let Some(l) = param_line(prog, "length") {
+        map.insert("enclosure_lid".into(), l);
+        map.insert("lid.top".into(), l);
+        map.insert("lid.bottom".into(), l);
+    }
+    if let Some(l) = param_line(prog, "height").or_else(|| param_line(prog, "wall")) {
+        map.insert("body.usbc_port".into(), l);
+        for i in 0..4 {
+            map.insert(format!("body.standoff[{i}]"), l);
+            map.insert(format!("body.standoff[{i}]_outer"), l);
+            map.insert(format!("body.standoff[{i}]_top"), l);
+        }
+    }
+    if let Some(l) = buy_line(prog, "inserts") {
+        for i in 0..4 {
+            map.insert(format!("body.boss[{i}]"), l);
+            map.insert(format!("body.boss[{i}]_outer"), l);
+            map.insert(format!("body.boss[{i}]_top"), l);
+        }
+        for tag in ["fl", "fr", "rl", "rr"] {
+            map.insert(format!("insert_{tag}"), l);
+        }
+    }
+    if let Some(l) = buy_line(prog, "screws") {
+        for i in 0..4 {
+            map.insert(format!("lid.mount[{i}]"), l);
+        }
+        for tag in ["fl", "fr", "rl", "rr"] {
+            map.insert(format!("screw_{tag}"), l);
+        }
+    }
 }
 
 pub fn rewrite_param_in_source(
@@ -308,7 +478,6 @@ fn try_rewrite_param_line(line: &str, target_name: &str, new_value: f32) -> Opti
     let len = bytes.len();
     let mut i = 0usize;
 
-    // Leading whitespace
     while i < len && bytes[i].is_ascii_whitespace() {
         i += 1;
     }
@@ -323,7 +492,6 @@ fn try_rewrite_param_line(line: &str, target_name: &str, new_value: f32) -> Opti
         i += 1;
     }
 
-    // Parameter identifier
     let id_start = i;
     while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
         i += 1;
@@ -343,7 +511,6 @@ fn try_rewrite_param_line(line: &str, target_name: &str, new_value: f32) -> Opti
         i += 1;
     }
 
-    // Numeric value literal span
     let num_start = i;
     if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
         i += 1;
@@ -378,7 +545,6 @@ fn format_matching_precision(val: f32, old_token: &str) -> String {
         .split_once('.')
         .map(|(_, frac)| frac.len())
         .unwrap_or(0);
-    // Keep at least old_dec decimals, or expand up to 3 decimals if needed to avoid rounding away precision
     for dec in old_dec..=3 {
         let s = format!("{val:.dec$}");
         if let Ok(parsed) = s.parse::<f32>()
@@ -440,6 +606,28 @@ fn default_pins_for(model_path: &Path) -> SidecarView {
                     face: "latch.lip".into(),
                     author: "Rutger".into(),
                     text: "Check snap-fit retention overhang and PETG Z-layer safety factor under 18 N pull.".into(),
+                    resolved: false,
+                },
+            ],
+        }
+    } else if lower.contains("enclosure") || lower.contains("electronics") {
+        SidecarView {
+            camera_yaw: Some(0.78),
+            camera_pitch: Some(0.46),
+            camera_distance: Some(148.0),
+            pins: vec![
+                ReviewPin {
+                    id: "pin-1".into(),
+                    face: "body.usbc_port".into(),
+                    author: "Rutger".into(),
+                    text: "Verify USB-C shroud clearance (9.4×3.8 mm slot) aligns with ESP32 board on 5 mm standoffs.".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-2".into(),
+                    face: "body.boss[0]".into(),
+                    author: "Rutger".into(),
+                    text: "Confirm Ruthex M3×5.7 brass heat-set insert pilot (Ø4.14 mm drawn → Ø4.00 mm printed) seats flush.".into(),
                     resolved: false,
                 },
             ],
@@ -566,13 +754,19 @@ pub fn build_scene_for_doc(
             latch_deg,
             Some(&baseline),
         )),
+        ModelKind::ElectronicsEnclosure => Ok(parts_geom::build_electronics_enclosure(
+            &merged,
+            Some(&baseline),
+        )),
+        ModelKind::Declarative => {
+            let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
+            let prog = ast::parse_program(&doc.source, is_pd)?;
+            let evaluated = eval::eval_program(&prog, &merged, doc.source_path.as_deref())?;
+            Ok(evaluated.mesh)
+        }
         ModelKind::External(path) => parts_geom::load_external_cad(path),
     }
 }
-
-// ============================================================================
-// Parsing Helpers
-// ============================================================================
 
 fn toml_f32(item: &Item) -> Option<f32> {
     item.as_float()
@@ -580,222 +774,18 @@ fn toml_f32(item: &Item) -> Option<f32> {
         .or_else(|| item.as_integer().map(|i| i as f32))
 }
 
-fn strip_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    for (idx, ch) in line.char_indices() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-        } else if ch == '#' && !in_quotes {
-            return &line[..idx];
-        }
-    }
-    line
-}
-
-fn parse_quoted_or_raw(s: &str) -> String {
-    let t = s.trim();
-    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
-        t[1..t.len() - 1].to_string()
-    } else {
-        t.to_string()
-    }
-}
-
-fn extract_trailing_label(s: &str) -> (&str, Option<String>) {
-    let t = s.trim_end();
-    if let Some(stripped) = t.strip_suffix('"')
-        && let Some(open) = stripped.rfind('"')
-    {
-        let label = stripped[open + 1..].to_string();
-        let before = stripped[..open].trim_end();
-        return (before, Some(label));
-    }
-    (t, None)
-}
-
-fn parse_length_mm(val: &str, line_no: usize, field: &str) -> Result<f32, String> {
-    let tokens: Vec<&str> = val.split_whitespace().collect();
-    if tokens.is_empty() {
-        return Err(format!("line {line_no}: `#UNIT!` missing value for `{field}`"));
-    }
-    let num: f32 = tokens[0]
-        .parse()
-        .map_err(|_| format!("line {line_no}: invalid number `{}` for `{field}`", tokens[0]))?;
-    match tokens.get(1).copied() {
-        None | Some("mm") => Ok(num),
-        Some("cm") => Ok(num * 10.0),
-        Some("in") => Ok(num * 25.4),
-        Some(other) => Err(format!(
-            "line {line_no}: `#UNIT!` unsupported length unit `{other}` for `{field}` (expected mm, cm, or in)"
-        )),
-    }
-}
-
-fn parse_param_line(rest: &str, line_no: usize) -> Result<ParamSpec, String> {
-    let (lhs, rhs) = rest
-        .split_once('=')
-        .ok_or_else(|| format!("line {line_no}: expected `=` in param declaration"))?;
-    let name = lhs.trim().to_string();
-    if name.is_empty() {
-        return Err(format!("line {line_no}: empty parameter name"));
-    }
-
-    let (body, label_opt) = extract_trailing_label(rhs.trim());
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() < 3 {
-        return Err(format!(
-            "line {line_no}: expected `param <name> = <val> <unit> in <min>..<max> [step <s>] [\"Label\"]`"
-        ));
-    }
-
-    let value: f32 = tokens[0]
-        .parse()
-        .map_err(|_| format!("line {line_no}: invalid param value `{}`", tokens[0]))?;
-
-    let mut pos = 1usize;
-    let unit = if tokens[pos] == "in" {
-        return Err(format!(
-            "line {line_no}: `#UNIT!` missing physical unit on `param {name}` (e.g. `mm` or `deg`)"
-        ));
-    } else {
-        let u = tokens[pos].to_string();
-        pos += 1;
-        u
-    };
-
-    if tokens.len() < 4 || tokens.get(pos).copied() != Some("in") {
-        return Err(format!(
-            "line {line_no}: expected `in <min>..<max>` in `param {name}`"
-        ));
-    }
-    pos += 1;
-    let range_tok = tokens
-        .get(pos)
-        .ok_or_else(|| format!("line {line_no}: missing `<min>..<max>` range in `param {name}`"))?;
-    let (min_s, max_s) = range_tok
-        .split_once("..")
-        .ok_or_else(|| format!("line {line_no}: invalid range `{range_tok}` (expected min..max)"))?;
-    let min: f32 = min_s
-        .parse()
-        .map_err(|_| format!("line {line_no}: invalid range min `{min_s}`"))?;
-    let max: f32 = max_s
-        .parse()
-        .map_err(|_| format!("line {line_no}: invalid range max `{max_s}`"))?;
-    if min > max {
-        return Err(format!(
-            "line {line_no}: invalid range {min}..{max} (min > max)"
-        ));
-    }
-    pos += 1;
-
-    let mut step = if (max - min) <= 2.0 { 0.05 } else { 0.5 };
-    if tokens.get(pos).copied() == Some("step") {
-        let s_tok = tokens
-            .get(pos + 1)
-            .ok_or_else(|| format!("line {line_no}: missing value after `step`"))?;
-        step = s_tok
-            .parse()
-            .map_err(|_| format!("line {line_no}: invalid step `{s_tok}`"))?;
-        if step <= 0.0 {
-            return Err(format!("line {line_no}: step must be > 0"));
-        }
-    }
-
-    let label = label_opt.unwrap_or_else(|| name.replace('_', " "));
-    Ok(ParamSpec {
-        name,
-        value,
-        default: value,
-        min,
-        max,
-        step,
-        unit,
-        label,
-        line: line_no,
-    })
-}
-
-fn parse_buy_line(rest: &str, line_no: usize) -> Result<BoughtSku, String> {
-    let (lhs, rhs) = rest
-        .split_once('=')
-        .ok_or_else(|| format!("line {line_no}: expected `=` in buy declaration"))?;
-    let name = lhs.trim().to_string();
-    let rhs = rhs.trim();
-
-    // First quoted string is SKU
-    let Some(after_q) = rhs.strip_prefix('"') else {
-        return Err(format!("line {line_no}: expected quoted SKU in `buy {name}`"));
-    };
-    let Some(end_q) = after_q.find('"') else {
-        return Err(format!("line {line_no}: unterminated SKU string in `buy {name}`"));
-    };
-    let sku = after_q[..end_q].to_string();
-    let tail = after_q[end_q + 1..].trim();
-
-    let (meta_part, label_opt) = extract_trailing_label(tail);
-    let tokens: Vec<&str> = meta_part.split_whitespace().collect();
-    let mut qty = 1u32;
-    let mut unit_cost_eur = 0.0f32;
-    let mut i = 0usize;
-    while i < tokens.len() {
-        match tokens[i] {
-            "x" | "X" => {
-                if let Some(q) = tokens.get(i + 1) {
-                    qty = q
-                        .parse()
-                        .map_err(|_| format!("line {line_no}: invalid buy qty `{q}`"))?;
-                    i += 2;
-                    continue;
-                }
-            }
-            "@" => {
-                if let Some(p) = tokens.get(i + 1) {
-                    let clean_p = p.trim_start_matches('€');
-                    unit_cost_eur = clean_p
-                        .parse()
-                        .map_err(|_| format!("line {line_no}: invalid buy price `{p}`"))?;
-                    i += 2;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    let label = label_opt.unwrap_or_else(|| sku.clone());
-    Ok(BoughtSku {
-        name,
-        sku,
-        label,
-        qty,
-        unit_cost_eur,
-        line: line_no,
-    })
-}
-
-fn summarize_must(expr: &str) -> String {
-    if expr.starts_with("watertight") {
-        "Solid manifold topology".into()
-    } else if expr.starts_with("fit(") {
-        format!("Calibrated bore fit: {expr}")
-    } else if expr.starts_with("no_clash") {
-        format!("Zero interference: {expr}")
-    } else if expr.starts_with("swing_clear") {
-        format!("Kinematic sweep: {expr}")
-    } else if expr.starts_with("wall") {
-        format!("Minimum wall: {expr}")
-    } else if expr.starts_with("hold ") {
-        format!("Load strength: {expr}")
-    } else {
-        expr.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("parts_lang_{nanos}_{name}"))
+    }
 
     #[test]
     fn parse_embedded_samples_and_build_scenes() {
@@ -804,6 +794,9 @@ mod tests {
         assert_eq!(bdoc.params.len(), 5);
         assert_eq!(bdoc.bought.len(), 2);
         assert_eq!(bdoc.must_rules.len(), 5);
+        assert!(bdoc.face_source_lines.contains_key("housing.seat"));
+        assert!(bdoc.face_source_lines.contains_key("housing.mounts[left]"));
+        assert!(bdoc.face_source_lines.contains_key("housing.tower"));
         let bmesh = build_scene_for_doc(&bdoc, &BTreeMap::new(), 0.0).expect("build bearing");
         assert!(bmesh.watertight);
         assert_eq!(bmesh.parts.len(), 4);
@@ -812,9 +805,23 @@ mod tests {
         assert_eq!(cdoc.model_kind, ModelKind::CableClip);
         assert_eq!(cdoc.params.len(), 4);
         assert_eq!(cdoc.bought.len(), 2);
+        assert!(cdoc.face_source_lines.contains_key("clamp.insert_bore"));
         let cmesh = build_scene_for_doc(&cdoc, &BTreeMap::new(), 35.0).expect("build clip");
         assert!(cmesh.watertight);
         assert_eq!(cmesh.parts.len(), 4);
+
+        let edoc =
+            parse_parts(sample_electronics_enclosure_source(), None).expect("parse enclosure");
+        assert_eq!(edoc.model_kind, ModelKind::ElectronicsEnclosure);
+        assert_eq!(edoc.params.len(), 5);
+        assert_eq!(edoc.bought.len(), 2);
+        assert_eq!(edoc.must_rules.len(), 5);
+        assert!(edoc.face_source_lines.contains_key("enclosure_body"));
+        assert!(edoc.face_source_lines.contains_key("body.boss[0]"));
+        assert!(edoc.face_source_lines.contains_key("body.usbc_port"));
+        let emesh = build_scene_for_doc(&edoc, &BTreeMap::new(), 0.0).expect("build enclosure");
+        assert!(emesh.watertight);
+        assert_eq!(emesh.parts.len(), 10);
     }
 
     #[test]
@@ -827,7 +834,6 @@ mod tests {
         assert!(rewritten.contains("# Parametric dimensions"));
         assert!(rewritten.contains("param pitch  = 54.0 mm"));
 
-        // Exactly 1 line changed!
         let diffs: Vec<_> = src
             .lines()
             .zip(rewritten.lines())
@@ -841,19 +847,350 @@ mod tests {
     }
 
     #[test]
-    fn missing_unit_raises_unit_diagnostic() {
-        let bad = "parts 0.1\nparam bore_d = 22.2 in 21..23 \"Seat\"\n";
-        let err = parse_parts(bad, None).unwrap_err();
+    fn missing_unit_and_dimensional_mismatches_raise_unit_diagnostic() {
+        // 1. Missing unit on param
+        let bad_param = "parts 1\nparam bore_d = 22.2 in 21..23 \"Seat\"\n";
+        let err = parse_parts(bad_param, None).unwrap_err();
         assert!(err.contains("#UNIT!"), "expected #UNIT! error, got: {err}");
+
+        // 2. Missing unit on length argument in extrude(rect(20, 10), 5)
+        let bad_geom = "parts 1\npart p {\n  extrude(rect(20, 10), 5)\n}\n";
+        let err = parse_parts(bad_geom, None).unwrap_err();
+        assert!(err.contains("#UNIT!"), "expected #UNIT! error, got: {err}");
+
+        // 3. Length + Angle, Length + Force, Length + Scalar in unit evaluator
+        let env = UnitEnv::new();
+        let e1 = eval_expr("10 mm + 45 deg", &env, 3).unwrap_err();
+        assert!(e1.contains("#UNIT!") && e1.contains("Length") && e1.contains("Angle"), "{e1}");
+        let e2 = eval_expr("10 mm + 20 N", &env, 4).unwrap_err();
+        assert!(e2.contains("#UNIT!") && e2.contains("Force"), "{e2}");
+        let e3 = eval_expr("10 mm + 5", &env, 5).unwrap_err();
+        assert!(e3.contains("#UNIT!") && e3.contains("Scalar"), "{e3}");
+
+        // 4. Unit conversions: cm, in, rad, kgf, %
+        assert!((eval_expr("2.5 cm", &env, 1).unwrap().value - 25.0).abs() < 1e-4);
+        assert!((eval_expr("1 in", &env, 1).unwrap().value - 25.4).abs() < 1e-4);
+        assert!((eval_expr("3.14159265 rad", &env, 1).unwrap().value - 180.0).abs() < 1e-2);
+        assert!((eval_expr("2 kgf", &env, 1).unwrap().value - 19.6133).abs() < 1e-3);
+        assert!((eval_expr("50%", &env, 1).unwrap().value - 0.5).abs() < 1e-4);
+        assert!((eval_expr("min(12 mm, 1 cm)", &env, 1).unwrap().value - 10.0).abs() < 1e-4);
+        assert!((eval_expr("max(10 mm, 0.5 in)", &env, 1).unwrap().value - 12.7).abs() < 1e-3);
+    }
+
+    #[test]
+    fn open_hardware_pack_catalog_and_property_lookup() {
+        let skus = [
+            "skf/608-2rs",
+            "ruthex/rx-m3x5.7",
+            "ruthex/rx-m2.5x4",
+            "din912/m4x12",
+            "din912/m3x10",
+            "din912/m3x20",
+            "din6325/d3x16-steel",
+        ];
+        for sku in skus {
+            let spec = lookup_sku(sku).unwrap_or_else(|| panic!("missing SKU {sku}"));
+            let solid = spec.build_brep_solid("hw", parts_geom::Vec3::ZERO, parts_geom::Vec3::Z);
+            let topo = solid.validate_topology();
+            assert!(
+                topo.valid && topo.watertight,
+                "SKU `{sku}` solid not watertight: {:?}",
+                topo.errors
+            );
+        }
+
+        let mut env = UnitEnv::new();
+        env.insert_bought("bearing", "skf/608-2rs");
+        env.insert_bought("insert", "ruthex/rx-m3x5.7");
+        env.insert_bought("screw", "din912/m3x10");
+        assert!((eval_expr("bearing.od + 0.2 mm", &env, 1).unwrap().value - 22.2).abs() < 1e-4);
+        assert!((eval_expr("insert.pilot_d", &env, 1).unwrap().value - 4.14).abs() < 1e-4);
+        assert!((eval_expr("screw.clearance", &env, 1).unwrap().value - 3.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn declarative_parts_bracket_flange_shell_revolve_patterns_seat_and_split() {
+        // 1. Bracket + counterbored/chamfered bores + 2D profile booleans + hardware lookup
+        let bracket = r##"parts 1
+name = "Motor Flange Bracket"
+param w = 60.0 mm in 40.0..100.0 step 1.0 "Width"
+param h = 8.0 mm  in 4.0..20.0   step 0.5 "Thickness"
+buy bearing = "skf/608-2rs" x 1
+buy bolts   = "din912/m4x12" x 2
+
+part flange {
+    material "PETG"
+    color "#e87036"
+    explode (0 mm, 0 mm, 10 mm)
+    made by print(material: "PETG", layer: 0.20 mm)
+
+    let outer = rounded_rect(w, 38 mm, 5 mm) - circle(bearing.od + 0.2 mm)
+    extrude(outer, h) |> chamfer(0.6 mm)
+
+    mount_l = bore(bolts.clearance, at: (-22 mm, 0 mm), depth: through, counterbore: (bolts.head_d + 1 mm, 3.2 mm), chamfer: 0.4 mm)
+    mount_r = bore(bolts.clearance, at: (22 mm, 0 mm), depth: through)
+    bed on flange.bottom
+    seam away from flange.hole[0]
+    reinforce around flange.mount_l, walls: 5
+}
+must watertight(flange)
+must wall >= 1.6 mm
+"##;
+        let doc = parse_parts(bracket, None).expect("parse bracket");
+        assert_eq!(doc.model_kind, ModelKind::Declarative);
+        assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+        assert!(doc.face_source_lines.contains_key("flange.mount_l"));
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build bracket");
+        assert!(mesh.watertight, "flange must be watertight");
+        assert!(mesh.face_by_path("flange.mount_l").is_some());
+        assert!(mesh.face_by_path("flange.mount_r").is_some());
+
+        // 2. Shelled enclosure + bosses + pocket
+        let shelled = r#"parts 1
+name = "Mini Shelled Box"
+param wall = 2.6 mm in 1.6..5.0 step 0.2 "Wall"
+part tray {
+    box(50 mm, 36 mm, 18 mm) |> fillet(4 mm) |> shell(wall, wall)
+    boss_a = boss(at: (-14 mm, -10 mm), od: 7.4 mm, bore: 4.14 mm, h: 10 mm)
+    boss_b = boss(at: (14 mm, 10 mm), od: 7.4 mm, bore: 4.14 mm, h: 10 mm)
+}
+"#;
+        let sdoc = parse_parts(shelled, None).expect("parse shelled");
+        let smesh = build_scene_for_doc(&sdoc, &BTreeMap::new(), 0.0).expect("build shelled");
+        assert!(smesh.watertight);
+        assert!(smesh.face_by_path("tray.boss_a").is_some());
+        assert!(smesh.face_by_path("tray.rim").is_some());
+
+        // 3. Revolved bushing
+        let bushing = r#"parts 1
+name = "Stepped Bushing"
+part bush {
+    revolve([(4 mm, 0 mm), (12 mm, 0 mm), (12 mm, 4 mm), (8 mm, 4 mm), (8 mm, 14 mm), (4 mm, 14 mm)], 360 deg)
+}
+"#;
+        let rdoc = parse_parts(bushing, None).expect("parse bushing");
+        let rmesh = build_scene_for_doc(&rdoc, &BTreeMap::new(), 0.0).expect("build bushing");
+        assert!(rmesh.watertight);
+
+        // 4. Linear & radial patterned parts
+        let patterned = r#"parts 1
+name = "Pattern Demo"
+part pegs {
+    cylinder(6 mm, 10 mm) |> pattern_linear(3, 14 mm, 0 mm, 0 mm)
+}
+part ring {
+    box(6 mm, 4 mm, 8 mm) |> pattern_radial(4, 24 mm)
+}
+"#;
+        let pdoc = parse_parts(patterned, None).expect("parse patterns");
+        let pmesh = build_scene_for_doc(&pdoc, &BTreeMap::new(), 0.0).expect("build patterns");
+        assert!(pmesh.watertight);
+        assert_eq!(pmesh.parts.len(), 7); // 3 + 4
+
+        // 5. `seat` hardware SKU auto-cuts pilot bore + adds bought solid cleanly
+        let seated = r#"parts 1
+name = "Insert Test Block"
+buy insert = "ruthex/rx-m3x5.7" x 1
+part block {
+    box(28 mm, 24 mm, 12 mm)
+    seat insert in block.top at(0 mm, 0 mm)
+}
+"#;
+        let seat_doc = parse_parts(seated, None).expect("parse seat");
+        assert!(seat_doc.ref_errors.is_empty());
+        let seat_mesh =
+            build_scene_for_doc(&seat_doc, &BTreeMap::new(), 0.0).expect("build seat");
+        assert!(seat_mesh.watertight);
+        assert_eq!(seat_mesh.parts.len(), 2); // block + bought brass insert
+        assert!(parts_geom::check_part_interference(&seat_mesh).is_empty());
+
+        // 6. `split(...)` triggers `#REF!` ambiguity when subsequent op references original face
+        let split_bad = r#"parts 1
+name = "Split Ambiguity"
+part plate {
+    box(40 mm, 20 mm, 8 mm) |> split(plate.top, x, 0 mm)
+    notch = pocket(rect(6 mm, 6 mm), 2 mm, on: plate.top)
+}
+"#;
+        let sp_doc = parse_parts(split_bad, None).expect("parse split doc");
+        assert!(
+            sp_doc.ref_errors.iter().any(|e| e.contains("#REF!") && e.contains("ambiguous")),
+            "expected #REF! ambiguity error, got: {:?}",
+            sp_doc.ref_errors
+        );
+    }
+
+    #[test]
+    fn hybrid_import_assembly_loads_step_alongside_declarative_part() {
+        let step_path = tmp_path("imported_pin.step");
+        let pin = parts_geom::cylinder_solid(8.0, 14.0, "steel_pin").unwrap();
+        parts_geom::export_brep_step(&[pin], &step_path).expect("export step");
+
+        let src = format!(
+            "parts 1\nname = \"Hybrid\"\nuse ext_pin = import(\"{}\")\npart base {{\n  box(30 mm, 20 mm, 6 mm)\n}}\nassembly {{\n  place base at (0 mm, 0 mm, 0 mm)\n  place ext_pin at (0 mm, 0 mm, 10 mm)\n}}\n",
+            step_path.display()
+        );
+        let doc = parse_parts(&src, None).expect("parse hybrid");
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build hybrid");
+        let _ = fs::remove_file(&step_path);
+
+        assert_eq!(mesh.parts.len(), 2);
+        assert!(mesh.watertight);
+        assert!(parts_geom::check_part_interference(&mesh).is_empty());
+    }
+
+    #[test]
+    fn incremental_dag_cache_rebuilds_only_affected_part_under_20ms() {
+        let src = r##"parts 1
+name = "Two-Part Incremental Assembly"
+param width_a = 40.0 mm in 20.0..80.0 step 1.0 "Part A Width"
+param width_b = 36.0 mm in 20.0..80.0 step 1.0 "Part B Width"
+
+part part_a {
+    color "#e87036"
+    box(width_a, 24 mm, 8 mm) |> chamfer(0.6 mm)
+    hole_a = bore(6 mm, at: (0 mm, 0 mm), depth: through)
+}
+
+part part_b {
+    color "#4a8fc7"
+    box(width_b, 22 mm, 8 mm) |> translate(0 mm, 40 mm, 0 mm)
+    hole_b = bore(5 mm, at: (0 mm, 40 mm), depth: through)
+}
+"##;
+        let doc = parse_parts(src, None).expect("parse 2-part");
+        let cache_dir = tmp_path("dag_cache");
+        let mut cache = DagCache::with_disk_dir(&cache_dir);
+
+        // Cold build: all nodes miss
+        let (m1, s1) =
+            build_scene_incremental(&doc, &BTreeMap::new(), 0.0, &mut cache).expect("cold build");
+        assert!(m1.watertight);
+        assert_eq!(m1.parts.len(), 2);
+        assert_eq!(s1.total_nodes, 3);
+        assert_eq!(s1.cache_hits, 0);
+        assert_eq!(s1.cache_misses, 3);
+
+        // Unchanged rebuild: 100% cache hit in < 1 ms!
+        let (_m2, s2) =
+            build_scene_incremental(&doc, &BTreeMap::new(), 0.0, &mut cache).expect("warm build");
+        assert_eq!(s2.cache_hits, s2.total_nodes);
+        assert_eq!(s2.cache_misses, 0);
+        assert!(s2.rebuild_ms < 5.0, "warm rebuild took {} ms", s2.rebuild_ms);
+
+        // Mutate ONLY width_a -> part_b MUST HIT cache while part_a rebuilds!
+        let mut ov = BTreeMap::new();
+        ov.insert("width_a".into(), 52.0);
+        let (m3, s3) = build_scene_incremental(&doc, &ov, 0.0, &mut cache).expect("incr build");
+        assert!(m3.watertight);
+        assert_eq!(m3.parts.len(), 2);
+        assert!(
+            s3.cache_hits >= 1 && s3.cache_misses >= 1,
+            "expected partial incremental hit: {s3:?}"
+        );
+        assert!(
+            s3.rebuild_ms < 20.0,
+            "incremental rebuild exceeded 20 ms: {} ms",
+            s3.rebuild_ms
+        );
+
+        let _ = fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn all_2d_profiles_3d_primitives_build_block_and_exact_face_source_lines() {
+        let src = r##"parts 1
+name = "Full DSL Showcase"
+param jaw_open = 24.0 mm in 16.0..40.0 step 1.0 "Jaw Opening"
+build {
+    printer = "Bambu Lab P1S"
+    material = "PETG"
+    nozzle = 0.4 mm
+    layer = 0.20 mm
+}
+
+part clip_profile {
+    let p0 = c_jaw(jaw_open, 20 mm, 4 mm) |> round(1 mm) |> offset(0.5 mm) |> translate(0 mm, 0 mm) |> rotate(0 deg)
+    extrude(p0, 10 mm)
+}
+
+part arch_body {
+    let a = (arch_profile(24 mm, 16 mm, 12 mm) + rect(28 mm, 8 mm)) & rect(40 mm, 40 mm)
+    extrude(a |> chamfer(0.5 mm), 8 mm) |> translate(50 mm, 0 mm, 0 mm) |> mirror(x)
+}
+
+part primitives {
+    cone(14 mm, 6 mm, 12 mm) |> translate(0 mm, 40 mm, 0 mm) |> rotate(0 deg, 0 deg, 15 deg)
+}
+
+part ball {
+    sphere(12 mm) |> translate(25 mm, 40 mm, 6 mm)
+}
+
+part ring {
+    torus(20 mm, 5 mm) |> translate(55 mm, 40 mm, 5 mm)
+}
+"##;
+        let doc = parse_parts(src, None).expect("parse full showcase");
+        assert_eq!(doc.model_kind, ModelKind::Declarative);
+        assert_eq!(doc.printer_profile, "Bambu Lab P1S");
+        assert_eq!(doc.face_source_lines.get("clip_profile").copied(), Some(11));
+        assert_eq!(doc.face_source_lines.get("arch_body").copied(), Some(16));
+
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build full showcase");
+        assert!(mesh.watertight);
+        assert_eq!(mesh.parts.len(), 5);
+
+        // Verify Partdown 2 functional subtract(box, cylinder) + translate
+        let pd_sub = r#"partdown 2
+param w = 36 mm
+part block {
+    subtract(box(w, 24 mm, 8 mm), cylinder(6 mm, 10 mm) |> translate(6 mm, 0 mm, 0 mm))
+}
+"#;
+        let pdoc = parse_parts(pd_sub, None).expect("parse pd subtract");
+        let pmesh = build_scene_for_doc(&pdoc, &BTreeMap::new(), 0.0).expect("build pd subtract");
+        assert!(pmesh.watertight);
+        assert!(pmesh.faces.iter().any(|f| f.path.contains("cut_bore")));
+    }
+
+    #[test]
+    fn partdown2_front_end_parses_and_compiles_through_same_dag() {
+        let pd = r##"partdown 2
+// Native Partdown 2 mounting plate
+name = "Partdown Mount Plate"
+param w = 44 mm
+
+part plate {
+    material "PETG";
+    color "#e87036";
+    box(w, 24 mm, 6 mm) |> bore(6 mm, at: (0 mm, 0 mm))
+}
+
+part boss_ring {
+    material "PETG";
+    extrude(subtract(circle(18 mm), circle(8 mm)), 8 mm) |> translate(0 mm, 32 mm, 0 mm)
+}
+
+must watertight(plate, boss_ring)
+must wall >= 1.6 mm
+"##;
+        assert!(is_partdown_source(pd, None));
+        let doc = parse_parts(pd, Some(Path::new("mount.part"))).expect("parse partdown2");
+        assert_eq!(doc.model_kind, ModelKind::Declarative);
+        assert_eq!(doc.params.len(), 1);
+
+        let mut cache = DagCache::new();
+        let (mesh, stats) =
+            build_scene_incremental(&doc, &BTreeMap::new(), 0.0, &mut cache).expect("build pd2");
+        assert!(mesh.watertight);
+        assert_eq!(mesh.parts.len(), 2);
+        assert_eq!(stats.total_nodes, 3);
     }
 
     #[test]
     fn sidecar_save_and_load_roundtrip() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let model_path = std::env::temp_dir().join(format!("parts_lang_{nanos}_test.parts"));
+        let model_path = tmp_path("test.parts");
         let sidecar = SidecarView {
             camera_yaw: Some(1.1),
             camera_pitch: Some(0.5),
@@ -868,12 +1205,18 @@ mod tests {
         };
         save_sidecar(&model_path, &sidecar).expect("save_sidecar");
         let loaded = load_sidecar(&model_path);
-        let _ = std::fs::remove_file(model_path.with_extension("view.toml"));
+        let _ = fs::remove_file(model_path.with_extension("view.toml"));
 
         assert!((loaded.camera_yaw.unwrap() - 1.1).abs() < 1e-4);
         assert_eq!(loaded.pins.len(), 1);
         assert_eq!(loaded.pins[0].face, "housing.seat");
         assert_eq!(loaded.pins[0].text, "Check press fit");
+
+        // In-memory default pins for electronics-enclosure
+        let enc_default = load_sidecar(Path::new("/nonexistent/electronics-enclosure.parts"));
+        assert_eq!(enc_default.pins.len(), 2);
+        assert_eq!(enc_default.pins[0].face, "body.usbc_port");
+        assert_eq!(enc_default.pins[1].face, "body.boss[0]");
     }
 
     #[test]
@@ -882,7 +1225,7 @@ mod tests {
         let samples_dir = manifest_dir.join("../../samples");
 
         let b_path = samples_dir.join("bearing-block.parts");
-        let b_src = std::fs::read_to_string(&b_path).expect("read bearing-block.parts");
+        let b_src = fs::read_to_string(&b_path).expect("read bearing-block.parts");
         assert_eq!(b_src, sample_bearing_block_source());
         let b_doc = parse_parts(&b_src, Some(&b_path)).expect("parse bearing-block.parts");
         assert_eq!(b_doc.model_kind, ModelKind::BearingBlock);
@@ -891,12 +1234,22 @@ mod tests {
         assert_eq!(b_sidecar.pins[0].face, "housing.seat");
 
         let c_path = samples_dir.join("cable-clip.parts");
-        let c_src = std::fs::read_to_string(&c_path).expect("read cable-clip.parts");
+        let c_src = fs::read_to_string(&c_path).expect("read cable-clip.parts");
         assert_eq!(c_src, sample_cable_clip_source());
         let c_doc = parse_parts(&c_src, Some(&c_path)).expect("parse cable-clip.parts");
         assert_eq!(c_doc.model_kind, ModelKind::CableClip);
         let c_sidecar = load_sidecar(&c_path);
         assert_eq!(c_sidecar.pins.len(), 2);
         assert_eq!(c_sidecar.pins[0].face, "clamp.insert_bore");
+
+        let e_path = samples_dir.join("electronics-enclosure.parts");
+        let e_src = fs::read_to_string(&e_path).expect("read electronics-enclosure.parts");
+        assert_eq!(e_src, sample_electronics_enclosure_source());
+        let e_doc = parse_parts(&e_src, Some(&e_path)).expect("parse electronics-enclosure.parts");
+        assert_eq!(e_doc.model_kind, ModelKind::ElectronicsEnclosure);
+        let e_sidecar = load_sidecar(&e_path);
+        assert_eq!(e_sidecar.pins.len(), 2);
+        assert_eq!(e_sidecar.pins[0].face, "body.usbc_port");
+        assert_eq!(e_sidecar.pins[1].face, "body.boss[0]");
     }
 }

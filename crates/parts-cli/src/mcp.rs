@@ -1,0 +1,1057 @@
+#![forbid(unsafe_code)]
+
+//! Five-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//!
+//! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, and `parts_notes`
+//! directly over newline-delimited stdin/stdout with zero external transport dependencies.
+
+use crate::cli::{load_git_head_mesh, load_model_for_cli, resolve_model_disk_path};
+use crate::theme::ThemePreset;
+use parts_geom::{SceneMesh, SurfaceKind};
+use parts_lang::{PartDoc, ReviewPin, SidecarView};
+use parts_view::{HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+pub const PROTOCOL_VERSION: &str = "2024-11-05";
+const SERVER_NAME: &str = "parts";
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Runs the newline-delimited stdio JSON-RPC 2.0 MCP loop until stdin closes.
+pub fn serve_stdio() -> i32 {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    serve_io(stdin.lock(), stdout.lock())
+}
+
+/// Runs the MCP JSON-RPC 2.0 loop over arbitrary `BufRead` / `Write` streams (testable).
+pub fn serve_io<R: BufRead, W: Write>(reader: R, mut writer: W) -> i32 {
+    for line_res in reader.lines() {
+        let Ok(line) = line_res else {
+            return 2;
+        };
+        if let Some(resp) = handle_jsonrpc_line(&line) {
+            if writeln!(writer, "{resp}").is_err() {
+                return 2;
+            }
+            if writer.flush().is_err() {
+                return 2;
+            }
+        }
+    }
+    0
+}
+
+/// Processes one newline-delimited JSON-RPC 2.0 message.
+/// Returns `None` for blank lines and notifications (no `"id"` or `notifications/*`).
+pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let req: Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(jsonrpc_error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {e}"),
+            ));
+        }
+    };
+
+    let Some(obj) = req.as_object() else {
+        return Some(jsonrpc_error(
+            Value::Null,
+            -32600,
+            "Invalid Request: expected JSON object".into(),
+        ));
+    };
+
+    let id = obj.get("id").cloned();
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(jsonrpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: missing or unsupported jsonrpc version (expected \"2.0\")".into(),
+        ));
+    }
+
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return Some(jsonrpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: missing string method".into(),
+        ));
+    };
+
+    // Notifications never elicit a response.
+    if method == "notifications/initialized"
+        || method.starts_with("notifications/")
+        || id.is_none()
+    {
+        return None;
+    }
+    let id = id.expect("checked Some above");
+    let params = obj.get("params");
+
+    let response = match method {
+        "initialize" => jsonrpc_ok(
+            id,
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": {}
+                },
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION
+                }
+            }),
+        ),
+        "ping" => jsonrpc_ok(id, json!({})),
+        "tools/list" => jsonrpc_ok(
+            id,
+            json!({
+                "tools": tool_definitions()
+            }),
+        ),
+        "tools/call" => handle_tools_call(id, params),
+        other => jsonrpc_error(id, -32601, format!("Method not found: {other}")),
+    };
+
+    Some(response)
+}
+
+/// Returns the JSON Schema definitions for all 5 MCP verbs.
+pub fn tool_definitions() -> Value {
+    let params_schema = json!({
+        "type": "object",
+        "description": "Optional bounded parameter overrides as key -> numeric value (in model units).",
+        "additionalProperties": { "type": "number" }
+    });
+
+    json!([
+        {
+            "name": "parts_check",
+            "description": "Compile a `.parts` (or external CAD) file and run calibrated physical proofs (#SOLID!, #CAL!, #FIT!, #WALL!, #CLASH!, #OVERHANG!).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`bearing-block`, `cable-clip`, `electronics-enclosure`)."
+                    },
+                    "strict": {
+                        "type": "boolean",
+                        "description": "Treat warnings as check failures (default: false)."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_inspect",
+            "description": "Inspect exact named faces, bores, bounding box, mass, parts, and parameters for a model or single semantic face.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample."
+                    },
+                    "face": {
+                        "type": "string",
+                        "description": "Optional semantic face path (e.g. `housing.seat`) to inspect in detail."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_render",
+            "description": "Render a headless `wgpu` PNG via the shared desktop viewport (single view or 2x2 quad, DFM overhang heatmap, 3D spatial diff, section cut, explode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample."
+                    },
+                    "views": {
+                        "type": "string",
+                        "enum": ["iso", "front", "right", "top", "quad"],
+                        "description": "Camera preset or 2x2 quad engineering sheet (default: `iso`)."
+                    },
+                    "dfm": {
+                        "type": "boolean",
+                        "description": "Enable overhang / DFM heatmap overlay (default: false)."
+                    },
+                    "changes": {
+                        "type": "boolean",
+                        "description": "Enable 3D spatial diff shading: green=added, red=removed, amber=shifted (default: false)."
+                    },
+                    "section": {
+                        "type": "string",
+                        "enum": ["none", "x", "y", "z"],
+                        "description": "Cross-section plane axis (default: `none`)."
+                    },
+                    "explode": {
+                        "type": "number",
+                        "description": "Exploded assembly factor in 0.0..2.0 (default: 0.0)."
+                    },
+                    "theme": {
+                        "type": "string",
+                        "description": "Studio theme preset (`omarchy`, `graphite`, `gruvbox`, `latte`, `rose-pine`; default: `graphite`)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Output PNG path (defaults to a deterministic temp file path if omitted)."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_diff",
+            "description": "Compute face-by-face, bore-shift, volume, mass, and bounding-box spatial diff against a baseline model or default parameters, optionally rendering a green/red/amber diff PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Target `.parts`, `.part`, or external CAD model path (or built-in sample)."
+                    },
+                    "against": {
+                        "type": "string",
+                        "description": "Optional baseline file path or `HEAD` to diff against (defaults to baseline parameters of `file`)."
+                    },
+                    "params": params_schema,
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output PNG path to render the spatial diff (green/red/amber)."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_notes",
+            "description": "List or add named-face 3D viewport review pins persisted in the model's `.view.toml` sidecar.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts` or external CAD file (or built-in sample)."
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add"],
+                        "description": "Whether to list existing review pins or add a new pin (default: `list`)."
+                    },
+                    "face": {
+                        "type": "string",
+                        "description": "Semantic face path (required when `action` is `add`)."
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Review note text (required when `action` is `add`)."
+                    },
+                    "author": {
+                        "type": "string",
+                        "description": "Optional pin author label (default: `agent`)."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
+    let Some(p) = params.and_then(Value::as_object) else {
+        return jsonrpc_error(id, -32602, "Invalid params: expected object".into());
+    };
+    let Some(name) = p.get("name").and_then(Value::as_str) else {
+        return jsonrpc_error(id, -32602, "Invalid params: missing tool name".into());
+    };
+    let empty_map = Map::new();
+    let args = match p.get("arguments") {
+        None | Some(Value::Null) => &empty_map,
+        Some(Value::Object(map)) => map,
+        Some(_) => {
+            return jsonrpc_error(
+                id,
+                -32602,
+                "Invalid params: `arguments` must be a JSON object".into(),
+            );
+        }
+    };
+
+    let tool_outcome = match name {
+        "parts_check" => call_parts_check(args),
+        "parts_inspect" => call_parts_inspect(args),
+        "parts_render" => call_parts_render(args),
+        "parts_diff" => call_parts_diff(args),
+        "parts_notes" => call_parts_notes(args),
+        other => {
+            return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
+        }
+    };
+
+    let (payload, is_error) = match tool_outcome {
+        Ok(val) => (val, false),
+        Err(err_val) => (err_val, true),
+    };
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+    jsonrpc_ok(
+        id,
+        json!({
+            "content": [
+                {
+                    "type": "text",
+                    "text": text
+                }
+            ],
+            "isError": is_error
+        }),
+    )
+}
+
+// ============================================================================
+// Five MCP Tool Implementations
+// ============================================================================
+
+fn call_parts_check(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let strict = optional_bool(args, "strict")?.unwrap_or(false);
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let mut effective = loaded.doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+
+    let cal = parts_proof::default_calibration();
+    let report = parts_proof::evaluate(&loaded.doc, &loaded.mesh, &effective, &cal);
+    let strict_passed =
+        report.passed && report.fail_count == 0 && (!strict || report.warn_count == 0);
+
+    Ok(json!({
+        "file": file,
+        "strict": strict,
+        "passed": strict_passed,
+        "exit_code": if strict_passed { 0 } else { 1 },
+        "total_mass_g": loaded.mesh.total_mass_g,
+        "report": report,
+    }))
+}
+
+fn call_parts_inspect(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let face_query = optional_str(args, "face")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+
+    if let Some(query) = face_query {
+        let found = loaded
+            .mesh
+            .face_by_path(&query)
+            .or_else(|| loaded.mesh.faces.iter().find(|f| f.path.contains(&query)));
+        let Some(face) = found else {
+            let available: Vec<&str> = loaded.mesh.faces.iter().map(|f| f.path.as_str()).collect();
+            return Err(json!({
+                "code": "#REF!",
+                "error": format!("face '{query}' not found in {}", loaded.doc.title),
+                "available_faces": available,
+            }));
+        };
+        return Ok(json!({
+            "file": file,
+            "title": loaded.doc.title,
+            "face": face,
+        }));
+    }
+
+    let sz = loaded.mesh.bounds.size();
+    let bores: Vec<Value> = loaded
+        .mesh
+        .faces
+        .iter()
+        .filter_map(|f| match f.kind {
+            SurfaceKind::Cylinder { radius, axis } => Some(json!({
+                "face_id": f.face_id,
+                "path": f.path,
+                "part_name": f.part_name,
+                "diameter_mm": radius * 2.0,
+                "radius_mm": radius,
+                "axis": [axis.x, axis.y, axis.z],
+                "centroid_mm": [f.centroid.x, f.centroid.y, f.centroid.z],
+                "area_mm2": f.area_mm2,
+                "overhang_deg": f.overhang_deg,
+                "is_bought": f.is_bought,
+            })),
+            _ => None,
+        })
+        .collect();
+
+    Ok(json!({
+        "file": file,
+        "name": loaded.mesh.name,
+        "title": loaded.doc.title,
+        "watertight": loaded.mesh.watertight,
+        "total_mass_g": loaded.mesh.total_mass_g,
+        "bounds_mm": [sz.x, sz.y, sz.z],
+        "bounds_min_mm": [loaded.mesh.bounds.min.x, loaded.mesh.bounds.min.y, loaded.mesh.bounds.min.z],
+        "bounds_max_mm": [loaded.mesh.bounds.max.x, loaded.mesh.bounds.max.y, loaded.mesh.bounds.max.z],
+        "part_count": loaded.mesh.parts.len(),
+        "face_count": loaded.mesh.faces.len(),
+        "params": loaded.doc.params,
+        "parts": loaded.mesh.parts,
+        "bores": bores,
+        "faces": loaded.mesh.faces,
+    }))
+}
+
+fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let views_str = optional_str(args, "views")?.unwrap_or_else(|| "iso".into());
+    let dfm = optional_bool(args, "dfm")?.unwrap_or(false);
+    let changes = optional_bool(args, "changes")?.unwrap_or(false);
+    let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
+    let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
+    let theme_str = optional_str(args, "theme")?.unwrap_or_else(|| "graphite".into());
+    let out_opt = optional_str(args, "out")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let (quad, preset) = match views_str.to_ascii_lowercase().as_str() {
+        "quad" => (true, ViewPreset::Iso),
+        "iso" => (false, ViewPreset::Iso),
+        "front" => (false, ViewPreset::Front),
+        "right" => (false, ViewPreset::Right),
+        "top" => (false, ViewPreset::Top),
+        other => {
+            return Err(err_json(format!(
+                "unknown views '{other}' (expected iso|front|right|top|quad)"
+            )));
+        }
+    };
+
+    let section_axis = match section_str.to_ascii_lowercase().as_str() {
+        "none" | "off" => SectionAxis::None,
+        "x" => SectionAxis::X,
+        "y" => SectionAxis::Y,
+        "z" => SectionAxis::Z,
+        other => {
+            return Err(err_json(format!(
+                "unknown section '{other}' (expected none|x|y|z)"
+            )));
+        }
+    };
+
+    let theme = ThemePreset::from_str_name(&theme_str).ok_or_else(|| {
+        err_json(format!(
+            "unknown theme '{theme_str}' (expected omarchy|graphite|gruvbox|latte|rose-pine)"
+        ))
+    })?;
+
+    let mode = if changes {
+        RenderMode::SpatialDiff
+    } else if dfm {
+        RenderMode::DfmOverhang
+    } else {
+        RenderMode::Shaded
+    };
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let render_mesh = if changes && !overrides.is_empty() {
+        let base = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+        let report = parts_geom::compute_spatial_diff(&loaded.mesh, &base.mesh);
+        report.diff_mesh
+    } else {
+        loaded.mesh
+    };
+
+    let pal = theme.resolve();
+    let (bg, grid, edge, accent) = pal.to_viewport_colors();
+    let opts = HeadlessRenderOpts {
+        width: 1200,
+        height: 840,
+        quad,
+        preset,
+        mode,
+        explode,
+        section_axis,
+        bg_color: bg,
+        grid_color: grid,
+        edge_color: edge,
+        accent_color: accent,
+        ..HeadlessRenderOpts::default()
+    };
+
+    let png = parts_view::render_mesh_png(&render_mesh, &opts).map_err(err_json)?;
+    let out_path = out_opt.map(PathBuf::from).unwrap_or_else(|| {
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model");
+        std::env::temp_dir().join(format!("parts_mcp_{stem}_{views_str}.png"))
+    });
+    write_output_file(&out_path, &png).map_err(err_json)?;
+
+    let mode_label = match mode {
+        RenderMode::Shaded => "shaded",
+        RenderMode::DfmOverhang => "dfm",
+        RenderMode::SpatialDiff => "changes",
+    };
+
+    Ok(json!({
+        "file": file,
+        "out": out_path.display().to_string(),
+        "width": opts.width,
+        "height": opts.height,
+        "bytes": png.len(),
+        "views": views_str,
+        "mode": mode_label,
+        "section": section_str,
+        "explode": explode,
+        "theme": theme.label(),
+    }))
+}
+
+fn call_parts_diff(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let against = optional_str(args, "against")?;
+    let overrides = parse_params_map(args.get("params"))?;
+    let out_opt = optional_str(args, "out")?;
+
+    let current = load_model(&file, &overrides).map_err(err_json)?;
+    let (baseline_label, baseline_mesh) = match against.as_deref() {
+        Some(target) if target.eq_ignore_ascii_case("HEAD") => {
+            let disk_path = resolve_model_disk_path(&file).ok_or_else(|| {
+                err_json(format!(
+                    "--against HEAD requires a file on disk (could not find '{file}')"
+                ))
+            })?;
+            load_git_head_mesh(&disk_path).map_err(err_json)?
+        }
+        Some(base_file) => {
+            let base = load_model(base_file, &BTreeMap::new()).map_err(err_json)?;
+            (base_file.to_string(), base.mesh)
+        }
+        None => {
+            let base = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+            (format!("{file} (defaults)"), base.mesh)
+        }
+    };
+
+    let report = parts_geom::compute_spatial_diff(&current.mesh, &baseline_mesh);
+
+    let rendered_out = if let Some(out_str) = out_opt {
+        let pal = ThemePreset::Graphite.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let opts = HeadlessRenderOpts {
+            width: 1200,
+            height: 840,
+            quad: false,
+            preset: ViewPreset::Iso,
+            mode: RenderMode::SpatialDiff,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            ..HeadlessRenderOpts::default()
+        };
+        let png = parts_view::render_mesh_png(&report.diff_mesh, &opts).map_err(err_json)?;
+        let out_path = PathBuf::from(&out_str);
+        write_output_file(&out_path, &png).map_err(err_json)?;
+        Some(out_path.display().to_string())
+    } else {
+        None
+    };
+
+    let unchanged_count = report
+        .diff_mesh
+        .faces
+        .iter()
+        .filter(|f| f.diff == parts_geom::DiffTag::Unchanged)
+        .count();
+    let changed = !report.added_faces.is_empty()
+        || !report.removed_faces.is_empty()
+        || !report.shifted_faces.is_empty()
+        || !report.bore_drifts.is_empty()
+        || report.volume_delta_mm3.abs() > 0.1;
+
+    Ok(json!({
+        "file": file,
+        "against": against,
+        "baseline": baseline_label,
+        "out": rendered_out,
+        "volumetric_iou": report.volumetric_iou,
+        "volume_delta_mm3": report.volume_delta_mm3,
+        "bbox_delta_mm": report.bbox_delta_mm,
+        "added_faces": report.added_faces,
+        "removed_faces": report.removed_faces,
+        "shifted_faces": report.shifted_faces,
+        "bore_drifts": report.bore_drifts,
+        "diff": {
+            "changed": changed,
+            "volumetric_iou": report.volumetric_iou,
+            "volume_delta_mm3": report.volume_delta_mm3,
+            "bbox_delta_mm": report.bbox_delta_mm,
+            "counts": {
+                "added": report.added_faces.len(),
+                "removed": report.removed_faces.len(),
+                "shifted": report.shifted_faces.len(),
+                "unchanged": unchanged_count,
+            },
+            "added_faces": report.added_faces,
+            "removed_faces": report.removed_faces,
+            "shifted_faces": report.shifted_faces,
+            "bore_drifts": report.bore_drifts,
+        },
+    }))
+}
+
+fn call_parts_notes(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let action = optional_str(args, "action")?.unwrap_or_else(|| "list".into());
+
+    let mut loaded = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+
+    match action.to_ascii_lowercase().as_str() {
+        "list" => {
+            let open_count = loaded.sidecar.pins.iter().filter(|p| !p.resolved).count();
+            Ok(json!({
+                "file": file,
+                "title": loaded.doc.title,
+                "count": loaded.sidecar.pins.len(),
+                "open_count": open_count,
+                "pins": loaded.sidecar.pins,
+            }))
+        }
+        "add" => {
+            let face = require_str(args, "face")?;
+            let text = require_str(args, "text")?;
+            let author = optional_str(args, "author")?.unwrap_or_else(|| "agent".into());
+
+            if face.trim().is_empty() {
+                return Err(err_json("face must not be empty".into()));
+            }
+            if text.trim().is_empty() {
+                return Err(err_json("text must not be empty".into()));
+            }
+            if loaded.mesh.face_by_path(&face).is_none() {
+                let available: Vec<&str> =
+                    loaded.mesh.faces.iter().map(|f| f.path.as_str()).collect();
+                return Err(json!({
+                    "code": "#REF!",
+                    "error": format!("face '{face}' not found in {}", loaded.doc.title),
+                    "available_faces": available,
+                }));
+            }
+
+            let existing_ids: HashSet<String> = loaded
+                .sidecar
+                .pins
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            let mut next_num = loaded.sidecar.pins.len() + 1;
+            let mut pin_id = format!("pin-{next_num}");
+            while existing_ids.contains(&pin_id) {
+                next_num += 1;
+                pin_id = format!("pin-{next_num}");
+            }
+
+            let pin = ReviewPin {
+                id: pin_id,
+                face,
+                author,
+                text,
+                resolved: false,
+            };
+            loaded.sidecar.pins.push(pin.clone());
+
+            let (persisted, sidecar_path) = if let Some(ref model_path) = loaded.doc.source_path {
+                parts_lang::save_sidecar(model_path, &loaded.sidecar).map_err(err_json)?;
+                (
+                    true,
+                    Some(model_path.with_extension("view.toml").display().to_string()),
+                )
+            } else {
+                (false, None)
+            };
+
+            Ok(json!({
+                "file": file,
+                "action": "add",
+                "pin": pin,
+                "persisted": persisted,
+                "sidecar_path": sidecar_path,
+                "total_pins": loaded.sidecar.pins.len(),
+            }))
+        }
+        other => Err(err_json(format!(
+            "unknown notes action '{other}' (expected list|add)"
+        ))),
+    }
+}
+
+// ============================================================================
+// Model Loading & JSON Argument Helpers
+// ============================================================================
+
+struct LoadedModel {
+    doc: PartDoc,
+    mesh: SceneMesh,
+    sidecar: SidecarView,
+}
+
+fn load_model(file: &str, overrides: &BTreeMap<String, f32>) -> Result<LoadedModel, String> {
+    let (doc, mesh, sidecar) = load_model_for_cli(file, overrides)?;
+    Ok(LoadedModel { doc, mesh, sidecar })
+}
+
+fn require_str(args: &Map<String, Value>, key: &str) -> Result<String, Value> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| err_json(format!("missing required string argument '{key}'")))
+}
+
+fn optional_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(err_json(format!("argument '{key}' must be a string"))),
+    }
+}
+
+fn optional_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(err_json(format!("argument '{key}' must be a boolean"))),
+    }
+}
+
+fn optional_f32(args: &Map<String, Value>, key: &str) -> Result<Option<f32>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(|n| Some(n as f32))
+            .ok_or_else(|| err_json(format!("argument '{key}' must be a number"))),
+    }
+}
+
+fn parse_params_map(raw: Option<&Value>) -> Result<BTreeMap<String, f32>, Value> {
+    let mut out = BTreeMap::new();
+    let Some(val) = raw else {
+        return Ok(out);
+    };
+    if val.is_null() {
+        return Ok(out);
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(err_json("argument 'params' must be an object".into()));
+    };
+    for (k, v) in obj {
+        let Some(num) = v.as_f64() else {
+            return Err(err_json(format!("params.{k} must be a number")));
+        };
+        out.insert(k.clone(), num as f32);
+    }
+    Ok(out)
+}
+
+fn write_output_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+fn err_json(msg: String) -> Value {
+    json!({ "error": msg })
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+    .to_string()
+}
+
+fn jsonrpc_error(id: Value, code: i32, message: String) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message
+        }
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("parts_mcp_test_{nanos}_{name}"))
+    }
+
+    fn parse_resp(line: &str) -> Value {
+        let resp = handle_jsonrpc_line(line).expect("expected JSON-RPC response");
+        serde_json::from_str(&resp).expect("valid JSON response")
+    }
+
+    fn extract_tool_json(resp: &Value) -> (Value, bool) {
+        let result = resp.get("result").expect("result object");
+        let is_err = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("content[0].text string");
+        let body: Value = serde_json::from_str(text).expect("tool JSON text");
+        (body, is_err)
+    }
+
+    #[test]
+    fn mcp_lifecycle_initialize_notification_ping_and_tools_list() {
+        let init = parse_resp(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0.1"}}}"#,
+        );
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(init["result"]["serverInfo"]["name"], "parts");
+        assert!(init["result"]["capabilities"]["tools"].is_object());
+
+        // Notifications return None
+        assert!(
+            handle_jsonrpc_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none()
+        );
+        assert!(handle_jsonrpc_line("   ").is_none());
+
+        // Ping returns empty object
+        let ping = parse_resp(r#"{"jsonrpc":"2.0","id":"p1","method":"ping"}"#);
+        assert_eq!(ping["id"], "p1");
+        assert_eq!(ping["result"], json!({}));
+
+        // tools/list returns exact 5 verbs
+        let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "parts_check",
+                "parts_inspect",
+                "parts_render",
+                "parts_diff",
+                "parts_notes"
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_check_and_inspect_tools_work_end_to_end() {
+        // Default bearing-block passes
+        let resp = parse_resp(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"parts_check","arguments":{"file":"bearing-block"}}}"#,
+        );
+        let (body, is_err) = extract_tool_json(&resp);
+        assert!(!is_err);
+        assert_eq!(body["passed"], true);
+        assert_eq!(body["exit_code"], 0);
+
+        // Narrow pitch fails #CLASH!
+        let clash_resp = parse_resp(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"parts_check","arguments":{"file":"bearing-block","params":{"pitch":34.0}}}}"#,
+        );
+        let (clash_body, is_err) = extract_tool_json(&clash_resp);
+        assert!(!is_err);
+        assert_eq!(clash_body["passed"], false);
+        assert_eq!(clash_body["exit_code"], 1);
+        assert!(clash_body["report"]["fail_count"].as_u64().unwrap() > 0);
+
+        // Inspect summary + single face + missing face (#REF!)
+        let insp = parse_resp(
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"parts_inspect","arguments":{"file":"bearing-block","face":"housing.seat"}}}"#,
+        );
+        let (insp_body, is_err) = extract_tool_json(&insp);
+        assert!(!is_err);
+        assert_eq!(insp_body["face"]["path"], "housing.seat");
+
+        let bad_face = parse_resp(
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"parts_inspect","arguments":{"file":"bearing-block","face":"no.such.face"}}}"#,
+        );
+        let (bad_body, is_err) = extract_tool_json(&bad_face);
+        assert!(is_err);
+        assert_eq!(bad_body["code"], "#REF!");
+    }
+
+    #[test]
+    fn mcp_diff_detects_shifted_bores_and_renders_png() {
+        let diff_png = temp_path("diff.png");
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "parts_diff",
+                "arguments": {
+                    "file": "bearing-block",
+                    "params": { "pitch": 62.0 },
+                    "out": diff_png.display().to_string()
+                }
+            }
+        });
+        let resp = parse_resp(&req.to_string());
+        let (body, is_err) = extract_tool_json(&resp);
+        assert!(!is_err, "parts_diff error: {body}");
+        assert_eq!(body["diff"]["changed"], true);
+        let iou = body["volumetric_iou"].as_f64().unwrap();
+        assert!(iou > 0.0 && iou < 1.0, "expected partial IoU, got {iou}");
+        assert!(body["volume_delta_mm3"].as_f64().unwrap() > 0.0);
+        let bbox_delta = body["bbox_delta_mm"].as_array().unwrap();
+        assert!((bbox_delta[0].as_f64().unwrap() - 8.0).abs() < 0.2);
+
+        let shifted = body["shifted_faces"].as_array().unwrap();
+        assert!(
+            shifted
+                .iter()
+                .any(|f| f.as_str() == Some("housing.mounts[left]")),
+            "expected housing.mounts[left] in shifted_faces: {shifted:?}"
+        );
+        let bore_drifts = body["bore_drifts"].as_array().unwrap();
+        assert!(
+            bore_drifts
+                .iter()
+                .any(|b| b["face_path"] == "housing.mounts[left]"
+                    && (b["center_shift_mm"].as_f64().unwrap() - 4.0).abs() < 0.05),
+            "expected 4.0 mm bore shift for pitch 54 -> 62: {bore_drifts:?}"
+        );
+        assert!(diff_png.is_file());
+        let png_bytes = std::fs::read(&diff_png).unwrap();
+        assert_eq!(&png_bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        let _ = std::fs::remove_file(&diff_png);
+    }
+
+    #[test]
+    fn mcp_render_and_notes_roundtrip_over_serve_io() {
+        let model_path = temp_path("sample.parts");
+        std::fs::write(&model_path, parts_lang::sample_bearing_block_source()).unwrap();
+        let render_png = temp_path("quad.png");
+
+        let batch = format!(
+            "{}\n{}\n{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "parts_render",
+                    "arguments": {
+                        "file": model_path.display().to_string(),
+                        "views": "quad",
+                        "dfm": true,
+                        "theme": "latte",
+                        "out": render_png.display().to_string()
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "parts_notes",
+                    "arguments": {
+                        "file": model_path.display().to_string(),
+                        "action": "add",
+                        "face": "housing.seat",
+                        "text": "Verify bearing press clearance",
+                        "author": "mcp-test"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "tools/call",
+                "params": {
+                    "name": "parts_notes",
+                    "arguments": {
+                        "file": model_path.display().to_string(),
+                        "action": "list"
+                    }
+                }
+            }),
+        );
+
+        let mut out_buf = Vec::new();
+        let code = serve_io(Cursor::new(batch.as_bytes()), &mut out_buf);
+        assert_eq!(code, 0);
+
+        let out_str = String::from_utf8(out_buf).unwrap();
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        let r0: Value = serde_json::from_str(lines[0]).unwrap();
+        let (render_body, is_err) = extract_tool_json(&r0);
+        assert!(!is_err);
+        assert_eq!(render_body["views"], "quad");
+        assert_eq!(render_body["mode"], "dfm");
+        assert!(render_png.is_file());
+
+        let r1: Value = serde_json::from_str(lines[1]).unwrap();
+        let (add_body, is_err) = extract_tool_json(&r1);
+        assert!(!is_err);
+        assert_eq!(add_body["persisted"], true);
+        assert_eq!(add_body["pin"]["face"], "housing.seat");
+
+        let r2: Value = serde_json::from_str(lines[2]).unwrap();
+        let (list_body, is_err) = extract_tool_json(&r2);
+        assert!(!is_err);
+        let pins = list_body["pins"].as_array().unwrap();
+        assert!(pins.iter().any(|p| p["text"] == "Verify bearing press clearance"));
+
+        let _ = std::fs::remove_file(&render_png);
+        let _ = std::fs::remove_file(model_path.with_extension("view.toml"));
+        let _ = std::fs::remove_file(&model_path);
+    }
+}

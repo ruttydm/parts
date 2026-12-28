@@ -904,4 +904,128 @@ mod tests {
             "compositor frame must contain shaded 3D viewport pixels"
         );
     }
+
+    #[test]
+    fn headless_spatial_diff_renders_emerald_crimson_and_amber() {
+        let mut mesh = SceneMesh {
+            name: "test_spatial_diff_tags".into(),
+            bounds: Aabb::EMPTY,
+            watertight: true,
+            ..Default::default()
+        };
+
+        // Four side-by-side front-facing panels (same base color so only SpatialDiff shader decides hue):
+        // Unchanged (neutral), Added (emerald), Removed (crimson), Shifted (warm amber).
+        let panels = [
+            (-46.0f32, -26.0f32, 1u32, DiffTag::Unchanged),
+            (-22.0f32, -2.0f32, 2u32, DiffTag::Added),
+            (2.0f32, 22.0f32, 3u32, DiffTag::Removed),
+            (26.0f32, 46.0f32, 4u32, DiffTag::Shifted),
+        ];
+        for (x0, x1, face_id, tag) in panels {
+            push_quad(
+                &mut mesh,
+                [
+                    [x0, -8.0, 4.0],
+                    [x1, -8.0, 4.0],
+                    [x1, -8.0, 34.0],
+                    [x0, -8.0, 34.0],
+                ],
+                QuadMeta {
+                    normal: [0.0, -1.0, 0.0],
+                    color: [0.55, 0.55, 0.55],
+                    face_id,
+                    part_id: 1,
+                    overhang_deg: 0.0,
+                    diff_tag: tag.as_f32(),
+                },
+            );
+        }
+
+        mesh.parts.push(PartInstance {
+            part_id: 1,
+            name: "diff_panels".into(),
+            label: "Diff Panels".into(),
+            material: "PETG".into(),
+            kind: PartKind::Printed,
+            color: [0.55, 0.55, 0.55],
+            explode_dir: Vec3::ZERO,
+            mass_g: 10.0,
+            volume_mm3: 5000.0,
+            bounds: mesh.bounds,
+            watertight: true,
+            visible: true,
+        });
+
+        for (label, bg_color) in [
+            ("dark", [0.10, 0.11, 0.13, 1.0]),
+            ("light", [0.93, 0.94, 0.96, 1.0]),
+        ] {
+            let opts = HeadlessRenderOpts {
+                width: 400,
+                height: 240,
+                quad: false,
+                preset: ViewPreset::Front,
+                mode: RenderMode::SpatialDiff,
+                bg_color,
+                ..Default::default()
+            };
+            let (w, h, rgba) = render_mesh_rgba(&mesh, &opts).expect("spatial diff render succeeds");
+            assert_eq!((w, h), (400, 240));
+
+            let mut emerald_px = 0usize;
+            let mut crimson_px = 0usize;
+            let mut amber_px = 0usize;
+            let mut neutral_panel_px = 0usize;
+
+            // Restrict vertical scan to the panel band (middle of the frame, avoiding bottom-left triad).
+            let y_lo = h / 4;
+            let y_hi = (h * 3) / 4;
+            for y in y_lo..y_hi {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
+                    if g > r.saturating_add(60) && g > b.saturating_add(40) && g > 120 {
+                        emerald_px += 1;
+                    } else if r > g.saturating_add(80)
+                        && r > b.saturating_add(80)
+                        && (g as i32 - b as i32).abs() < 35
+                        && r > 140
+                    {
+                        crimson_px += 1;
+                    } else if r > g.saturating_add(25)
+                        && g > b.saturating_add(50)
+                        && r > 150
+                        && g > 95
+                        && b < 110
+                    {
+                        amber_px += 1;
+                    } else if x < w / 3
+                        && (r as i32 - g as i32).abs() < 20
+                        && (g as i32 - b as i32).abs() < 20
+                        && (80..=215).contains(&r)
+                    {
+                        neutral_panel_px += 1;
+                    }
+                }
+            }
+
+            assert!(
+                emerald_px > 400,
+                "[{label}] expected >400 emerald Added pixels, got {emerald_px}"
+            );
+            assert!(
+                crimson_px > 400,
+                "[{label}] expected >400 crimson Removed pixels, got {crimson_px}"
+            );
+            assert!(
+                amber_px > 400,
+                "[{label}] expected >400 warm amber Shifted pixels, got {amber_px}"
+            );
+            assert!(
+                neutral_panel_px > 400,
+                "[{label}] expected >400 calm neutral Unchanged pixels, got {neutral_panel_px}"
+            );
+        }
+    }
 }

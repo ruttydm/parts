@@ -167,12 +167,17 @@ impl Seed {
         let text_muted = ink(blend(bg, fg, 0.70), 5.6);
         let text_dim = ink(blend(bg, fg, 0.54), 4.5);
 
-        let pass = ink(self.pass, 4.6);
-        let warn = ink(self.warn, 4.6);
-        let fail = ink(self.fail, 4.6);
+        let soft = |c: Color| blend(bg, c, if is_dark { 0.15 } else { 0.11 });
+        // Proof inks also sit on their own tint: result pills, diff rows, the error banner.
+        let proof = |c: Color| {
+            let c = ink(c, 4.6);
+            ensure_contrast(c, soft(c), 4.7, is_dark)
+        };
+        let pass = proof(self.pass);
+        let warn = proof(self.warn);
+        let fail = proof(self.fail);
         let info = ink(self.info, 4.6);
         let accent_ink = ink(self.accent, 4.6);
-        let soft = |c: Color| blend(bg, c, if is_dark { 0.15 } else { 0.11 });
 
         let dark_ink = blend(self.accent, Color::BLACK, 0.86);
         let on_accent = if contrast_ratio(Color::WHITE, self.accent) >= 4.5 {
@@ -554,6 +559,21 @@ mod tests {
                     assert!(
                         ratio >= 4.45,
                         "{}: {ink_name} on {ground_name} is only {ratio:.2}:1",
+                        p.name
+                    );
+                }
+            }
+            for (name, soft, ink) in [
+                ("pass", p.pass_soft, p.pass),
+                ("warn", p.warn_soft, p.warn),
+                ("fail", p.fail_soft, p.fail),
+            ] {
+                for (ink_name, ink) in [(name, ink), ("text", p.text), ("text_muted", p.text_muted)]
+                {
+                    let ratio = contrast_ratio(ink, soft);
+                    assert!(
+                        ratio >= 4.5,
+                        "{}: {ink_name} on the {name} tint is only {ratio:.2}:1",
                         p.name
                     );
                 }

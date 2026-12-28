@@ -9,7 +9,7 @@
 //! - measurements are never cut off with an ellipsis: they shorten to their leading quantity or
 //!   wrap.
 
-use crate::state::{AppState, Tab};
+use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, Tab};
 use crate::theme::{Palette, blend};
 use parts_fab::SliceSegment;
 use parts_geom::{Aabb, DiffTag, FaceMeta, PartKind, SurfaceKind};
@@ -18,12 +18,14 @@ use parts_proof::{CheckItem, DiagnosticCode, Severity};
 use parts_view::{RenderMode, SectionAxis, VIEWPORT_SLOT, ViewPreset};
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, FillRule, Key, KeyEvent, LineCap, LineJoin, Path, Phase,
-    PointerButton, PointerEvent, ScrollSpec, Shape, Span, StrokeStyle, TextStyle, Tx, WheelEvent,
-    canvas, canvas_with, col, el, row, text,
+    PointerButton, PointerEvent, ScrollSpec, Shape, Span, SpanBox, StrokeStyle, TextStyle, Tx,
+    WheelEvent, canvas, canvas_with, col, el, row, text,
 };
 use std::collections::HashMap;
+use std::ops::Range;
 
 const TITLE: TextStyle = TextStyle::new(13.0, 600.0).tracking(-0.1);
+const TITLE_SMALL: TextStyle = TextStyle::new(12.0, 600.0);
 const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
 const BODY: TextStyle = TextStyle::new(12.0, 400.0);
 const META: TextStyle = TextStyle::new(11.0, 400.0);
@@ -42,7 +44,10 @@ const READOUT: TextStyle = TextStyle::new(24.0, 500.0)
     .features("'tnum' 1");
 const MONO: TextStyle = TextStyle::new(11.0, 400.0).mono().features("'tnum' 1");
 const MONO_SMALL: TextStyle = TextStyle::new(10.5, 400.0).mono().features("'tnum' 1");
-const CODE: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(21.0);
+const CODE_LINE_H: f32 = 21.0;
+const CODE: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(CODE_LINE_H);
+/// Where diff text starts, after two line-number columns and the sign.
+const DIFF_TEXT_X: f32 = 94.0;
 
 const TOP_BAR_H: f32 = 42.0;
 const STATUS_BAR_H: f32 = 26.0;
@@ -133,6 +138,10 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 s.set_render_mode(next);
                 true
             }
+            "c" | "C" if s.tab == Tab::Code => {
+                s.toggle_code_diff();
+                true
+            }
             "c" | "C" => {
                 let next = if s.render_mode() == RenderMode::SpatialDiff {
                     RenderMode::Shaded
@@ -173,7 +182,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let mut content = col().grow(1.0).min_w(0.0).min_h(0.0).fill(p.bg);
     if let Some(err) = &s.source_error {
-        content = content.child(error_strip(err, p));
+        content = content.child(error_strip(s, err, p));
     }
     content = content.child(body);
 
@@ -194,28 +203,94 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(status_bar(s, p))
 }
 
-fn error_strip(err: &str, p: &Palette) -> El {
-    row()
+/// The source stopped building. The solid on screen is still the last good one, so this says both
+/// things at once and stays out of the way of the model.
+fn error_strip(s: &AppState, err: &str, p: &Palette) -> El {
+    let error = SourceError::read(err);
+    let title = match error.line {
+        Some(line) => format!("Line {line} does not build"),
+        None => "This file does not build".to_string(),
+    };
+    let shown = if s.mesh.vertices.is_empty() {
+        "Nothing to show yet"
+    } else {
+        "Showing the last good solid"
+    };
+    let code = error.code.unwrap_or_default();
+    let detail = format!("{code} {}", error.message).trim_start().to_string();
+
+    let mut strip = row()
         .key("syntax_error_strip")
         .w_full()
         .px(20.0)
-        .py(9.0)
+        .py(10.0)
         .gap(10.0)
         .items_start()
         .fill(p.fail_soft)
-        .child(glyph(Glyph::Fail, 14.0, p.fail))
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.fail.alpha(0.28))
+        .child(el().pt(1.0).child(glyph(Glyph::Fail, 14.0, p.fail)))
         .child(
             col()
                 .grow(1.0)
+                .w(0.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(3.0)
                 .child(
-                    text("Showing the last good solid")
-                        .font(LABEL)
-                        .color(p.text),
+                    row()
+                        .gap(10.0)
+                        .items_baseline()
+                        .child(text(title).font(TITLE_SMALL).color(p.text))
+                        .child(text(shown).font(META).color(p.text_muted)),
                 )
-                .child(text(err).font(MONO).color(p.fail).wrap_anywhere()),
-        )
+                .child(
+                    text(detail)
+                        .font(MONO.lh(16.0))
+                        .color(p.text)
+                        .spans(vec![Span::new(0, code.len()).color(p.fail)])
+                        .wrap_anywhere(),
+                ),
+        );
+    // The Code tab has the same button in its header.
+    if s.doc.source_path.is_some() && s.tab != Tab::Code {
+        strip = strip.child(open_editor_button("error_open_editor", true, p));
+    }
+    strip
+}
+
+/// An engine message such as `#UNIT! line 2: missing physical unit`, taken apart.
+#[derive(Debug, PartialEq, Eq)]
+struct SourceError<'a> {
+    code: Option<&'a str>,
+    line: Option<usize>,
+    message: &'a str,
+}
+
+impl<'a> SourceError<'a> {
+    fn read(raw: &'a str) -> Self {
+        let raw = raw.trim();
+        let (code, rest) = match raw.split_once(' ') {
+            Some((word, rest)) if word.starts_with('#') && word.ends_with('!') => {
+                (Some(word), rest.trim_start())
+            }
+            _ => (None, raw),
+        };
+        let numbered = rest
+            .strip_prefix("line ")
+            .and_then(|tail| tail.split_once(": "))
+            .and_then(|(line, message)| Some((line.parse().ok()?, message)));
+        match numbered {
+            Some((line, message)) => Self {
+                code,
+                line: Some(line),
+                message,
+            },
+            None => Self {
+                code,
+                line: None,
+                message: rest,
+            },
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -241,13 +316,7 @@ fn top_bar(s: &AppState, p: &Palette) -> El {
                 .shrink(),
         );
 
-    let mut tabs = row()
-        .key("tab_strip")
-        .gap(2.0)
-        .padding(2.0)
-        .radius(p.rounded(1.25))
-        .continuous_corners()
-        .fill(p.surface);
+    let mut tabs = segmented("tab_strip", p);
     for (idx, tab) in Tab::ALL.into_iter().enumerate() {
         let active = s.tab == tab;
         tabs = tabs.child(
@@ -361,8 +430,8 @@ fn sidebar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .scroll_edge_fade(18.0)
         .px(8.0)
         .pt(6.0)
-        .pb(10.0)
-        .gap(14.0)
+        .pb(8.0)
+        .gap(12.0)
         .child(models_section(s, p))
         .child(parts_section(s, p))
         .child(checks_section(s, p, frame))
@@ -388,6 +457,10 @@ fn models_section(s: &AppState, p: &Palette) -> El {
             "PETG Desk Cable Clip".to_string(),
             "cable-clip.parts".to_string(),
         ),
+        (
+            "ESP32 Sensor Enclosure".to_string(),
+            "electronics-enclosure.parts".to_string(),
+        ),
     ];
     if let Some(ext) = &s.external_path {
         let name = ext
@@ -402,7 +475,7 @@ fn models_section(s: &AppState, p: &Palette) -> El {
         let active = s.active_sample == idx;
         sec = sec.child(
             list_row(format!("model_pick_{idx}"), active, p)
-                .py(5.0)
+                .py(4.0)
                 .on_press(move |st: &mut AppState| st.switch_model(idx))
                 .child(
                     col()
@@ -430,39 +503,92 @@ fn parts_section(s: &AppState, p: &Palette) -> El {
     if s.mesh.parts.is_empty() {
         return sec.child(empty_note("No solid loaded", p));
     }
-    for (idx, part) in s.mesh.parts.iter().enumerate() {
-        let hidden = s.is_part_hidden(idx);
-        let kind = match (&part.kind, hidden) {
+    for members in part_rows(s) {
+        let first = &s.mesh.parts[members[0]];
+        let hidden = members.iter().all(|&i| s.is_part_hidden(i));
+        let kind = match (&first.kind, hidden) {
             (_, true) => "Hidden",
             (PartKind::Printed, _) => "Print",
             (PartKind::Bought { .. }, _) => "Buy",
         };
         let ink = if hidden { p.text_dim } else { p.text };
+        let count = members.len();
+        let mass: f32 = members.iter().map(|&i| s.mesh.parts[i].mass_g).sum();
+        let verb = if hidden { "Show" } else { "Hide" };
+
+        let mut name = row().grow(1.0).min_w(0.0).gap(6.0).items_baseline().child(
+            text(part_row_name(s, &members))
+                .font(BODY)
+                .color(ink)
+                .truncate_middle()
+                .shrink(),
+        );
+        if count > 1 {
+            name = name.child(text(format!("×{count}")).font(META_NUM).color(p.text_dim));
+        }
         sec = sec.child(
-            list_row(format!("part_row_{idx}"), false, p)
-                .h(24.0)
-                .help(if hidden { "Show part" } else { "Hide part" })
-                .on_press(move |st: &mut AppState| st.toggle_part_visibility(idx))
-                .child(part_dot(part.color, hidden, p))
+            list_row(format!("part_row_{}", members[0]), false, p)
+                .h(22.0)
+                .help(if count > 1 {
+                    format!("{verb} all {count}: {}", first.label)
+                } else {
+                    format!("{verb} part")
+                })
+                .child(part_dot(first.color, hidden, p))
                 .child(
-                    text(&part.name)
-                        .font(BODY)
-                        .color(ink)
-                        .truncate_middle()
+                    row()
                         .grow(1.0)
-                        .shrink(),
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .items_baseline()
+                        .child(name)
+                        .child(text(kind).font(META).color(p.text_dim))
+                        .child(
+                            text(format!("{mass:.1} g"))
+                                .w(46.0)
+                                .align(Align::End)
+                                .font(MONO_SMALL)
+                                .color(p.text_muted),
+                        ),
                 )
-                .child(text(kind).font(META).color(p.text_dim))
-                .child(
-                    text(format!("{:.1} g", part.mass_g))
-                        .w(46.0)
-                        .align(Align::End)
-                        .font(MONO_SMALL)
-                        .color(p.text_muted),
-                ),
+                .on_press(move |st: &mut AppState| st.toggle_parts_visibility(&members)),
         );
     }
     sec
+}
+
+/// Part indices, one entry per sidebar row: identical bought hardware shares a row, because four
+/// of the same screw are one line on the bill of materials and one decision in the viewport.
+fn part_rows(s: &AppState) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut by_sku: HashMap<&str, usize> = HashMap::new();
+    for (idx, part) in s.mesh.parts.iter().enumerate() {
+        if let PartKind::Bought { sku } = &part.kind {
+            if let Some(&at) = by_sku.get(sku.as_str()) {
+                rows[at].push(idx);
+                continue;
+            }
+            by_sku.insert(sku, rows.len());
+        }
+        rows.push(vec![idx]);
+    }
+    rows
+}
+
+/// A lone part keeps its own name; a group takes the name its `buy` line declares.
+fn part_row_name(s: &AppState, members: &[usize]) -> String {
+    let first = &s.mesh.parts[members[0]];
+    let PartKind::Bought { sku } = &first.kind else {
+        return first.name.clone();
+    };
+    if members.len() == 1 {
+        return first.name.clone();
+    }
+    let mut declared = s.doc.bought.iter().filter(|b| b.sku == *sku);
+    match (declared.next(), declared.next()) {
+        (Some(only), None) => only.name.clone(),
+        _ => first.label.clone(),
+    }
 }
 
 fn part_dot(color: [f32; 3], hidden: bool, p: &Palette) -> El {
@@ -538,7 +664,7 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
 
         sec = sec.child(
             list_row(format!("check_row_{idx}"), false, p)
-                .py(if passed { 4.0 } else { 5.0 })
+                .py(if passed { 3.5 } else { 4.0 })
                 .items_start()
                 .help(chk.title.clone())
                 .on_press(move |st: &mut AppState| match &face {
@@ -591,7 +717,7 @@ fn pins_section(s: &AppState, p: &Palette) -> El {
         let selected = selected_path == Some(pin.face.as_str());
         sec = sec.child(
             list_row(format!("pin_row_{idx}"), selected, p)
-                .py(5.0)
+                .py(4.0)
                 .items_start()
                 .on_press(move |st: &mut AppState| {
                     st.select_face_by_path(&face);
@@ -757,7 +883,7 @@ fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
         .min_h(0.0)
         .min_w(0.0)
         .child(
-            viewport_stage(s, p, true)
+            viewport_stage(s, p, frame, true)
                 .child(tool_dock(s, p))
                 .child(camera_dock(p)),
         )
@@ -896,7 +1022,7 @@ fn camera_dock(p: &Palette) -> El {
 }
 
 /// The shared 3D viewport. `inspect` adds what only the View tab needs: pins and the face sheet.
-fn viewport_stage(s: &AppState, p: &Palette, inspect: bool) -> El {
+fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> El {
     let surface = rune::effect(VIEWPORT_SLOT)
         .key("cad_viewport")
         .w_full()
@@ -952,7 +1078,7 @@ fn viewport_stage(s: &AppState, p: &Palette, inspect: bool) -> El {
         .clip_rounded(0.0)
         .child(surface);
 
-    if let Some(legend) = mode_legend(s.render_mode(), p) {
+    if let Some(legend) = mode_legend(s, p, frame, inspect) {
         stage = stage.child(legend);
     }
     if !inspect {
@@ -1005,36 +1131,30 @@ fn pin_markers(s: &AppState, p: &Palette) -> Vec<El> {
     out
 }
 
-/// Colour key for the two analysis modes; the shaded view needs none.
-fn mode_legend(mode: RenderMode, p: &Palette) -> Option<El> {
+/// Colour key for the two analysis modes; the shaded view needs none. In the View tab the changes
+/// key also carries the figures behind it. The swatches match the viewport shader.
+fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option<El> {
     let neutral = if p.is_dark {
         Color::srgb_u8(132, 134, 137)
     } else {
         Color::srgb_u8(180, 183, 188)
     };
-    let red = Color::srgb_u8(230, 84, 76);
+    let red = Color::srgb_u8(239, 68, 68);
+    let amber = Color::srgb_u8(245, 158, 11);
+    let mode = s.render_mode();
     let entries: &[(&str, Color)] = match mode {
         RenderMode::Shaded => return None,
-        RenderMode::DfmOverhang => &[
-            ("Under 30°", neutral),
-            ("30–48°", Color::srgb_u8(233, 160, 66)),
-            ("Over 48°", red),
-        ],
+        RenderMode::DfmOverhang => &[("Under 30°", neutral), ("30–48°", amber), ("Over 48°", red)],
         RenderMode::SpatialDiff => &[
             ("Unchanged", neutral),
-            ("Added", Color::srgb_u8(62, 184, 112)),
+            ("Added", Color::srgb_u8(34, 197, 94)),
             ("Removed", red),
+            ("Shifted", amber),
         ],
     };
-    let mut legend = row()
-        .key("mode_legend")
-        .gap(14.0)
-        .px(12.0)
-        .h(30.0)
-        .items_center()
-        .radius(p.rounded(1.5));
+    let mut keys = row().gap(14.0).items_center();
     for (label, color) in entries {
-        legend = legend.child(
+        keys = keys.child(
             row()
                 .gap(6.0)
                 .items_center()
@@ -1042,6 +1162,35 @@ fn mode_legend(mode: RenderMode, p: &Palette) -> Option<El> {
                 .child(text(*label).font(META_STRONG).color(p.text_muted)),
         );
     }
+
+    let figures = (inspect && mode == RenderMode::SpatialDiff).then(|| {
+        text(change_figures(s))
+            .key("change_figures")
+            .font(META_STRONG.features("'tnum' 1"))
+            .color(p.text)
+            .help("IoU: how much of the two solids' volume coincides")
+    });
+    // The figures join the key on one line where the docks leave room, and sit above it elsewhere.
+    let legend = match figures {
+        Some(figures) if frame.content_w() < 1000.0 => col()
+            .px(12.0)
+            .py(8.0)
+            .gap(6.0)
+            .items_center()
+            .child(figures)
+            .child(keys),
+        Some(figures) => row()
+            .h(30.0)
+            .px(12.0)
+            .gap(12.0)
+            .items_center()
+            .child(keys)
+            .child(el().w(1.0).h(14.0).fill(p.border_strong))
+            .child(figures),
+        None => row().h(30.0).px(12.0).items_center().child(keys),
+    }
+    .key("mode_legend")
+    .radius(p.rounded(1.5));
     Some(
         row()
             .key("mode_legend_dock")
@@ -1051,6 +1200,27 @@ fn mode_legend(mode: RenderMode, p: &Palette) -> Option<El> {
             .wheel_passes_below()
             .child(floating(legend, p)),
     )
+}
+
+/// The measured change in a few words: `IoU 93.7% · 2 bores shifted`.
+fn change_figures(s: &AppState) -> String {
+    if !s.has_unsaved_edits() {
+        return "Matches the kept file".to_string();
+    }
+    let Some(report) = &s.changes else {
+        return "No kept solid to compare with".to_string();
+    };
+    let bores = |n: usize| plural(n, "bore", "bores");
+    let mut out = format!("IoU {:.1}%", report.iou * 100.0);
+    match (report.bores_shifted, report.bores_resized) {
+        (0, 0) => {}
+        (n, 0) => out += &format!(" · {n} {} shifted", bores(n)),
+        (0, n) => out += &format!(" · {n} {} resized", bores(n)),
+        (moved, sized) => {
+            out += &format!(" · {moved} {} shifted, {sized} resized", bores(moved));
+        }
+    }
+    out
 }
 
 fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
@@ -1094,13 +1264,30 @@ fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
                 )),
             p,
         ));
+    // Only the Changes view measures faces against the kept file, so only it reports on them.
     let change = match face.diff {
         DiffTag::Added => Some(("Added", p.pass)),
         DiffTag::Removed => Some(("Removed", p.fail)),
+        DiffTag::Shifted => Some(("Shifted", p.warn)),
         DiffTag::Unchanged => None,
     };
-    if let Some((label, ink)) = change {
-        facts = facts.child(fact("Change", text(label).font(META_STRONG).color(ink), p));
+    if let (Some(report), Some((label, ink))) = (&s.changes, change) {
+        let mut value = row()
+            .gap(6.0)
+            .items_baseline()
+            .child(text(label).font(META_STRONG).color(ink));
+        if let Some(drift) = report.drifts.iter().find(|d| d.face_path == face.path) {
+            let resized = drift.new_diameter_mm - drift.old_diameter_mm;
+            value = value.child(quantity(
+                if resized.abs() > 0.005 {
+                    typographic(&format!("Ø {resized:+.2} mm"))
+                } else {
+                    format!("{:.2} mm", drift.center_shift_mm)
+                },
+                p.text,
+            ));
+        }
+        facts = facts.child(fact("Change", value, p));
     }
 
     let sheet = col()
@@ -1296,9 +1483,14 @@ fn param_cell(s: &AppState, idx: usize, p: &Palette) -> El {
 /// something to keep.
 fn param_actions(s: &AppState, p: &Palette) -> El {
     if !s.has_unsaved_edits() {
+        let note = if s.source_error.is_some() {
+            "Last good values"
+        } else {
+            "Matches file"
+        };
         return row()
             .key("param_synced")
-            .child(text("Matches file").font(META).color(p.text_dim));
+            .child(text(note).font(META).color(p.text_dim));
     }
     row()
         .key("param_actions")
@@ -1346,84 +1538,65 @@ fn code_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(face_directory(s, p, frame))
 }
 
+/// Rows brought into view stop this far from the pane's faded edges.
+const REVEAL_MARGIN: f32 = 28.0;
+
 fn source_pane(s: &AppState, p: &Palette, frame: Frame) -> El {
-    let mut lines = col()
-        .key("code_scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(18.0)
-        .pt(4.0)
-        .pb(20.0);
+    let lines = if s.code_show_diff {
+        diff_lines(s, p)
+    } else {
+        source_lines(s, p)
+    };
 
-    for (idx, line) in s.doc.source.lines().enumerate() {
-        let line_no = idx + 1;
-        let trimmed = line.trim_start();
-        let rule = trimmed
-            .starts_with("must ")
-            .then(|| must_result(trimmed, s));
-        let failed = rule
-            .as_ref()
-            .is_some_and(|r| r.severity == Some(Severity::Fail));
+    let note = if s.code_show_diff {
+        let count = |kind| s.code_diff_lines.iter().filter(|l| l.kind == kind).count();
+        row()
+            .gap(6.0)
+            .items_baseline()
+            .child(
+                text(format!("+{}", count(DiffLineKind::Added)))
+                    .font(META_NUM)
+                    .color(p.pass),
+            )
+            .child(
+                text(format!("−{}", count(DiffLineKind::Removed)))
+                    .font(META_NUM)
+                    .color(p.fail),
+            )
+    } else {
+        text(format!("{} lines", s.doc.source.lines().count()))
+            .font(META)
+            .color(p.text_dim)
+    };
 
-        let mut content = row().grow(1.0).min_w(0.0).gap(12.0).items_center().child(
-            text(if line.is_empty() { " " } else { line })
-                .font(CODE)
-                .color(p.text)
-                .spans(tokenize_parts_line(line, p))
-                .wrap_anywhere()
-                .shrink(),
-        );
-        if let Some(rule) = rule {
-            content = content
-                .child(result_pill(rule.severity, p))
-                .child(text(rule.evidence).font(MONO_SMALL).color(p.text_dim));
-        } else if let Some(spec) = s
-            .doc
-            .params
-            .iter()
-            .find(|spec| is_param_line(trimmed, &spec.name) && s.is_param_modified(&spec.name))
-        {
-            content = content.child(
-                text(format!(
-                    "now {:.2} {}",
-                    s.param_value(&spec.name),
-                    spec.unit
-                ))
-                .font(MONO_SMALL)
-                .color(p.accent_ink),
-            );
-        }
-
-        lines = lines.child(
-            row()
-                .key(format!("code_ln_{line_no}"))
-                .w_full()
-                .pr(16.0)
-                .gap(16.0)
-                .items_start()
-                .fill(if failed {
-                    p.fail_soft.alpha(0.6)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(
-                    text(line_no.to_string())
-                        .w(36.0)
-                        .align(Align::End)
-                        .font(CODE)
-                        .color(if failed {
-                            p.fail
-                        } else {
-                            p.text_dim.alpha(0.7)
-                        }),
-                )
-                .child(content),
-        );
+    let segment = |key: &'static str, label: &'static str, diff: bool| {
+        let active = s.code_show_diff == diff;
+        pill_button(key, active, p)
+            .h(23.0)
+            .px(10.0)
+            .gap(6.0)
+            .on_press(move |st: &mut AppState| st.show_code_diff(diff))
+            .child(
+                text(label)
+                    .font(META_STRONG)
+                    .color(if active { p.text } else { p.text_muted }),
+            )
+    };
+    let mut changes = segment("code_diff_toggle", "Changes", true)
+        .help("Unsaved edits, or changes since the last commit (C)");
+    if s.has_unsaved_edits() {
+        changes = changes.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
     }
+    let actions = row()
+        .gap(8.0)
+        .items_center()
+        .child(
+            segmented("code_view_switch", p)
+                .child(segment("code_source_toggle", "Source", false))
+                .child(changes),
+        )
+        .child(open_editor_button("code_open_editor", !frame.compact, p));
 
-    let count = s.doc.source.lines().count();
     col()
         .key("code_source_pane")
         .w(0.0)
@@ -1433,13 +1606,343 @@ fn source_pane(s: &AppState, p: &Palette, frame: Frame) -> El {
         .h_full()
         .child(pane_header(
             row()
-                .gap(10.0)
+                .gap(8.0)
+                .min_w(0.0)
+                .shrink()
                 .items_baseline()
-                .child(text(s.display_filename()).font(TITLE).color(p.text))
-                .child(text("Read-only").font(META).color(p.text_dim)),
-            text(format!("{count} lines")).font(META).color(p.text_dim),
+                .child(
+                    text(s.display_filename())
+                        .font(TITLE)
+                        .color(p.text)
+                        .truncate()
+                        .shrink(),
+                )
+                .child(note),
+            actions,
         ))
         .child(lines)
+}
+
+fn code_scroller(key: &'static str) -> El {
+    col()
+        .key(key)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(18.0)
+        .scroll_margin(REVEAL_MARGIN)
+        .pt(4.0)
+        .pb(20.0)
+}
+
+/// Marks the line that defines the selected face: a thin accent edge on a barely lifted row.
+fn code_highlight(line: El, on: bool, p: &Palette) -> El {
+    if on {
+        line.border_sides([0.0, 0.0, 0.0, 2.0], p.accent)
+    } else {
+        line
+    }
+}
+
+fn source_lines(s: &AppState, p: &Palette) -> El {
+    let mut lines = code_scroller("code_scroll")
+        .on_mount(|st: &mut AppState, tx: &mut Tx| reveal_code_line(st, tx, false));
+    for (idx, line) in s.doc.source.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim_start();
+        let rule = trimmed
+            .starts_with("must ")
+            .then(|| must_result(trimmed, s));
+        let failed = rule
+            .as_ref()
+            .is_some_and(|r| r.severity == Some(Severity::Fail));
+        let highlighted = s.highlighted_code_line == Some(line_no);
+
+        // The note after a statement stays on its line when both fit whole, and otherwise drops
+        // to a line of its own under the statement, still at the code margin.
+        let mut content = row()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0)
+            .flex_wrap()
+            .gaps(0.0, 12.0)
+            .child(
+                text(if line.is_empty() { " " } else { line })
+                    .font(CODE)
+                    .color(p.text)
+                    .spans(tokenize_parts_line(line, p))
+                    .wrap_anywhere()
+                    .shrink(),
+            );
+        if let Some(rule) = rule {
+            content = content.child(
+                row()
+                    .h(CODE_LINE_H)
+                    .gap(10.0)
+                    .items_center()
+                    .child(result_pill(rule.severity, p))
+                    .child(text(rule.evidence).font(MONO_SMALL).color(p.text_muted)),
+            );
+        } else if let Some(spec) = s
+            .doc
+            .params
+            .iter()
+            .find(|spec| is_param_line(trimmed, &spec.name) && s.is_param_modified(&spec.name))
+        {
+            content = content.child(
+                row().h(CODE_LINE_H).items_center().child(
+                    text(format!(
+                        "now {:.2} {}",
+                        s.param_value(&spec.name),
+                        spec.unit
+                    ))
+                    .font(MONO_SMALL)
+                    .color(p.accent_ink),
+                ),
+            );
+        }
+
+        let ground = if failed {
+            p.fail_soft.alpha(0.6)
+        } else if highlighted {
+            p.surface
+        } else {
+            Color::TRANSPARENT
+        };
+        let number = if failed {
+            p.fail
+        } else if highlighted {
+            p.text
+        } else {
+            p.text_dim.alpha(0.7)
+        };
+        let line = row()
+            .key(format!("code_ln_{line_no}"))
+            .w_full()
+            .pr(8.0)
+            .gap(16.0)
+            .items_start()
+            .fill(ground)
+            .hover(p.text.alpha(0.025))
+            .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                st.select_code_line(line_no);
+                reveal_face_row(st, tx, true);
+            })
+            .child(
+                text(line_no.to_string())
+                    .w(36.0)
+                    .align(Align::End)
+                    .font(CODE)
+                    .color(number),
+            )
+            .child(content);
+        lines = lines.child(code_highlight(line, highlighted, p));
+    }
+    lines
+}
+
+/// Unified diff with both line numbers. Tints mark whole lines; a stronger one marks the few
+/// characters that really changed, which for a kept slider is a single number.
+fn diff_lines(s: &AppState, p: &Palette) -> El {
+    let mut lines = code_scroller("code_diff_scroll");
+    if s.code_diff_lines.is_empty() {
+        let note = match s.code_diff_base {
+            CodeDiffBase::KeptFile => {
+                "No unsaved edits, and no commit of this file to compare with."
+            }
+            CodeDiffBase::GitHead => "No unsaved or uncommitted changes.",
+        };
+        return lines.child(empty_note(note, p).px(20.0));
+    }
+    lines = lines.child(
+        text(match s.code_diff_base {
+            CodeDiffBase::KeptFile => "Unsaved edits against the kept file",
+            CodeDiffBase::GitHead => "Kept file against the last commit",
+        })
+        .font(META)
+        .color(p.text_dim)
+        .px(20.0)
+        .pb(8.0),
+    );
+
+    // Dim syntax ink is tuned for the plain canvas; tinted rows need one step more.
+    let on_tint = Palette {
+        text_dim: p.text_muted,
+        ..p.clone()
+    };
+    let edits = edited_ranges(&s.code_diff_lines);
+    for (idx, line) in s.code_diff_lines.iter().enumerate() {
+        if line.kind == DiffLineKind::HunkHeader {
+            lines = lines.child(
+                row()
+                    .key(format!("code_diff_ln_{idx}"))
+                    .w_full()
+                    .h(24.0)
+                    .mt(if idx == 0 { 0.0 } else { 10.0 })
+                    .pl(DIFF_TEXT_X)
+                    .items_center()
+                    .fill(p.surface)
+                    .child(text(&line.text).font(MONO_SMALL).color(p.text_dim)),
+            );
+            continue;
+        }
+        let (sign, ground, ink, syntax) = match line.kind {
+            DiffLineKind::Added => ("+", p.pass_soft, p.pass, &on_tint),
+            DiffLineKind::Removed => ("−", p.fail_soft, p.fail, &on_tint),
+            _ => ("", Color::TRANSPARENT, p.text_dim, p),
+        };
+        let number = |n: Option<usize>, width: f32| {
+            text(n.map(|n| n.to_string()).unwrap_or_default())
+                .w(width)
+                .align(Align::End)
+                .font(CODE)
+                .color(syntax.text_dim)
+        };
+        let mut code = text(if line.text.is_empty() {
+            " "
+        } else {
+            &line.text
+        })
+        .font(CODE)
+        .color(p.text)
+        .spans(tokenize_parts_line(&line.text, syntax))
+        .wrap_anywhere()
+        .grow(1.0)
+        .w(0.0);
+        if let Some(range) = &edits[idx] {
+            code = code.span_box(range.clone(), SpanBox::new().bg(ink.alpha(0.24)));
+        }
+        let mut item = row()
+            .key(format!("code_diff_ln_{idx}"))
+            .w_full()
+            .pr(16.0)
+            .items_start()
+            .fill(ground)
+            .child(number(line.old_line, 36.0))
+            .child(number(line.new_line, 32.0))
+            .child(
+                text(sign)
+                    .w(DIFF_TEXT_X - 68.0)
+                    .align(Align::Center)
+                    .font(CODE)
+                    .color(ink),
+            )
+            .child(code);
+        if let Some(new_line) = line.new_line {
+            item =
+                item.hover(p.text.alpha(0.025))
+                    .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                        st.select_code_line(new_line);
+                        reveal_face_row(st, tx, true);
+                    });
+        }
+        let highlighted = line.new_line.is_some() && line.new_line == s.highlighted_code_line;
+        lines = lines.child(code_highlight(item, highlighted, p));
+    }
+    lines
+}
+
+/// For each diff line, the bytes that differ from the line it replaced or was replaced by. `None`
+/// for context, for lines without a counterpart, and for pairs too different to compare.
+fn edited_ranges(lines: &[CodeDiffLine]) -> Vec<Option<Range<usize>>> {
+    let mut out = vec![None; lines.len()];
+    let run = |from: usize, kind: DiffLineKind| {
+        lines[from..].iter().take_while(|l| l.kind == kind).count()
+    };
+    let mut at = 0;
+    while at < lines.len() {
+        let removed = run(at, DiffLineKind::Removed);
+        if removed == 0 {
+            at += 1;
+            continue;
+        }
+        let added = run(at + removed, DiffLineKind::Added);
+        if added == removed {
+            for (old, new) in (at..at + removed).zip(at + removed..at + removed + added) {
+                if let Some((was, is)) = edited_range(&lines[old].text, &lines[new].text) {
+                    out[old] = Some(was);
+                    out[new] = Some(is);
+                }
+            }
+        }
+        at += removed + added;
+    }
+    out
+}
+
+/// The differing middle of two lines, widened to whole words and numbers.
+fn edited_range(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+    let head: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let tail: usize = old[head..]
+        .chars()
+        .rev()
+        .zip(new[head..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let widen = |line: &str| {
+        let word_before: usize = line[..head]
+            .chars()
+            .rev()
+            .take_while(|c| in_word(*c))
+            .map(char::len_utf8)
+            .sum();
+        let end = line.len() - tail;
+        let word_after: usize = line[end..]
+            .chars()
+            .take_while(|c| in_word(*c))
+            .map(char::len_utf8)
+            .sum();
+        head - word_before..end + word_after
+    };
+    let (was, is) = (widen(old), widen(new));
+    let small = |range: &Range<usize>, line: &str| {
+        !range.is_empty() && range.len() * 2 <= line.trim().len()
+    };
+    (small(&was, old) && small(&is, new)).then_some((was, is))
+}
+
+/// Brings the line behind the selection into view, leaving the changes list if it is not there.
+fn reveal_code_line(s: &mut AppState, tx: &mut Tx, glide: bool) {
+    let Some(line) = s.highlighted_code_line else {
+        return;
+    };
+    let mut target = ("code_scroll", format!("code_ln_{line}"));
+    if s.code_show_diff {
+        match s
+            .code_diff_lines
+            .iter()
+            .position(|l| l.new_line == Some(line))
+        {
+            Some(idx) => target = ("code_diff_scroll", format!("code_diff_ln_{idx}")),
+            None => s.show_code_diff(false),
+        }
+    }
+    reveal(tx, target, glide);
+}
+
+fn reveal_face_row(s: &mut AppState, tx: &mut Tx, glide: bool) {
+    let row = s
+        .selected_face
+        .and_then(|id| s.mesh.faces.iter().position(|f| f.face_id == id));
+    if let Some(idx) = row {
+        reveal(tx, ("face_dir_scroll", format!("face_dir_{idx}")), glide);
+    }
+}
+
+fn reveal(tx: &mut Tx, (pane, row): (&'static str, String), glide: bool) {
+    if glide {
+        tx.scroll_center_unless_visible_in(pane, row);
+    } else {
+        tx.scroll_center_unless_visible_in_instant(pane, row);
+    }
 }
 
 fn face_directory(s: &AppState, p: &Palette, frame: Frame) -> El {
@@ -1472,6 +1975,8 @@ fn face_directory(s: &AppState, p: &Palette, frame: Frame) -> El {
         .w_full()
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
+        .scroll_margin(REVEAL_MARGIN)
+        .on_mount(|st: &mut AppState, tx: &mut Tx| reveal_face_row(st, tx, false))
         .px(12.0)
         .pb(16.0)
         .gap(1.0);
@@ -1488,9 +1993,9 @@ fn face_directory(s: &AppState, p: &Palette, frame: Frame) -> El {
         let mut item = list_row(format!("face_dir_{idx}"), selected, p)
             .h(26.0)
             .gap(12.0)
-            .on_press(move |st: &mut AppState| {
+            .on_press(move |st: &mut AppState, tx: &mut Tx| {
                 st.select_face(Some(face_id));
-                st.tab = Tab::View;
+                reveal_code_line(st, tx, true);
             })
             .child(face_path(&face.path, p).grow(1.0).shrink());
         if show_surface {
@@ -1529,10 +2034,22 @@ fn face_directory(s: &AppState, p: &Palette, frame: Frame) -> El {
         .h_full()
         .fill(p.sidebar)
         .child(pane_header(
-            text("Named faces").font(TITLE).color(p.text),
-            text(s.mesh.faces.len().to_string())
-                .font(META)
-                .color(p.text_dim),
+            row()
+                .gap(8.0)
+                .items_baseline()
+                .child(text("Named faces").font(TITLE).color(p.text))
+                .child(
+                    text(s.mesh.faces.len().to_string())
+                        .font(META_NUM)
+                        .color(p.text_dim),
+                ),
+            if s.selected_face.is_some() {
+                ghost_button("face_dir_show_3d", p)
+                    .on_press(|st: &mut AppState| st.tab = Tab::View)
+                    .child(text("Show in 3D").font(META_STRONG).color(p.text_muted))
+            } else {
+                el()
+            },
         ))
         .child(header)
         .child(list)
@@ -1771,7 +2288,7 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .h_full()
-                        .child(viewport_stage(s, p, false)),
+                        .child(viewport_stage(s, p, frame, false)),
                 )
                 .child(test_bench(s, p).w(bench_w)),
         )
@@ -2957,6 +3474,37 @@ fn quiet(content: El, p: &Palette) -> El {
         .press(p.text.alpha(0.10))
 }
 
+/// Header action: a hairline outline, so it reads as a button beside plain text at rest.
+fn ghost_button(key: impl Into<String>, p: &Palette) -> El {
+    quiet_button(key, p)
+        .h(25.0)
+        .px(9.0)
+        .gap(6.0)
+        .border(1.0, p.border_strong)
+}
+
+fn open_editor_button(key: &'static str, labelled: bool, p: &Palette) -> El {
+    let mut button = ghost_button(key, p)
+        .label("Open in editor")
+        .help("Open the file in $VISUAL or $EDITOR")
+        .on_press(|st: &mut AppState| st.open_in_editor());
+    if labelled {
+        button = button.child(text("Open in editor").font(META_STRONG).color(p.text_muted));
+    }
+    button.child(glyph(Glyph::Open, 11.0, p.text_muted))
+}
+
+/// The well a row of [`pill_button`] segments sits in.
+fn segmented(key: &'static str, p: &Palette) -> El {
+    row()
+        .key(key)
+        .gap(2.0)
+        .padding(2.0)
+        .radius(p.rounded(1.25))
+        .continuous_corners()
+        .fill(p.surface)
+}
+
 /// Secondary action: a quiet tonal button.
 fn soft_button(key: impl Into<String>, p: &Palette) -> El {
     row()
@@ -3196,6 +3744,7 @@ enum Glyph {
     Plus,
     Minus,
     Close,
+    Open,
 }
 
 /// Line icons on a 16-unit grid, drawn as vectors so they stay crisp at any scale factor.
@@ -3272,6 +3821,10 @@ fn glyph(icon: Glyph, size: f32, ink: Color) -> El {
                 shape = shape.line([8.0, 3.4], [8.0, 12.6], 1.5, LineCap::Round, ink);
             }
         }
+        Glyph::Open => {
+            shape = shape.line([4.4, 11.6], [11.2, 4.8], 1.5, LineCap::Round, ink);
+            shape = stroke(shape, &[[5.6, 4.4], [11.6, 4.4], [11.6, 10.4]], false, 1.5);
+        }
         Glyph::Close => {
             shape = shape
                 .line([4.2, 4.2], [11.8, 11.8], 1.5, LineCap::Round, ink)
@@ -3317,6 +3870,8 @@ fn surface_name(kind: SurfaceKind) -> (&'static str, Option<f32>) {
         SurfaceKind::Plane => ("Plane", None),
         SurfaceKind::Cylinder { radius, .. } => ("Cylinder", Some(radius * 2.0)),
         SurfaceKind::Cone => ("Cone", None),
+        SurfaceKind::Sphere { radius } => ("Sphere", Some(radius * 2.0)),
+        SurfaceKind::Torus { major_radius, .. } => ("Torus", Some(major_radius * 2.0)),
         SurfaceKind::Freeform => ("Freeform", None),
     }
 }
@@ -3572,7 +4127,7 @@ mod tests {
 
     #[test]
     fn every_parameter_and_label_stays_inside_the_window() {
-        for sample in 0..2 {
+        for sample in 0..3 {
             for size in [(960.0, 640.0), (1160.0, 720.0), (1280.0, 800.0)] {
                 for tab in Tab::ALL {
                     let rt = desk(sample, size, |st| {
@@ -3658,5 +4213,127 @@ mod tests {
             Some(1.8)
         );
         assert_eq!(parse_safety_factor("must wall >= 1.6 mm"), None);
+    }
+
+    fn inside(rt: &Runtime<AppState>, key: &str, pane: &str) -> bool {
+        let rect = |key: &str| rt.presented(key).map(|(rect, _)| rect);
+        let (Some([_, y, _, h]), Some([_, top, _, height])) = (rect(key), rect(pane)) else {
+            return false;
+        };
+        y >= top - 0.5 && y + h <= top + height + 0.5
+    }
+
+    #[test]
+    fn the_whole_sidebar_fits_a_default_window() {
+        for sample in 0..3 {
+            let rt = desk(sample, (1280.0, 800.0), |_| {});
+            let pins = rt.state.sidecar.pins.len();
+            assert!(pins > 0);
+            for idx in 0..pins {
+                assert!(
+                    inside(&rt, &format!("pin_row_{idx}"), "sidebar_scroll"),
+                    "pin {idx} of sample {sample} is cut off"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identical_hardware_shares_a_row_and_one_switch() {
+        let mut rt = desk(2, (1280.0, 800.0), |_| {});
+        let rows = part_rows(&rt.state);
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 4, 4]);
+        assert_eq!(part_row_name(&rt.state, &rows[2]), "screws");
+        assert_eq!(part_row_name(&rt.state, &rows[0]), "enclosure_body");
+
+        let at = center(&rt, "part_row_2");
+        drag(&mut rt, at, at);
+        assert!(rows[2].iter().all(|&i| rt.state.is_part_hidden(i)));
+        assert!(!rt.state.is_part_hidden(rows[3][0]));
+    }
+
+    #[test]
+    fn a_named_face_leads_to_its_line_and_back() {
+        // Short enough that both lists have to scroll.
+        let mut rt = desk(2, (1160.0, 520.0), |st| st.tab = Tab::Code);
+        let settle = |rt: &mut Runtime<AppState>| {
+            for _ in 0..90 {
+                rt.frame(0.016);
+            }
+        };
+
+        let buy = rt.state.doc.bought.iter().find(|b| b.name == "screws");
+        let buy = buy.expect("screws are declared").line;
+        let at = center(&rt, &format!("code_ln_{}", rt.state.doc.params[0].line));
+        drag(&mut rt, at, at);
+        settle(&mut rt);
+        assert!(rt.state.selected_face.is_some());
+
+        rt.update(|st, tx| {
+            st.select_code_line(buy);
+            reveal_face_row(st, tx, true);
+            reveal_code_line(st, tx, true);
+        });
+        settle(&mut rt);
+        let row = rt
+            .state
+            .mesh
+            .faces
+            .iter()
+            .position(|f| Some(f.face_id) == rt.state.selected_face);
+        let row = format!("face_dir_{}", row.expect("a face answers the buy line"));
+        assert!(
+            inside(&rt, &row, "face_dir_scroll"),
+            "the face row is in view"
+        );
+        assert!(inside(&rt, &format!("code_ln_{buy}"), "code_scroll"));
+
+        // Clicking a face stays in the Code tab, and leaves the changes list to show its line.
+        rt.update(|st, _| st.show_code_diff(true));
+        rt.frame(0.016);
+        let at = center(&rt, &row);
+        drag(&mut rt, at, at);
+        settle(&mut rt);
+        assert!(rt.state.tab == Tab::Code && !rt.state.code_show_diff);
+        let line = rt.state.highlighted_code_line.expect("a defining line");
+        assert!(inside(&rt, &format!("code_ln_{line}"), "code_scroll"));
+    }
+
+    #[test]
+    fn source_errors_are_taken_apart() {
+        assert_eq!(
+            SourceError::read("#UNIT! line 2: missing unit on `param bore_d`"),
+            SourceError {
+                code: Some("#UNIT!"),
+                line: Some(2),
+                message: "missing unit on `param bore_d`",
+            }
+        );
+        assert_eq!(
+            SourceError::read("failed to read a.parts: gone"),
+            SourceError {
+                code: None,
+                line: None,
+                message: "failed to read a.parts: gone",
+            }
+        );
+    }
+
+    #[test]
+    fn a_changed_number_is_marked_whole() {
+        let old = "param pitch  = 54.0 mm  in 32.0..72.0";
+        let new = "param pitch  = 52.5 mm  in 32.0..72.0";
+        let (was, is) = edited_range(old, new).expect("a small edit");
+        assert_eq!((&old[was], &new[is]), ("54.0", "52.5"));
+        assert_eq!(edited_range("name = \"Ø\"", "must wall >= 1.6 mm"), None);
+    }
+
+    #[test]
+    fn changes_are_summed_up_in_words() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.set_render_mode(RenderMode::SpatialDiff);
+        assert_eq!(change_figures(&state), "Matches the kept file");
+        state.set_param("pitch", 62.0);
+        assert_eq!(change_figures(&state), "IoU 93.7% · 2 bores shifted");
     }
 }

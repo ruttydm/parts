@@ -1,9 +1,12 @@
+use crate::brep::{adaptive_circle_segments, ortho_basis};
 use crate::builder::{EdgeKey, PosKey, SceneBuilder, quantize};
+use crate::profile2d::{Vec2, triangulate_polygon_with_holes};
 use crate::{DiffTag, PartKind, SceneMesh, SurfaceKind, Vec3};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use std::collections::{HashMap, VecDeque};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::io::{Read, Write};
@@ -184,183 +187,7 @@ pub fn export_3mf(mesh: &SceneMesh, path: &Path) -> Result<(), String> {
 }
 
 pub fn export_step(mesh: &SceneMesh, path: &Path) -> Result<(), String> {
-    let mut out = String::with_capacity(16384);
-    let safe_title = step_escape(&mesh.name);
-    let _ = writeln!(out, "ISO-10303-21;");
-    let _ = writeln!(out, "HEADER;");
-    let _ = writeln!(
-        out,
-        "FILE_DESCRIPTION(('parts AP214 faceted B-rep export'),'2;1');"
-    );
-    let _ = writeln!(
-        out,
-        "FILE_NAME('{safe_title}.step','2026-12-28T00:00:00',('parts'),('Ginger Media'),'parts-geom 0.1','parts','');"
-    );
-    let _ = writeln!(out, "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));");
-    let _ = writeln!(out, "ENDSEC;");
-    let _ = writeln!(out, "DATA;");
-
-    // Standard AP214 geometric context (millimeters, radians)
-    let _ = writeln!(out, "#1 = APPLICATION_CONTEXT('automotive design');");
-    let _ = writeln!(
-        out,
-        "#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);"
-    );
-    let _ = writeln!(out, "#3 = PRODUCT_CONTEXT('',#1,'mechanical');");
-    let _ = writeln!(out, "#4 = PRODUCT('{safe_title}','{safe_title}','',(#3));");
-    let _ = writeln!(out, "#5 = PRODUCT_DEFINITION_FORMATION('','',#4);");
-    let _ = writeln!(
-        out,
-        "#6 = PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');"
-    );
-    let _ = writeln!(out, "#7 = PRODUCT_DEFINITION('design','',#5,#6);");
-    let _ = writeln!(out, "#8 = PRODUCT_DEFINITION_SHAPE('','',#7);");
-    let _ = writeln!(out, "#9 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );");
-    let _ = writeln!(
-        out,
-        "#10 = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );"
-    );
-    let _ = writeln!(
-        out,
-        "#11 = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );"
-    );
-    let _ = writeln!(
-        out,
-        "#12 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-04),#9,'distance_accuracy_value','confusion accuracy');"
-    );
-    let _ = writeln!(
-        out,
-        "#13 = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9,#10,#11)) REPRESENTATION_CONTEXT('Context3D','3D Context with UNIT and UNCERTAINTY') );"
-    );
-
-    let mut next_id = 20usize;
-    let mut part_tris: HashMap<u32, Vec<[Vec3; 3]>> = HashMap::new();
-    for tri in mesh.indices.as_chunks::<3>().0 {
-        let v0 = mesh.vertices[tri[0] as usize];
-        let v1 = mesh.vertices[tri[1] as usize];
-        let v2 = mesh.vertices[tri[2] as usize];
-        part_tris.entry(v0.part_id).or_default().push([
-            Vec3::from_array(v0.pos),
-            Vec3::from_array(v1.pos),
-            Vec3::from_array(v2.pos),
-        ]);
-    }
-
-    let mut brep_ids = Vec::new();
-    for part in &mesh.parts {
-        let Some(tris) = part_tris.get(&part.part_id) else {
-            continue;
-        };
-        if tris.is_empty() {
-            continue;
-        }
-        let pname = step_escape(&part.name);
-
-        // Deduplicate CARTESIAN_POINT per part
-        let mut pt_map: HashMap<(i64, i64, i64), usize> = HashMap::new();
-        let mut face_ids = Vec::with_capacity(tris.len());
-
-        for &[p0, p1, p2] in tris {
-            let mut pids = [0usize; 3];
-            for (slot, p) in [p0, p1, p2].into_iter().enumerate() {
-                let key = quantize(p);
-                let pid = *pt_map.entry(key).or_insert_with(|| {
-                    let id = next_id;
-                    next_id += 1;
-                    let _ = writeln!(
-                        out,
-                        "#{id} = CARTESIAN_POINT('',({:.5},{:.5},{:.5}));",
-                        p.x, p.y, p.z
-                    );
-                    id
-                });
-                pids[slot] = pid;
-            }
-            if pids[0] == pids[1] || pids[1] == pids[2] || pids[2] == pids[0] {
-                continue;
-            }
-
-            let e1 = p1.sub(p0);
-            let e2 = p2.sub(p0);
-            let n = e1.cross(e2).normalize();
-            let ref_d = e1.normalize();
-
-            let dir_n = next_id;
-            let dir_r = next_id + 1;
-            let ax_id = next_id + 2;
-            let pl_id = next_id + 3;
-            let loop_id = next_id + 4;
-            let bnd_id = next_id + 5;
-            let af_id = next_id + 6;
-            next_id += 7;
-
-            let _ = writeln!(
-                out,
-                "#{dir_n} = DIRECTION('',({:.6},{:.6},{:.6}));",
-                n.x, n.y, n.z
-            );
-            let _ = writeln!(
-                out,
-                "#{dir_r} = DIRECTION('',({:.6},{:.6},{:.6}));",
-                ref_d.x, ref_d.y, ref_d.z
-            );
-            let _ = writeln!(
-                out,
-                "#{ax_id} = AXIS2_PLACEMENT_3D('',#{},#{dir_n},#{dir_r});",
-                pids[0]
-            );
-            let _ = writeln!(out, "#{pl_id} = PLANE('',#{ax_id});");
-            let _ = writeln!(
-                out,
-                "#{loop_id} = POLY_LOOP('',(#{},#{},#{}));",
-                pids[0], pids[1], pids[2]
-            );
-            let _ = writeln!(out, "#{bnd_id} = FACE_OUTER_BOUND('',#{loop_id},.T.);");
-            let _ = writeln!(
-                out,
-                "#{af_id} = ADVANCED_FACE('',(#{bnd_id}),#{pl_id},.T.);"
-            );
-            face_ids.push(af_id);
-        }
-
-        if face_ids.is_empty() {
-            continue;
-        }
-        let shell_id = next_id;
-        let brep_id = next_id + 1;
-        next_id += 2;
-        let face_list: Vec<String> = face_ids.iter().map(|id| format!("#{id}")).collect();
-        let _ = writeln!(
-            out,
-            "#{shell_id} = CLOSED_SHELL('{pname}',({}));",
-            face_list.join(",")
-        );
-        let _ = writeln!(
-            out,
-            "#{brep_id} = MANIFOLD_SOLID_BREP('{pname}',#{shell_id});"
-        );
-        brep_ids.push(brep_id);
-    }
-
-    let rep_id = next_id;
-    let sdr_id = next_id + 1;
-    let brep_list: Vec<String> = brep_ids.iter().map(|id| format!("#{id}")).collect();
-    let _ = writeln!(
-        out,
-        "#{rep_id} = ADVANCED_BREP_SHAPE_REPRESENTATION('{safe_title}',({}),#13);",
-        brep_list.join(",")
-    );
-    let _ = writeln!(out, "#{sdr_id} = SHAPE_DEFINITION_REPRESENTATION(#8,#{rep_id});");
-    let _ = writeln!(out, "ENDSEC;");
-    let _ = writeln!(out, "END-ISO-10303-21;");
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("failed to create directory: {e}"))?;
-    }
-    fs::write(path, out.as_bytes())
-        .map_err(|e| format!("failed to write STEP '{}': {e}", path.display()))
+    crate::step_ap214::export_scene_step(mesh, path)
 }
 
 // ============================================================================
@@ -600,6 +427,9 @@ fn xml_escape(s: &str) -> String {
 // ISO-10303-21 STEP Loader
 // ============================================================================
 
+type NamedStepFaceGroup = (Option<String>, SurfaceKind, Vec<[Vec3; 3]>);
+type NamedStepPart = (String, Vec<NamedStepFaceGroup>);
+
 struct StepEntity {
     kind: String,
     args: String,
@@ -697,7 +527,165 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
         }
     }
 
-    // Helper to resolve loop (POLY_LOOP or EDGE_LOOP) into ordered 3D vertices
+    // 4. Precompute deterministic per-EDGE_CURVE segment counts (synchronized across paired curved loops)
+    let mut ec_segs: HashMap<usize, usize> = HashMap::new();
+    for (&ec_id, ec) in &entities {
+        if ec.kind != "EDGE_CURVE" {
+            continue;
+        }
+        let ec_refs = extract_step_refs(&ec.args);
+        if ec_refs.len() < 3 {
+            continue;
+        }
+        let v_start = ec_refs[0];
+        let v_end = ec_refs[1];
+        let curve_id = ec_refs[2];
+        if let Some(curve) = entities.get(&curve_id)
+            && curve.kind == "CIRCLE"
+            && let Some(&ax_id) = extract_step_refs(&curve.args).first()
+            && let Some(&(c, z_ax, x_ax)) = axes.get(&ax_id)
+            && let Some(rad) = parse_last_step_float(&curve.args)
+        {
+            let sweep = if v_start == v_end {
+                TAU
+            } else if let (Some(&p0), Some(&p1)) = (vertex_pt.get(&v_start), vertex_pt.get(&v_end))
+            {
+                let y_ax = z_ax.cross(x_ax).normalize();
+                let d0 = p0.sub(c);
+                let d1 = p1.sub(c);
+                let a0 = d0.dot(y_ax).atan2(d0.dot(x_ax));
+                let a1 = d1.dot(y_ax).atan2(d1.dot(x_ax));
+                let ec_same = !ec.args.trim_end().ends_with(".F.");
+                let mut da = if ec_same { a1 - a0 } else { a0 - a1 };
+                while da <= 1e-4 {
+                    da += TAU;
+                }
+                while da > TAU + 1e-4 {
+                    da -= TAU;
+                }
+                da
+            } else {
+                TAU
+            };
+            ec_segs.insert(ec_id, adaptive_circle_segments(rad, sweep, 0.05));
+        }
+    }
+
+    // Synchronize circular edge segment counts on paired loops of Cylinder/Cone/Torus faces
+    for _ in 0..3 {
+        for ent in entities.values() {
+            if ent.kind != "ADVANCED_FACE" && ent.kind != "FACE_SURFACE" {
+                continue;
+            }
+            let f_refs = extract_step_refs(&ent.args);
+            if f_refs.len() < 2 {
+                continue;
+            }
+            let surf_id = *f_refs.last().unwrap();
+            let Some(surf) = entities.get(&surf_id) else {
+                continue;
+            };
+            if surf.kind != "CYLINDRICAL_SURFACE"
+                && surf.kind != "CONICAL_SURFACE"
+                && surf.kind != "TOROIDAL_SURFACE"
+            {
+                continue;
+            }
+            let mut circ_ecs = Vec::new();
+            for &bid in &f_refs[..f_refs.len() - 1] {
+                if let Some(bent) = entities.get(&bid)
+                    && let Some(&lid) = extract_step_refs(&bent.args).first()
+                    && let Some(lent) = entities.get(&lid)
+                    && lent.kind == "EDGE_LOOP"
+                {
+                    for oe_id in extract_step_refs(&lent.args) {
+                        if let Some(oe) = entities.get(&oe_id)
+                            && let Some(&ec_id) = extract_step_refs(&oe.args).first()
+                            && ec_segs.contains_key(&ec_id)
+                        {
+                            circ_ecs.push(ec_id);
+                        }
+                    }
+                }
+            }
+            if circ_ecs.len() >= 2 {
+                let mx = circ_ecs
+                    .iter()
+                    .filter_map(|id| ec_segs.get(id).copied())
+                    .max()
+                    .unwrap_or(24);
+                for id in circ_ecs {
+                    ec_segs.insert(id, mx);
+                }
+            }
+        }
+    }
+
+    // Deterministic canonical discretization of an EDGE_CURVE (inclusive endpoints [start..=end])
+    let sample_edge_curve = |ec_id: usize, oe_same: bool| -> Option<(Vec<Vec3>, bool)> {
+        let ec = entities.get(&ec_id)?;
+        let ec_refs = extract_step_refs(&ec.args);
+        if ec_refs.len() < 2 {
+            return None;
+        }
+        let ec_same = !ec.args.trim_end().ends_with(".F.");
+        let p0 = *vertex_pt.get(&ec_refs[0])?;
+        let p1 = *vertex_pt.get(&ec_refs[1])?;
+        let is_circle = ec_refs
+            .get(2)
+            .and_then(|cid| entities.get(cid))
+            .is_some_and(|c| c.kind == "CIRCLE");
+
+        let mut pts = if is_circle {
+            let curve = entities.get(&ec_refs[2])?;
+            let crefs = extract_step_refs(&curve.args);
+            let &(c, z_ax, x_ax) = crefs.first().and_then(|aid| axes.get(aid))?;
+            let rad = parse_last_step_float(&curve.args)?;
+            let y_ax = z_ax.cross(x_ax).normalize();
+            let segs = ec_segs.get(&ec_id).copied().unwrap_or(24).max(4);
+            let mut out = Vec::with_capacity(segs + 1);
+            if ec_refs[0] == ec_refs[1] {
+                let d0 = p0.sub(c);
+                let a0 = d0.dot(y_ax).atan2(d0.dot(x_ax));
+                let sign = if ec_same { 1.0 } else { -1.0 };
+                out.push(p0);
+                for s in 1..segs {
+                    let a = a0 + sign * TAU * (s as f32 / segs as f32);
+                    out.push(c.add(x_ax.scale(rad * a.cos())).add(y_ax.scale(rad * a.sin())));
+                }
+                out.push(p0);
+            } else {
+                let d0 = p0.sub(c);
+                let d1 = p1.sub(c);
+                let a0 = d0.dot(y_ax).atan2(d0.dot(x_ax));
+                let a1 = d1.dot(y_ax).atan2(d1.dot(x_ax));
+                let mut da = if ec_same { a1 - a0 } else { a0 - a1 };
+                while da <= 1e-4 {
+                    da += TAU;
+                }
+                while da > TAU + 1e-4 {
+                    da -= TAU;
+                }
+                let sign = if ec_same { 1.0 } else { -1.0 };
+                out.push(p0);
+                for s in 1..segs {
+                    let a = a0 + sign * da * (s as f32 / segs as f32);
+                    out.push(c.add(x_ax.scale(rad * a.cos())).add(y_ax.scale(rad * a.sin())));
+                }
+                out.push(p1);
+            }
+            out
+        } else {
+            vec![p0, p1]
+        };
+
+        if !oe_same {
+            pts.reverse();
+        }
+        Some((pts, is_circle))
+    };
+
+    // Helper to resolve loop (POLY_LOOP or EDGE_LOOP) into cyclic 3D vertices
     let resolve_loop = |loop_id: usize| -> Vec<Vec3> {
         let Some(ent) = entities.get(&loop_id) else {
             return Vec::new();
@@ -709,86 +697,22 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
                 .collect();
         }
         if ent.kind == "EDGE_LOOP" {
-            let oe_refs = extract_step_refs(&ent.args);
             let mut loop_pts = Vec::new();
-            for oe_id in oe_refs {
+            for oe_id in extract_step_refs(&ent.args) {
                 let Some(oe) = entities.get(&oe_id) else {
                     continue;
                 };
                 if oe.kind != "ORIENTED_EDGE" {
                     continue;
                 }
-                let oe_refs_inner = extract_step_refs(&oe.args);
-                let Some(&ec_id) = oe_refs_inner.first() else {
+                let Some(&ec_id) = extract_step_refs(&oe.args).first() else {
                     continue;
                 };
-                let oe_same = !oe.args.contains(".F.");
-                let Some(ec) = entities.get(&ec_id) else {
-                    continue;
-                };
-                let ec_refs = extract_step_refs(&ec.args);
-                if ec_refs.len() < 2 {
-                    continue;
-                }
-                let ec_same = !ec.args.contains(".F.");
-                let forward = oe_same == ec_same;
-                let (v_start, v_end) = if forward {
-                    (ec_refs[0], ec_refs[1])
-                } else {
-                    (ec_refs[1], ec_refs[0])
-                };
-
-                // Check if curve is a CIRCLE (sample arc / full circle cleanly!)
-                if let Some(&curve_id) = ec_refs.get(2)
-                    && let Some(curve) = entities.get(&curve_id)
-                    && curve.kind == "CIRCLE"
+                let oe_same = !oe.args.trim_end().ends_with(".F.");
+                if let Some((pts, _)) = sample_edge_curve(ec_id, oe_same)
+                    && pts.len() >= 2
                 {
-                    let crefs = extract_step_refs(&curve.args);
-                    if let Some(&ax_id) = crefs.first()
-                        && let Some(&(c, z_ax, x_ax)) = axes.get(&ax_id)
-                        && let Some(rad) = parse_last_step_float(&curve.args)
-                    {
-                        let y_ax = z_ax.cross(x_ax).normalize();
-                        if v_start == v_end {
-                            // Full closed circle loop
-                            let segs = 24usize;
-                            for s in 0..segs {
-                                let a = (s as f32 / segs as f32)
-                                    * std::f32::consts::TAU
-                                    * if forward { 1.0 } else { -1.0 };
-                                loop_pts.push(
-                                    c.add(x_ax.scale(rad * a.cos()))
-                                        .add(y_ax.scale(rad * a.sin())),
-                                );
-                            }
-                            continue;
-                        } else if let (Some(&p0), Some(&p1)) =
-                            (vertex_pt.get(&v_start), vertex_pt.get(&v_end))
-                        {
-                            let d0 = p0.sub(c);
-                            let d1 = p1.sub(c);
-                            let a0 = d0.dot(y_ax).atan2(d0.dot(x_ax));
-                            let mut a1 = d1.dot(y_ax).atan2(d1.dot(x_ax));
-                            if forward && a1 <= a0 {
-                                a1 += std::f32::consts::TAU;
-                            } else if !forward && a1 >= a0 {
-                                a1 -= std::f32::consts::TAU;
-                            }
-                            let steps = 8usize;
-                            for s in 0..steps {
-                                let a = a0 + (a1 - a0) * (s as f32 / steps as f32);
-                                loop_pts.push(
-                                    c.add(x_ax.scale(rad * a.cos()))
-                                        .add(y_ax.scale(rad * a.sin())),
-                                );
-                            }
-                            continue;
-                        }
-                    }
-                }
-
-                if let Some(&p) = vertex_pt.get(&v_start) {
-                    loop_pts.push(p);
+                    loop_pts.extend_from_slice(&pts[..pts.len() - 1]);
                 }
             }
             return loop_pts;
@@ -796,61 +720,423 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
         Vec::new()
     };
 
-    // Helper to triangulate a single ADVANCED_FACE / FACE_SURFACE
-    let face_to_tris = |fid: usize| -> Vec<[Vec3; 3]> {
+    // Helper to triangulate a single ADVANCED_FACE / FACE_SURFACE (all 5 analytic surfaces!)
+    let face_to_tris = |fid: usize| -> (Option<String>, SurfaceKind, Vec<[Vec3; 3]>) {
         let Some(fent) = entities.get(&fid) else {
-            return Vec::new();
+            return (None, SurfaceKind::Plane, Vec::new());
         };
         if fent.kind != "ADVANCED_FACE" && fent.kind != "FACE_SURFACE" {
-            return Vec::new();
+            return (None, SurfaceKind::Plane, Vec::new());
         }
+        let face_name = extract_step_string(&fent.args).filter(|s| !s.is_empty());
         let f_refs = extract_step_refs(&fent.args);
         if f_refs.is_empty() {
-            return Vec::new();
+            return (face_name, SurfaceKind::Plane, Vec::new());
         }
         let same_sense = !fent.args.trim_end().ends_with(".F.");
         let surf_id = *f_refs.last().unwrap();
         let surf = entities.get(&surf_id);
         let bound_ids = &f_refs[..f_refs.len().saturating_sub(1)];
 
-        // Special handling for cylindrical faces with two circular bounds!
+        // Extract surface metadata
+        let surf_kind = match surf.map(|s| s.kind.as_str()) {
+            Some("CYLINDRICAL_SURFACE") => {
+                let s = surf.unwrap();
+                let rad = parse_last_step_float(&s.args).unwrap_or(1.0);
+                let ax = extract_step_refs(&s.args)
+                    .first()
+                    .and_then(|aid| axes.get(aid))
+                    .map(|&(_, z, _)| z)
+                    .unwrap_or(Vec3::Z);
+                SurfaceKind::Cylinder {
+                    radius: rad,
+                    axis: ax,
+                }
+            }
+            Some("CONICAL_SURFACE") => SurfaceKind::Cone,
+            Some("SPHERICAL_SURFACE") => {
+                let rad = parse_last_step_float(&surf.unwrap().args).unwrap_or(1.0);
+                SurfaceKind::Sphere { radius: rad }
+            }
+            Some("TOROIDAL_SURFACE") => {
+                let nums = parse_trailing_step_floats(&surf.unwrap().args, 2);
+                let ax = extract_step_refs(&surf.unwrap().args)
+                    .first()
+                    .and_then(|aid| axes.get(aid))
+                    .map(|&(_, z, _)| z)
+                    .unwrap_or(Vec3::Z);
+                SurfaceKind::Torus {
+                    major_radius: nums.first().copied().unwrap_or(2.0),
+                    minor_radius: nums.get(1).copied().unwrap_or(1.0),
+                    axis: ax,
+                }
+            }
+            _ => SurfaceKind::Plane,
+        };
+
+        // 1. CYLINDRICAL_SURFACE (full 2-loop OR partial 2-arc strip)
         if let Some(s) = surf
             && s.kind == "CYLINDRICAL_SURFACE"
+            && let Some(&ax_id) = extract_step_refs(&s.args).first()
+            && let Some(&(c_orig, c_ax, _)) = axes.get(&ax_id)
+        {
+            let rad_n = |p: Vec3| -> Vec3 {
+                let d = p.sub(c_orig);
+                let r = d.sub(c_ax.scale(d.dot(c_ax))).normalize();
+                if same_sense { r } else { r.scale(-1.0) }
+            };
+            if bound_ids.len() >= 2 {
+                let mut loops = Vec::new();
+                for &bid in bound_ids {
+                    if let Some(bent) = entities.get(&bid)
+                        && let Some(&lid) = extract_step_refs(&bent.args).first()
+                    {
+                        let pts = resolve_loop(lid);
+                        if pts.len() >= 3 {
+                            loops.push(pts);
+                        }
+                    }
+                }
+                if loops.len() == 2 && loops[0].len() == loops[1].len() {
+                    let mut r0 = loops[0].clone();
+                    let mut r1 = loops[1].clone();
+                    step_align_rings(&mut r0, &mut r1, c_orig, c_ax);
+                    let n = r0.len();
+                    let mut tris = Vec::with_capacity(n * 2);
+                    for i in 0..n {
+                        let j = (i + 1) % n;
+                        let (a0, a1, b1, b0) = (r0[i], r0[j], r1[j], r1[i]);
+                        let exp_n = rad_n(a0).add(rad_n(a1));
+                        let tri_n = a1.sub(a0).cross(b1.sub(a0));
+                        if tri_n.dot(exp_n) >= 0.0 {
+                            tris.push([a0, a1, b1]);
+                            tris.push([a0, b1, b0]);
+                        } else {
+                            tris.push([a0, b1, a1]);
+                            tris.push([a0, b0, b1]);
+                        }
+                    }
+                    return (face_name, surf_kind, tris);
+                }
+            } else if let Some(&bid) = bound_ids.first()
+                && let Some(bent) = entities.get(&bid)
+                && let Some(&lid) = extract_step_refs(&bent.args).first()
+                && let Some(lent) = entities.get(&lid)
+                && lent.kind == "EDGE_LOOP"
+            {
+                let mut arcs = Vec::new();
+                for oe_id in extract_step_refs(&lent.args) {
+                    if let Some(oe) = entities.get(&oe_id)
+                        && let Some(&ec_id) = extract_step_refs(&oe.args).first()
+                    {
+                        let oe_same = !oe.args.trim_end().ends_with(".F.");
+                        if let Some((pts, true)) = sample_edge_curve(ec_id, oe_same) {
+                            arcs.push(pts);
+                        }
+                    }
+                }
+                if arcs.len() == 2 && arcs[0].len() == arcs[1].len() && arcs[0].len() >= 2 {
+                    let a = &arcs[0];
+                    let mut b = arcs[1].clone();
+                    if a[0].sub(b[0]).len_sq() > a[0].sub(*b.last().unwrap()).len_sq() {
+                        b.reverse();
+                    }
+                    let mut tris = Vec::with_capacity((a.len() - 1) * 2);
+                    for i in 0..(a.len() - 1) {
+                        let (a0, a1, b1, b0) = (a[i], a[i + 1], b[i + 1], b[i]);
+                        let exp_n = rad_n(a0).add(rad_n(a1));
+                        let tri_n = a1.sub(a0).cross(b1.sub(a0));
+                        if tri_n.dot(exp_n) >= 0.0 {
+                            tris.push([a0, a1, b1]);
+                            tris.push([a0, b1, b0]);
+                        } else {
+                            tris.push([a0, b1, a1]);
+                            tris.push([a0, b0, b1]);
+                        }
+                    }
+                    return (face_name, surf_kind, tris);
+                }
+            }
+        }
+
+        // 2. CONICAL_SURFACE (2-loop frustum, 1-loop pointed cone, or partial cone sweep)
+        if let Some(s) = surf
+            && s.kind == "CONICAL_SURFACE"
+            && let Some(&ax_id) = extract_step_refs(&s.args).first()
+            && let Some(&(c_orig, c_ax, _)) = axes.get(&ax_id)
+        {
+            let nums = parse_trailing_step_floats(&s.args, 2);
+            let r_ref = nums.first().copied().unwrap_or(0.0);
+            let semi = nums.get(1).copied().unwrap_or(0.5);
+            let cone_n = |p: Vec3| -> Vec3 {
+                let d = p.sub(c_orig);
+                let r = d.sub(c_ax.scale(d.dot(c_ax))).normalize();
+                let raw = r.scale(semi.cos()).sub(c_ax.scale(semi.sin())).normalize();
+                if same_sense { raw } else { raw.scale(-1.0) }
+            };
+            let apex = c_orig.sub(c_ax.scale(r_ref / semi.tan().max(1e-5)));
+
+            if bound_ids.len() >= 2 {
+                let mut loops = Vec::new();
+                for &bid in bound_ids {
+                    if let Some(bent) = entities.get(&bid)
+                        && let Some(&lid) = extract_step_refs(&bent.args).first()
+                    {
+                        let pts = resolve_loop(lid);
+                        if pts.len() >= 3 {
+                            loops.push(pts);
+                        }
+                    }
+                }
+                if loops.len() == 2 && loops[0].len() == loops[1].len() {
+                    let mut r0 = loops[0].clone();
+                    let mut r1 = loops[1].clone();
+                    step_align_rings(&mut r0, &mut r1, c_orig, c_ax);
+                    let n = r0.len();
+                    let mut tris = Vec::with_capacity(n * 2);
+                    for i in 0..n {
+                        let j = (i + 1) % n;
+                        let (a0, a1, b1, b0) = (r0[i], r0[j], r1[j], r1[i]);
+                        let exp_n = cone_n(a0).add(cone_n(a1));
+                        let tri_n = a1.sub(a0).cross(b1.sub(a0));
+                        if tri_n.dot(exp_n) >= 0.0 {
+                            tris.push([a0, a1, b1]);
+                            tris.push([a0, b1, b0]);
+                        } else {
+                            tris.push([a0, b1, a1]);
+                            tris.push([a0, b0, b1]);
+                        }
+                    }
+                    return (face_name, surf_kind, tris);
+                }
+            } else if let Some(&bid) = bound_ids.first()
+                && let Some(bent) = entities.get(&bid)
+                && let Some(&lid) = extract_step_refs(&bent.args).first()
+                && let Some(lent) = entities.get(&lid)
+                && lent.kind == "EDGE_LOOP"
+            {
+                let oes = extract_step_refs(&lent.args);
+                if oes.len() == 1 {
+                    // Full pointed cone
+                    let ring = resolve_loop(lid);
+                    let n = ring.len();
+                    let mut tris = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let j = (i + 1) % n;
+                        let (a0, a1) = (ring[i], ring[j]);
+                        let exp_n = cone_n(a0).add(cone_n(a1));
+                        let tri_n = a1.sub(a0).cross(apex.sub(a0));
+                        if tri_n.dot(exp_n) >= 0.0 {
+                            tris.push([a0, a1, apex]);
+                        } else {
+                            tris.push([a0, apex, a1]);
+                        }
+                    }
+                    return (face_name, surf_kind, tris);
+                } else {
+                    let mut arcs = Vec::new();
+                    for oe_id in oes {
+                        if let Some(oe) = entities.get(&oe_id)
+                            && let Some(&ec_id) = extract_step_refs(&oe.args).first()
+                        {
+                            let oe_same = !oe.args.trim_end().ends_with(".F.");
+                            if let Some((pts, true)) = sample_edge_curve(ec_id, oe_same) {
+                                arcs.push(pts);
+                            }
+                        }
+                    }
+                    if arcs.len() == 2 && arcs[0].len() == arcs[1].len() && arcs[0].len() >= 2 {
+                        let a = &arcs[0];
+                        let mut b = arcs[1].clone();
+                        if a[0].sub(b[0]).len_sq() > a[0].sub(*b.last().unwrap()).len_sq() {
+                            b.reverse();
+                        }
+                        let mut tris = Vec::with_capacity((a.len() - 1) * 2);
+                        for i in 0..(a.len() - 1) {
+                            let (a0, a1, b1, b0) = (a[i], a[i + 1], b[i + 1], b[i]);
+                            let exp_n = cone_n(a0).add(cone_n(a1));
+                            let tri_n = a1.sub(a0).cross(b1.sub(a0));
+                            if tri_n.dot(exp_n) >= 0.0 {
+                                tris.push([a0, a1, b1]);
+                                tris.push([a0, b1, b0]);
+                            } else {
+                                tris.push([a0, b1, a1]);
+                                tris.push([a0, b0, b1]);
+                            }
+                        }
+                        return (face_name, surf_kind, tris);
+                    } else if arcs.len() == 1 && arcs[0].len() >= 2 {
+                        let a = &arcs[0];
+                        let mut tris = Vec::with_capacity(a.len() - 1);
+                        for i in 0..(a.len() - 1) {
+                            let (a0, a1) = (a[i], a[i + 1]);
+                            let exp_n = cone_n(a0).add(cone_n(a1));
+                            let tri_n = a1.sub(a0).cross(apex.sub(a0));
+                            if tri_n.dot(exp_n) >= 0.0 {
+                                tris.push([a0, a1, apex]);
+                            } else {
+                                tris.push([a0, apex, a1]);
+                            }
+                        }
+                        return (face_name, surf_kind, tris);
+                    }
+                }
+            }
+        }
+
+        // 3. SPHERICAL_SURFACE (hemisphere bounded by equatorial circle)
+        if let Some(s) = surf
+            && s.kind == "SPHERICAL_SURFACE"
+            && let Some(&ax_id) = extract_step_refs(&s.args).first()
+            && let Some(&(center, _, _)) = axes.get(&ax_id)
+            && let Some(radius) = parse_last_step_float(&s.args)
+            && let Some(&bid) = bound_ids.first()
+            && let Some(bent) = entities.get(&bid)
+            && let Some(&lid) = extract_step_refs(&bent.args).first()
+        {
+            let eq = resolve_loop(lid);
+            let n_lon = eq.len();
+            if n_lon >= 3 {
+                // Orientation of equatorial ring determines hemisphere pole direction!
+                let v0 = eq[0].sub(center);
+                let v1 = eq[1].sub(center);
+                let pole_dir = v0.cross(v1).normalize();
+                let pole = center.add(pole_dir.scale(radius));
+                let n_lat = (n_lon / 4).clamp(4, 24);
+                let mut rings: Vec<Vec<Vec3>> = Vec::with_capacity(n_lat);
+                rings.push(eq);
+                for lat in 1..n_lat {
+                    let phi = FRAC_PI_2 * (lat as f32 / n_lat as f32);
+                    let (sp, cp) = phi.sin_cos();
+                    let r = rings[0]
+                        .iter()
+                        .map(|&ep| {
+                            let rd = ep.sub(center).normalize();
+                            center
+                                .add(rd.scale(radius * cp))
+                                .add(pole_dir.scale(radius * sp))
+                        })
+                        .collect();
+                    rings.push(r);
+                }
+                let mut tris = Vec::with_capacity(n_lon * n_lat * 2);
+                for lat in 0..(n_lat - 1) {
+                    for i in 0..n_lon {
+                        let j = (i + 1) % n_lon;
+                        let (p00, p01, p11, p10) = (
+                            rings[lat][i],
+                            rings[lat][j],
+                            rings[lat + 1][j],
+                            rings[lat + 1][i],
+                        );
+                        let exp = p00.sub(center);
+                        if p01.sub(p00).cross(p11.sub(p00)).dot(exp) >= 0.0 {
+                            tris.push([p00, p01, p11]);
+                            tris.push([p00, p11, p10]);
+                        } else {
+                            tris.push([p00, p11, p01]);
+                            tris.push([p00, p10, p11]);
+                        }
+                    }
+                }
+                let top_r = rings.last().unwrap();
+                for i in 0..n_lon {
+                    let j = (i + 1) % n_lon;
+                    let (p0, p1) = (top_r[i], top_r[j]);
+                    if p1.sub(p0).cross(pole.sub(p0)).dot(pole_dir) >= 0.0 {
+                        tris.push([p0, p1, pole]);
+                    } else {
+                        tris.push([p0, pole, p1]);
+                    }
+                }
+                return (face_name, surf_kind, tris);
+            }
+        }
+
+        // 4. TOROIDAL_SURFACE (upper / lower half-shell bounded by outer & inner equator circles)
+        if let Some(s) = surf
+            && s.kind == "TOROIDAL_SURFACE"
+            && let Some(&ax_id) = extract_step_refs(&s.args).first()
+            && let Some(&(center, t_ax, _)) = axes.get(&ax_id)
             && bound_ids.len() >= 2
         {
-            let mut loops = Vec::new();
+            let nums = parse_trailing_step_floats(&s.args, 2);
+            let major_r = nums.first().copied().unwrap_or(2.0);
+            let minor_r = nums.get(1).copied().unwrap_or(1.0);
+            let mut rings = Vec::new();
             for &bid in bound_ids {
                 if let Some(bent) = entities.get(&bid)
                     && let Some(&lid) = extract_step_refs(&bent.args).first()
                 {
                     let pts = resolve_loop(lid);
                     if pts.len() >= 3 {
-                        loops.push(pts);
+                        rings.push(pts);
                     }
                 }
             }
-            if loops.len() == 2 && loops[0].len() == loops[1].len() {
-                let n = loops[0].len();
-                let mut tris = Vec::with_capacity(n * 2);
-                for i in 0..n {
-                    let j = (i + 1) % n;
-                    let a0 = loops[0][i];
-                    let a1 = loops[0][j];
-                    let b0 = loops[1][i];
-                    let b1 = loops[1][j];
-                    if same_sense {
-                        tris.push([a0, a1, b1]);
-                        tris.push([a0, b1, b0]);
-                    } else {
-                        tris.push([a0, b1, a1]);
-                        tris.push([a0, b0, b1]);
+            if rings.len() == 2 && rings[0].len() == rings[1].len() {
+                let rad0 = rings[0][0].sub(center).len();
+                let (mut outer_r, mut inner_r) = if rad0 > major_r {
+                    (rings[0].clone(), rings[1].clone())
+                } else {
+                    (rings[1].clone(), rings[0].clone())
+                };
+                // Outer ring winding around t_ax distinguishes upper (+t_ax) vs lower (-t_ax) half
+                let w = outer_r[0]
+                    .sub(center)
+                    .cross(outer_r[1].sub(center))
+                    .dot(t_ax);
+                let sign = if w >= 0.0 { 1.0f32 } else { -1.0f32 };
+                step_align_rings(&mut outer_r, &mut inner_r, center, t_ax);
+                let n_maj = outer_r.len();
+                let n_min = (n_maj / 2).clamp(8, 32);
+                let mut rows: Vec<Vec<(Vec3, Vec3)>> = Vec::with_capacity(n_min + 1);
+                for k in 0..=n_min {
+                    let phi = PI * (k as f32 / n_min as f32);
+                    let cp = phi.cos();
+                    let sp = sign * phi.sin();
+                    let mut row = Vec::with_capacity(n_maj);
+                    for i in 0..n_maj {
+                        let d = outer_r[i].sub(center);
+                        let rd = d.sub(t_ax.scale(d.dot(t_ax))).normalize();
+                        let nrm = rd.scale(cp).add(t_ax.scale(sp)).normalize();
+                        let pos = if k == 0 {
+                            outer_r[i]
+                        } else if k == n_min {
+                            inner_r[i]
+                        } else {
+                            center
+                                .add(rd.scale(major_r + minor_r * cp))
+                                .add(t_ax.scale(minor_r * sp))
+                        };
+                        row.push((pos, nrm));
+                    }
+                    rows.push(row);
+                }
+                let mut tris = Vec::with_capacity(n_maj * n_min * 2);
+                for k in 0..n_min {
+                    for i in 0..n_maj {
+                        let j = (i + 1) % n_maj;
+                        let (p00, n00) = rows[k][i];
+                        let (p01, _) = rows[k][j];
+                        let (p11, n11) = rows[k + 1][j];
+                        let (p10, _) = rows[k + 1][i];
+                        if p01.sub(p00).cross(p11.sub(p00)).dot(n00.add(n11)) >= 0.0 {
+                            tris.push([p00, p01, p11]);
+                            tris.push([p00, p11, p10]);
+                        } else {
+                            tris.push([p00, p11, p01]);
+                            tris.push([p00, p10, p11]);
+                        }
                     }
                 }
-                return tris;
+                return (face_name, surf_kind, tris);
             }
         }
 
-        let mut tris = Vec::new();
+        // 5. PLANE (with arbitrary FACE_OUTER_BOUND + 0..N FACE_BOUND holes via hole-bridging triangulation!)
+        let mut outer_3d: Option<Vec<Vec3>> = None;
+        let mut holes_3d: Vec<Vec<Vec3>> = Vec::new();
         for &bid in bound_ids {
             let Some(bent) = entities.get(&bid) else {
                 continue;
@@ -858,38 +1144,105 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
             if bent.kind != "FACE_OUTER_BOUND" && bent.kind != "FACE_BOUND" {
                 continue;
             }
-            let b_orient = !bent.args.contains(".F.");
             let Some(&lid) = extract_step_refs(&bent.args).first() else {
                 continue;
             };
-            let mut pts = resolve_loop(lid);
+            let pts = resolve_loop(lid);
             if pts.len() < 3 {
                 continue;
             }
-            if !(same_sense == b_orient) {
-                pts.reverse();
-            }
-            // Check orientation against PLANE axis if present
-            if let Some(s) = surf
-                && s.kind == "PLANE"
-                && let Some(&ax_id) = extract_step_refs(&s.args).first()
-                && let Some(&(_, z_ax, _)) = axes.get(&ax_id)
-            {
-                let expected_n = if same_sense { z_ax } else { z_ax.scale(-1.0) };
-                let tri_n = pts[1].sub(pts[0]).cross(pts[2].sub(pts[0]));
-                if tri_n.dot(expected_n) < 0.0 {
-                    pts.reverse();
-                }
-            }
-            for k in 1..(pts.len() - 1) {
-                tris.push([pts[0], pts[k], pts[k + 1]]);
+            if bent.kind == "FACE_OUTER_BOUND" && outer_3d.is_none() {
+                outer_3d = Some(pts);
+            } else {
+                holes_3d.push(pts);
             }
         }
-        tris
+
+        let Some(outer_pts) = outer_3d.or_else(|| {
+            if holes_3d.is_empty() {
+                None
+            } else {
+                Some(holes_3d.remove(0))
+            }
+        }) else {
+            return (face_name, surf_kind, Vec::new());
+        };
+
+        let (origin, n_exp, u_ax) = if let Some(s) = surf
+            && s.kind == "PLANE"
+            && let Some(&ax_id) = extract_step_refs(&s.args).first()
+            && let Some(&(o, z, x)) = axes.get(&ax_id)
+        {
+            let n = if same_sense { z } else { z.scale(-1.0) };
+            (o, n.normalize(), x.normalize())
+        } else {
+            let n = outer_pts[1]
+                .sub(outer_pts[0])
+                .cross(outer_pts[2].sub(outer_pts[0]))
+                .normalize();
+            let (u, _) = ortho_basis(n);
+            (outer_pts[0], n, u)
+        };
+        let u = u_ax.sub(n_exp.scale(u_ax.dot(n_exp))).normalize();
+        let v = n_exp.cross(u).normalize();
+        let to_2d = |p: Vec3| -> Vec2 {
+            let d = p.sub(origin);
+            Vec2::new(d.dot(u), d.dot(v))
+        };
+        let q2 = |q: Vec2| -> (i64, i64) {
+            (
+                (q.x as f64 * 100_000.0).round() as i64,
+                (q.y as f64 * 100_000.0).round() as i64,
+            )
+        };
+        let mut lookup: HashMap<(i64, i64), Vec3> = HashMap::new();
+        let outer_2d: Vec<Vec2> = outer_pts
+            .iter()
+            .map(|&p| {
+                let q = to_2d(p);
+                lookup.entry(q2(q)).or_insert(p);
+                q
+            })
+            .collect();
+        let holes_2d: Vec<Vec<Vec2>> = holes_3d
+            .iter()
+            .map(|h| {
+                h.iter()
+                    .map(|&p| {
+                        let q = to_2d(p);
+                        lookup.entry(q2(q)).or_insert(p);
+                        q
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let tris_2d = triangulate_polygon_with_holes(&outer_2d, &holes_2d);
+        let mut tris = Vec::with_capacity(tris_2d.len());
+        for [a, b, c] in tris_2d {
+            let p0 = lookup
+                .get(&q2(a))
+                .copied()
+                .unwrap_or_else(|| origin.add(u.scale(a.x)).add(v.scale(a.y)));
+            let p1 = lookup
+                .get(&q2(b))
+                .copied()
+                .unwrap_or_else(|| origin.add(u.scale(b.x)).add(v.scale(b.y)));
+            let p2 = lookup
+                .get(&q2(c))
+                .copied()
+                .unwrap_or_else(|| origin.add(u.scale(c.x)).add(v.scale(c.y)));
+            if p1.sub(p0).cross(p2.sub(p0)).dot(n_exp) >= 0.0 {
+                tris.push([p0, p1, p2]);
+            } else {
+                tris.push([p0, p2, p1]);
+            }
+        }
+        (face_name, surf_kind, tris)
     };
 
     // Group faces by MANIFOLD_SOLID_BREP / FACETED_BREP / CLOSED_SHELL
-    let mut parts: Vec<(String, Vec<[Vec3; 3]>)> = Vec::new();
+    let mut parts_named: Vec<NamedStepPart> = Vec::new();
     let mut brep_entries: Vec<(usize, String, usize)> = Vec::new();
     for (&id, ent) in &entities {
         if ent.kind == "MANIFOLD_SOLID_BREP" || ent.kind == "FACETED_BREP" {
@@ -908,34 +1261,40 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
         let Some(shell) = entities.get(&shell_id) else {
             continue;
         };
-        let mut tris = Vec::new();
+        let mut fgroups = Vec::new();
         for fid in extract_step_refs(&shell.args) {
-            tris.extend(face_to_tris(fid));
+            let (fnm, sk, tris) = face_to_tris(fid);
+            if !tris.is_empty() {
+                fgroups.push((fnm, sk, tris));
+            }
         }
-        if !tris.is_empty() {
-            parts.push((pname, tris));
+        if !fgroups.is_empty() {
+            parts_named.push((pname, fgroups));
         }
     }
 
     // Fallback: collect all ADVANCED_FACE / FACE_SURFACE directly
-    if parts.is_empty() {
+    if parts_named.is_empty() {
         let mut fids: Vec<usize> = entities
             .iter()
             .filter(|(_, e)| e.kind == "ADVANCED_FACE" || e.kind == "FACE_SURFACE")
             .map(|(&id, _)| id)
             .collect();
         fids.sort_unstable();
-        let mut tris = Vec::new();
+        let mut fgroups = Vec::new();
         for fid in fids {
-            tris.extend(face_to_tris(fid));
+            let (fnm, sk, tris) = face_to_tris(fid);
+            if !tris.is_empty() {
+                fgroups.push((fnm, sk, tris));
+            }
         }
-        if !tris.is_empty() {
-            parts.push((name.to_string(), tris));
+        if !fgroups.is_empty() {
+            parts_named.push((name.to_string(), fgroups));
         }
     }
 
     // Second fallback: triangulate standalone POLY_LOOP entities if no ADVANCED_FACE
-    if parts.is_empty() {
+    if parts_named.is_empty() {
         let mut tris = Vec::new();
         let mut lids: Vec<usize> = entities
             .iter()
@@ -952,14 +1311,157 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
             }
         }
         if !tris.is_empty() {
-            parts.push((name.to_string(), tris));
+            parts_named.push((name.to_string(), vec![(None, SurfaceKind::Plane, tris)]));
         }
     }
 
-    if parts.is_empty() {
+    if parts_named.is_empty() {
         return Err("STEP file contained no readable faceted or analytic faces".into());
     }
-    Ok(build_imported_scene(name, parts))
+
+    // If the STEP file carries named semantic faces (e.g. from `export_brep_step`), preserve them!
+    let has_named = parts_named
+        .iter()
+        .any(|(_, fg)| fg.iter().any(|(n, _, _)| n.is_some()));
+    if has_named {
+        Ok(build_named_step_scene(name, parts_named))
+    } else {
+        let flat: Vec<(String, Vec<[Vec3; 3]>)> = parts_named
+            .into_iter()
+            .map(|(pname, fg)| {
+                let tris = fg.into_iter().flat_map(|(_, _, t)| t).collect();
+                (pname, tris)
+            })
+            .collect();
+        Ok(build_imported_scene(name, flat))
+    }
+}
+
+fn step_align_rings(r0: &mut [Vec3], r1: &mut [Vec3], origin: Vec3, axis: Vec3) {
+    let n = r0.len();
+    if n < 3 || r1.len() != n {
+        return;
+    }
+    let (u, v) = ortho_basis(axis);
+    let ang = |p: Vec3| -> f32 {
+        let d = p.sub(origin);
+        d.dot(v).atan2(d.dot(u))
+    };
+    let step = |ring: &[Vec3]| -> f32 {
+        let mut da = ang(ring[1]) - ang(ring[0]);
+        while da > PI {
+            da -= TAU;
+        }
+        while da < -PI {
+            da += TAU;
+        }
+        da
+    };
+    if step(r0) * step(r1) < 0.0 {
+        r1.reverse();
+    }
+    let a0 = ang(r0[0]);
+    let mut best_shift = 0usize;
+    let mut best_err = f32::INFINITY;
+    for (idx, &p) in r1.iter().enumerate() {
+        let mut da = (ang(p) - a0).abs();
+        if da > PI {
+            da = TAU - da;
+        }
+        if da < best_err {
+            best_err = da;
+            best_shift = idx;
+        }
+    }
+    r1.rotate_left(best_shift);
+}
+
+fn parse_trailing_step_floats(args: &str, count: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(count);
+    for tok in args.rsplit(',') {
+        if let Ok(v) = tok.trim().parse::<f32>() {
+            out.push(v);
+            if out.len() == count {
+                break;
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn build_named_step_scene(name: &str, parts: Vec<NamedStepPart>) -> SceneMesh {
+    let mut scene = SceneBuilder::new(name);
+    let smooth_cos = 28.0_f32.to_radians().cos();
+
+    for (idx, (part_name, face_groups)) in parts.into_iter().enumerate() {
+        let color = IMPORT_PALETTE[idx % IMPORT_PALETTE.len()];
+        let mut pb = scene.start_part(
+            part_name.clone(),
+            part_name.clone(),
+            "STEP B-Rep",
+            PartKind::Printed,
+            color,
+            Vec3::new(0.0, 0.0, (idx as f32) * 18.0),
+            1.27,
+        );
+
+        // Merge triangles sharing identical semantic face path (e.g. faceted export_step)
+        let mut merged_order: Vec<String> = Vec::new();
+        let mut merged_map: HashMap<String, (SurfaceKind, Vec<[Vec3; 3]>)> = HashMap::new();
+        let mut anon_counter = 0usize;
+        for (opt_name, sk, tris) in face_groups {
+            let fpath = opt_name.unwrap_or_else(|| {
+                anon_counter += 1;
+                format!("{part_name}.face_{anon_counter}")
+            });
+            let entry = merged_map.entry(fpath.clone()).or_insert_with(|| {
+                merged_order.push(fpath);
+                (sk, Vec::new())
+            });
+            entry.1.extend(tris);
+        }
+
+        // Build per-vertex normal smoothing index across the part
+        let mut all_tris: Vec<(u32, [Vec3; 3], Vec3)> = Vec::new();
+        let mut vert_tris: HashMap<PosKey, Vec<usize>> = HashMap::new();
+        for fpath in merged_order {
+            let (sk, tris) = merged_map.remove(&fpath).unwrap();
+            let fid = pb.add_face(fpath, sk, color, None, DiffTag::Unchanged);
+            for [p0, p1, p2] in tris {
+                let n = p1.sub(p0).cross(p2.sub(p0)).normalize();
+                let ti = all_tris.len();
+                all_tris.push((fid, [p0, p1, p2], n));
+                vert_tris.entry(quantize(p0)).or_default().push(ti);
+                vert_tris.entry(quantize(p1)).or_default().push(ti);
+                vert_tris.entry(quantize(p2)).or_default().push(ti);
+            }
+        }
+
+        for &(fid, [p0, p1, p2], nt) in &all_tris {
+            let smooth_n = |p: Vec3| -> Vec3 {
+                let mut acc = Vec3::ZERO;
+                if let Some(list) = vert_tris.get(&quantize(p)) {
+                    for &oti in list {
+                        let on = all_tris[oti].2;
+                        if nt.dot(on) >= smooth_cos {
+                            acc = acc.add(on);
+                        }
+                    }
+                }
+                if acc.len_sq() > 1e-6 {
+                    acc.normalize()
+                } else {
+                    nt
+                }
+            };
+            pb.push_tri(fid, p0, p1, p2, smooth_n(p0), smooth_n(p1), smooth_n(p2));
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    scene.finish()
 }
 
 fn strip_step_comments(input: &str) -> String {
@@ -1061,10 +1563,6 @@ fn parse_last_step_float(args: &str) -> Option<f32> {
     args.rsplit(',')
         .next()
         .and_then(|t| t.trim().parse::<f32>().ok())
-}
-
-fn step_escape(s: &str) -> String {
-    s.replace('\'', "''")
 }
 
 // ============================================================================

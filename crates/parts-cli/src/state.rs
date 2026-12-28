@@ -1,14 +1,52 @@
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::FabReport;
-use parts_geom::{SceneMesh, Vec3};
-use parts_lang::{ModelKind, PartDoc, ReviewPin, SidecarView};
+use parts_geom::{BoreDrift, DiffTag, SceneMesh, SurfaceKind, Vec3};
+use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{CalibrationProfile, ProofReport};
 use parts_sim::{SimInputs, SimReport};
 use parts_view::{RenderMode, SectionAxis, ViewPreset, ViewportState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+    HunkHeader,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeDiffLine {
+    pub kind: DiffLineKind,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: String,
+}
+
+/// What the Code tab's changes are measured against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeDiffBase {
+    /// Edits not yet written to the file.
+    KeptFile,
+    /// The file on disk against the last commit.
+    GitHead,
+}
+
+/// The figures behind the `Changes` view: the unsaved edits measured against the kept file.
+#[derive(Debug, Clone)]
+pub struct ChangeReport {
+    pub iou: f32,
+    /// Bores in printed parts whose axis moved.
+    pub bores_shifted: usize,
+    /// Bores in printed parts that kept their axis but changed diameter.
+    pub bores_resized: usize,
+    /// Every cylindrical face that moved or changed size, bought hardware included.
+    pub drifts: Vec<BoreDrift>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -46,7 +84,12 @@ pub struct AppState {
     pub external_path: Option<PathBuf>,
     pub doc: PartDoc,
     pub source_error: Option<String>,
+    /// `source_error` came from building the solid rather than from reading the source, so the
+    /// next solid that builds clears it.
+    build_failed: bool,
     pub overrides: BTreeMap<String, f32>,
+    pub dag_cache: DagCache,
+    pub dag_stats: DagStats,
     pub mesh: Arc<SceneMesh>,
     pub proof: ProofReport,
     pub sim: SimReport,
@@ -55,6 +98,14 @@ pub struct AppState {
     pub sidecar: SidecarView,
     pub selected_face: Option<u32>,
     pub hovered_face: Option<u32>,
+    pub highlighted_code_line: Option<usize>,
+    pub code_show_diff: bool,
+    pub code_diff_lines: Vec<CodeDiffLine>,
+    pub code_diff_base: CodeDiffBase,
+    /// Measured only while the `Changes` view is showing unsaved edits.
+    pub changes: Option<ChangeReport>,
+    /// The kept file's solid and the latch angle it was built at.
+    baseline: Option<(f32, Arc<SceneMesh>)>,
     pub viewport: Arc<Mutex<ViewportState>>,
     pub viewport_rect: [f32; 4],
     pub tab: Tab,
@@ -82,11 +133,14 @@ impl AppState {
         let mesh = Arc::new(SceneMesh::default());
         let viewport = Arc::new(Mutex::new(ViewportState::new(mesh.clone())));
         let mut state = Self {
-            active_sample: sample_idx.min(1),
+            active_sample: sample_idx.min(2),
             external_path: None,
             doc: doc.clone(),
             source_error,
+            build_failed: false,
             overrides: BTreeMap::new(),
+            dag_cache: DagCache::new(),
+            dag_stats: DagStats::default(),
             mesh: mesh.clone(),
             proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
             sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
@@ -95,6 +149,12 @@ impl AppState {
             sidecar,
             selected_face: None,
             hovered_face: None,
+            highlighted_code_line: None,
+            code_show_diff: false,
+            code_diff_lines: Vec::new(),
+            code_diff_base: CodeDiffBase::KeptFile,
+            changes: None,
+            baseline: None,
             viewport,
             viewport_rect: [0.0; 4],
             tab: Tab::View,
@@ -112,6 +172,7 @@ impl AppState {
         state.sync_viewport_theme();
         state.rebuild_geometry_and_frame_camera(true);
         state.ensure_demo_pins_if_in_memory();
+        state.refresh_code_diff();
         state
     }
 
@@ -126,6 +187,9 @@ impl AppState {
             }
             if lower == "cable-clip" || lower == "cable-clip.parts" {
                 return Ok(Self::new_with_sample(1, theme_preset));
+            }
+            if lower == "electronics-enclosure" || lower == "electronics-enclosure.parts" {
+                return Ok(Self::new_with_sample(2, theme_preset));
             }
         }
         let path = resolve_existing_path(target)?;
@@ -142,14 +206,19 @@ impl AppState {
         let (active_sample, external_path) = match (&doc.model_kind, file_name.as_str()) {
             (ModelKind::BearingBlock, "bearing-block.parts") => (0, None),
             (ModelKind::CableClip, "cable-clip.parts") => (1, None),
-            _ => (2, Some(path)),
+            (ModelKind::ElectronicsEnclosure, "electronics-enclosure.parts")
+            | (_, "electronics-enclosure.parts") => (2, None),
+            _ => (3, Some(path)),
         };
         let mut state = Self {
             active_sample,
             external_path,
             doc: doc.clone(),
             source_error: None,
+            build_failed: false,
             overrides: BTreeMap::new(),
+            dag_cache: DagCache::new(),
+            dag_stats: DagStats::default(),
             mesh: mesh.clone(),
             proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
             sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
@@ -158,6 +227,12 @@ impl AppState {
             sidecar,
             selected_face: None,
             hovered_face: None,
+            highlighted_code_line: None,
+            code_show_diff: false,
+            code_diff_lines: Vec::new(),
+            code_diff_base: CodeDiffBase::KeptFile,
+            changes: None,
+            baseline: None,
             viewport,
             viewport_rect: [0.0; 4],
             tab: Tab::View,
@@ -174,6 +249,7 @@ impl AppState {
         };
         state.sync_viewport_theme();
         state.rebuild_geometry_and_frame_camera(true);
+        state.refresh_code_diff();
         Ok(state)
     }
 
@@ -222,17 +298,28 @@ impl AppState {
     fn rebuild_geometry_and_frame_camera(&mut self, reset_camera: bool) {
         let t0 = Instant::now();
         let built = match &self.doc.model_kind {
-            ModelKind::External(path) => parts_geom::load_external_cad(path),
-            _ => parts_lang::build_scene_for_doc(
+            ModelKind::External(path) => {
+                parts_geom::load_external_cad(path).map(|m| (m, DagStats::default()))
+            }
+            _ => parts_lang::build_scene_incremental(
                 &self.doc,
                 &self.overrides,
                 self.sim_inputs.latch_angle_deg,
+                &mut self.dag_cache,
             ),
         };
         match built {
-            Ok(mesh) => {
+            Ok((mesh, dag_stats)) => {
                 let mesh = Arc::new(mesh);
                 let effective = self.effective_params();
+                self.dag_stats = dag_stats;
+                self.changes = None;
+                if !self.has_unsaved_edits() {
+                    self.baseline = Some((self.sim_inputs.latch_angle_deg, mesh.clone()));
+                }
+                if std::mem::take(&mut self.build_failed) {
+                    self.source_error = None;
+                }
                 self.proof = parts_proof::evaluate(&self.doc, &mesh, &effective, &self.cal);
                 self.sim = parts_sim::simulate(&self.doc, &mesh, &effective, &self.sim_inputs);
                 self.fab = parts_fab::plan_build(&self.doc, &mesh, self.layer_frac);
@@ -242,6 +329,7 @@ impl AppState {
                     && self.mesh.face_by_id(sel).is_none()
                 {
                     self.selected_face = None;
+                    self.highlighted_code_line = None;
                 }
                 if let Some(hov) = self.hovered_face
                     && self.mesh.face_by_id(hov).is_none()
@@ -272,10 +360,104 @@ impl AppState {
                     }
                     vp.dirty = true;
                 }
+                self.measure_changes();
                 self.rebuild_ms = t0.elapsed().as_secs_f32() * 1000.0;
             }
             Err(err) => {
+                // Preserve the last good watertight solid in `self.mesh` while surfacing the error.
+                if !self.has_unsaved_edits() {
+                    self.baseline = None;
+                }
+                self.build_failed = true;
                 self.source_error = Some(err);
+            }
+        }
+    }
+
+    /// Tags every face against the kept file, exactly as `parts diff` does. Comparing two solids
+    /// costs more than building one, so this runs only while the `Changes` view shows the answer.
+    fn measure_changes(&mut self) {
+        if self.changes.is_some() || self.render_mode() != RenderMode::SpatialDiff {
+            return;
+        }
+        let tagged = if self.has_unsaved_edits() {
+            let Some(baseline) = self.baseline_mesh() else {
+                return;
+            };
+            let report = parts_geom::compute_spatial_diff(&self.mesh, &baseline);
+            let (bores_shifted, bores_resized) = count_bores(&self.mesh, &report.bore_drifts);
+            self.changes = Some(ChangeReport {
+                iou: report.volumetric_iou,
+                bores_shifted,
+                bores_resized,
+                drifts: report.bore_drifts,
+            });
+            report.diff_mesh
+        } else {
+            // The model builders tag against the values the file was opened with, which go stale
+            // once edits are kept. A solid that matches its file has no changes.
+            if self.mesh.faces.iter().all(|f| f.diff == DiffTag::Unchanged) {
+                return;
+            }
+            let mut mesh = SceneMesh::clone(&self.mesh);
+            for face in &mut mesh.faces {
+                face.diff = DiffTag::Unchanged;
+            }
+            for vertex in &mut mesh.vertices {
+                vertex.diff_tag = DiffTag::Unchanged.as_f32();
+            }
+            mesh
+        };
+        self.mesh = Arc::new(tagged);
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.mesh = self.mesh.clone();
+            vp.mesh_rev = vp.mesh_rev.wrapping_add(1);
+            vp.dirty = true;
+        }
+    }
+
+    /// The kept file's solid at the current latch angle, so opening a latch is not a change.
+    fn baseline_mesh(&mut self) -> Option<Arc<SceneMesh>> {
+        let latch = self.sim_inputs.latch_angle_deg;
+        if let Some((built_at, mesh)) = &self.baseline
+            && (built_at - latch).abs() < 1e-4
+        {
+            return Some(mesh.clone());
+        }
+        let (mesh, _) = parts_lang::build_scene_incremental(
+            &self.doc,
+            &BTreeMap::new(),
+            latch,
+            &mut self.dag_cache,
+        )
+        .ok()?;
+        let mesh = Arc::new(mesh);
+        self.baseline = Some((latch, mesh.clone()));
+        Some(mesh)
+    }
+
+    /// Re-parses a new source string in-place, preserving the last valid 3D solid on parse error.
+    pub fn reload_source_str(&mut self, source: &str) -> Result<(), String> {
+        let path_ref = self.doc.source_path.as_deref();
+        let parsed = if parts_lang::is_partdown_source(source, path_ref) {
+            parts_lang::parse_partdown2(source, path_ref)
+        } else {
+            parts_lang::parse_parts(source, path_ref)
+        };
+        match parsed {
+            Ok(doc) => {
+                self.doc = doc;
+                self.source_error = None;
+                self.build_failed = false;
+                self.overrides.clear();
+                self.rebuild_geometry();
+                self.refresh_code_diff();
+                Ok(())
+            }
+            Err(err) => {
+                self.source_error = Some(err.clone());
+                self.build_failed = false;
+                Err(err)
             }
         }
     }
@@ -296,7 +478,14 @@ impl AppState {
                 ("latch.lip", "Check snap overhang & flex clearance"),
                 ("clamp.inner_top", "Verify 25 mm desk thickness fit"),
             ],
-            ModelKind::External(_) => &[],
+            ModelKind::ElectronicsEnclosure => &[
+                (
+                    "body.usbc_port",
+                    "Verify USB-C cable shroud clearance on front wall",
+                ),
+                ("body.rim", "Check lid alignment lip engagement"),
+            ],
+            ModelKind::Declarative | ModelKind::External(_) => &[],
         };
         let mut next_id = 1usize;
         for (face_path, note) in candidates {
@@ -314,31 +503,36 @@ impl AppState {
     }
 
     pub fn set_param_exact(&mut self, name: &str, val: f32) {
-        let clamped = if let Some(spec) = self.doc.params.iter().find(|p| p.name == name) {
-            val.clamp(spec.min, spec.max)
-        } else {
-            val
+        let clamped = match self.doc.params.iter().find(|p| p.name == name) {
+            Some(spec) => val.clamp(spec.min, spec.max),
+            None => val,
         };
-        self.overrides.insert(name.to_string(), clamped);
-        self.status_toast = None;
-        self.rebuild_geometry();
+        self.apply_param(name, clamped);
     }
 
     pub fn set_param(&mut self, name: &str, val: f32) {
-        let clamped = if let Some(spec) = self.doc.params.iter().find(|p| p.name == name) {
-            let v = val.clamp(spec.min, spec.max);
-            if spec.step > 0.0 {
-                let steps = ((v - spec.min) / spec.step).round();
+        let snapped = match self.doc.params.iter().find(|p| p.name == name) {
+            Some(spec) if spec.step > 0.0 => {
+                let steps = ((val.clamp(spec.min, spec.max) - spec.min) / spec.step).round();
                 (spec.min + steps * spec.step).clamp(spec.min, spec.max)
-            } else {
-                v
             }
-        } else {
-            val
+            Some(spec) => val.clamp(spec.min, spec.max),
+            None => val,
         };
-        self.overrides.insert(name.to_string(), clamped);
+        self.apply_param(name, snapped);
+    }
+
+    fn apply_param(&mut self, name: &str, val: f32) {
+        // A drag reports every pixel, but most pixels stay on the same step.
+        if self.overrides.get(name) == Some(&val) {
+            return;
+        }
+        self.overrides.insert(name.to_string(), val);
         self.status_toast = None;
         self.rebuild_geometry();
+        if self.code_show_diff {
+            self.refresh_code_diff();
+        }
     }
 
     pub fn step_param(&mut self, name: &str, delta_steps: f32) {
@@ -405,9 +599,7 @@ impl AppState {
                         "Saved {} edit{} to {}",
                         edits.len(),
                         if edits.len() == 1 { "" } else { "s" },
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("file")
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
                     ));
                 }
                 Err(e) => {
@@ -422,6 +614,7 @@ impl AppState {
             ));
         }
         self.rebuild_geometry();
+        self.refresh_code_diff();
     }
 
     pub fn reset_edits(&mut self) {
@@ -431,10 +624,15 @@ impl AppState {
         self.overrides.clear();
         self.status_toast = Some("Reset parameter tweaks".into());
         self.rebuild_geometry();
+        self.refresh_code_diff();
     }
 
     pub fn select_face(&mut self, id: Option<u32>) {
         self.selected_face = id;
+        self.highlighted_code_line = id
+            .and_then(|fid| self.mesh.face_by_id(fid))
+            .map(|f| f.path.clone())
+            .and_then(|path| self.code_line_for_face(&path));
         if let Ok(mut vp) = self.viewport.lock() {
             vp.selected_face = id;
             vp.dirty = true;
@@ -444,6 +642,270 @@ impl AppState {
     pub fn select_face_by_path(&mut self, path: &str) {
         if let Some(face) = self.mesh.face_by_path(path) {
             self.select_face(Some(face.face_id));
+        }
+    }
+
+    /// Selects a 1-based source line in the Code tab and bidirectionally selects its mapped 3D face.
+    pub fn select_code_line(&mut self, line: usize) {
+        self.highlighted_code_line = Some(line);
+        if let Some(face_id) = self.face_for_code_line(line) {
+            self.selected_face = Some(face_id);
+            if let Ok(mut vp) = self.viewport.lock() {
+                vp.selected_face = Some(face_id);
+                vp.dirty = true;
+            }
+        }
+    }
+
+    /// Resolves a semantic face path (e.g. `housing.seat`, `housing.mounts[left]`) to a 1-based source line.
+    pub fn code_line_for_face(&self, face_path: &str) -> Option<usize> {
+        if let Some(&line) = self.doc.face_source_lines.get(face_path) {
+            return Some(line);
+        }
+        // `body.standoff[0]_floor` belongs to the feature `body.standoff[0]`.
+        if let Some(end) = face_path.find(']')
+            && let Some(&line) = self.doc.face_source_lines.get(&face_path[..=end])
+        {
+            return Some(line);
+        }
+        let base_path = face_path.split('[').next().unwrap_or(face_path);
+        if let Some(&line) = self.doc.face_source_lines.get(base_path) {
+            return Some(line);
+        }
+        let leaf = base_path.rsplit('.').next().unwrap_or(base_path);
+        if let Some((&_, &line)) = self
+            .doc
+            .face_source_lines
+            .iter()
+            .find(|(k, _)| k.as_str() == leaf || k.ends_with(&format!(".{leaf}")))
+        {
+            return Some(line);
+        }
+
+        // Fall back to `must` rules referencing this face path or base path.
+        if let Some(rule) = self
+            .doc
+            .must_rules
+            .iter()
+            .find(|r| r.raw.contains(face_path) || r.raw.contains(base_path))
+        {
+            return Some(rule.line);
+        }
+
+        // Fall back to source lines explicitly naming the face path.
+        for (idx, line) in self.doc.source.lines().enumerate() {
+            if line.contains(face_path) || line.contains(base_path) {
+                return Some(idx + 1);
+            }
+        }
+
+        // Semantic parameter fallback for built-in flagship models.
+        let param_hint = match leaf {
+            "seat" | "seat_rim_front" | "seat_rim_back" => Some("bore_d"),
+            "mounts" => Some("pitch"),
+            "tower" | "inner" | "outer" | "rim" | "floor" => Some("wall"),
+            "tower_front" | "tower_back" => Some("depth"),
+            "inner_top" | "inner_bottom" | "jaw" => Some("desk"),
+            "lip" | "saddle" | "cable" => Some("cable"),
+            "usbc_port" | "lid" => Some("length"),
+            _ => None,
+        };
+        if let Some(pname) = param_hint
+            && let Some(spec) = self.doc.params.iter().find(|p| p.name == pname)
+        {
+            return Some(spec.line);
+        }
+
+        // Last resort: the line that declares the part this face belongs to.
+        let part = &self.mesh.face_by_path(face_path)?.part_name;
+        self.doc.face_source_lines.get(part).copied()
+    }
+
+    /// Resolves a 1-based source line in the Code tab to a matching 3D face ID.
+    pub fn face_for_code_line(&self, line: usize) -> Option<u32> {
+        // 1. Explicit face-to-line table emitted by the declarative compiler.
+        for (face_path, &ln) in &self.doc.face_source_lines {
+            if ln == line {
+                if let Some(face) = self.mesh.face_by_path(face_path) {
+                    return Some(face.face_id);
+                }
+                if let Some(face) = self
+                    .mesh
+                    .faces
+                    .iter()
+                    .find(|f| f.path.starts_with(face_path.as_str()))
+                {
+                    return Some(face.face_id);
+                }
+            }
+        }
+
+        let raw_line = self.doc.source.lines().nth(line.checked_sub(1)?)?;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            return None;
+        }
+
+        // 2. Direct face path mentioned on the line (longest match wins).
+        if let Some(face) = self
+            .mesh
+            .faces
+            .iter()
+            .filter(|f| {
+                let base = f.path.split('[').next().unwrap_or(&f.path);
+                trimmed.contains(f.path.as_str()) || trimmed.contains(base)
+            })
+            .max_by_key(|f| f.path.len())
+        {
+            return Some(face.face_id);
+        }
+
+        // 3. `param <name>` semantic mapping to its primary affected face.
+        if let Some(spec) = self.doc.params.iter().find(|p| p.line == line) {
+            let candidates: &[&str] = match spec.name.as_str() {
+                "bore_d" => &["housing.seat"],
+                "pitch" => &["housing.mounts[left]", "housing.mounts[right]"],
+                "wall" => &["housing.tower", "body.outer", "clamp.back", "clamp.outer"],
+                "height" => &["housing.tower", "body.rim", "body.outer"],
+                "depth" => &["housing.tower_front", "body.outer"],
+                "desk" => &["clamp.inner_top", "clamp.jaw"],
+                "cable" => &["latch.lip", "clamp.saddle"],
+                "width" => &["clamp.side_left", "body.outer", "lid.top"],
+                "length" | "corner_r" => &["body.outer", "body.rim"],
+                _ => &[],
+            };
+            for path in candidates {
+                if let Some(face) = self.mesh.face_by_path(path) {
+                    return Some(face.face_id);
+                }
+            }
+        }
+
+        // 4. `buy <name>` mapping to bought part or its mating bore face.
+        if let Some(sku) = self.doc.bought.iter().find(|b| b.line == line) {
+            let candidates: &[&str] = match sku.name.as_str() {
+                "bearing" => &["housing.seat", "bearing.outer"],
+                "bolts" | "screw" | "screws" => {
+                    &["housing.mounts[left]", "lid.mount[0]", "screw_fl.head"]
+                }
+                "insert" | "inserts" => &["clamp.insert_bore", "body.boss[0].bore", "body.boss[0]"],
+                "pin" => &["clamp.hinge_bore", "latch.pivot_bore"],
+                _ => &[],
+            };
+            for path in candidates {
+                if let Some(face) = self.mesh.face_by_path(path) {
+                    return Some(face.face_id);
+                }
+            }
+            if let Some(face) = self
+                .mesh
+                .faces
+                .iter()
+                .find(|f| f.part_name.contains(sku.name.as_str()))
+            {
+                return Some(face.face_id);
+            }
+        }
+
+        // 5. `must` rule mentioning a part name.
+        if trimmed.starts_with("must ")
+            && let Some(face) = self
+                .mesh
+                .faces
+                .iter()
+                .find(|f| trimmed.contains(f.part_name.as_str()))
+        {
+            return Some(face.face_id);
+        }
+
+        None
+    }
+
+    pub fn toggle_code_diff(&mut self) {
+        self.show_code_diff(!self.code_show_diff);
+    }
+
+    pub fn show_code_diff(&mut self, on: bool) {
+        self.code_show_diff = on;
+        if on {
+            self.refresh_code_diff();
+        }
+    }
+
+    /// Refreshes `code_diff_lines` from pending unsaved slider edits (against the file/doc)
+    /// or from `git diff -U3 HEAD -- <path>` when the file is git-tracked.
+    pub fn refresh_code_diff(&mut self) {
+        if self.has_unsaved_edits() {
+            let mut preview = self.doc.source.clone();
+            for (k, &v) in &self.overrides {
+                if self.is_param_modified(k)
+                    && let Ok(next) = parts_lang::rewrite_param_in_source(&preview, k, v)
+                {
+                    preview = next;
+                }
+            }
+            let base = self
+                .doc
+                .source_path
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_else(|| self.doc.source.clone());
+            self.code_diff_lines = compute_unified_diff(&base, &preview, 3);
+            self.code_diff_base = CodeDiffBase::KeptFile;
+            return;
+        }
+
+        if let Some(path) = self.doc.source_path.as_deref() {
+            if let Some(git_lines) = run_git_diff_head(path) {
+                self.code_diff_lines = git_lines;
+                self.code_diff_base = CodeDiffBase::GitHead;
+                return;
+            }
+            if let Ok(disk) = std::fs::read_to_string(path)
+                && disk != self.doc.source
+            {
+                self.code_diff_lines = compute_unified_diff(&disk, &self.doc.source, 3);
+                self.code_diff_base = CodeDiffBase::KeptFile;
+                return;
+            }
+        }
+
+        self.code_diff_lines.clear();
+        self.code_diff_base = CodeDiffBase::KeptFile;
+    }
+
+    /// Spawns `$VISUAL` or `$EDITOR` non-blocking on the active document's file path.
+    pub fn open_in_editor(&mut self) {
+        let Some(path) = self.doc.source_path.clone() else {
+            self.status_toast = Some("Built-in sample has no file on disk".into());
+            return;
+        };
+        let editor = std::env::var("VISUAL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("EDITOR")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let Some(editor_cmd) = editor else {
+            self.status_toast = Some("Set $VISUAL or $EDITOR to open files externally".into());
+            return;
+        };
+        let mut parts = editor_cmd.split_whitespace();
+        let Some(program) = parts.next() else {
+            self.status_toast = Some("Set $VISUAL or $EDITOR to open files externally".into());
+            return;
+        };
+        let extra_args: Vec<&str> = parts.collect();
+        match Command::new(program).args(&extra_args).arg(&path).spawn() {
+            Ok(_) => {
+                self.status_toast =
+                    Some(format!("Opened {} in {program}", self.display_filename()));
+            }
+            Err(err) => {
+                self.status_toast = Some(format!("Failed to launch {program}: {err}"));
+            }
         }
     }
 
@@ -496,11 +958,16 @@ impl AppState {
         }
     }
 
-    pub fn toggle_part_visibility(&mut self, idx: usize) {
-        if let Ok(mut vp) = self.viewport.lock()
-            && idx < vp.hidden_parts.len()
-        {
-            vp.hidden_parts[idx] = !vp.hidden_parts[idx];
+    /// Hides the given parts together, or shows them all once none is visible.
+    pub fn toggle_parts_visibility(&mut self, parts: &[usize]) {
+        if let Ok(mut vp) = self.viewport.lock() {
+            let hidden = &mut vp.hidden_parts;
+            let hide = parts.iter().any(|&i| hidden.get(i) == Some(&false));
+            for &i in parts {
+                if let Some(slot) = hidden.get_mut(i) {
+                    *slot = hide;
+                }
+            }
             vp.dirty = true;
         }
     }
@@ -539,11 +1006,11 @@ impl AppState {
         if idx == self.active_sample {
             return;
         }
-        if idx == 2 {
+        if idx == 3 {
             if let Some(path) = self.external_path.clone()
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
-                self.active_sample = 2;
+                self.active_sample = 3;
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -551,6 +1018,7 @@ impl AppState {
                 self.overrides.clear();
                 self.selected_face = None;
                 self.hovered_face = None;
+                self.highlighted_code_line = None;
                 self.sim_inputs.latch_angle_deg = 0.0;
                 if let Ok(mut vp) = self.viewport.lock() {
                     vp.hidden_parts.clear();
@@ -558,10 +1026,11 @@ impl AppState {
                     vp.section_axis = SectionAxis::None;
                 }
                 self.rebuild_geometry_and_frame_camera(true);
+                self.refresh_code_diff();
             }
             return;
         }
-        let sample_idx = idx.min(1);
+        let sample_idx = idx.min(2);
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -571,6 +1040,7 @@ impl AppState {
         self.overrides.clear();
         self.selected_face = None;
         self.hovered_face = None;
+        self.highlighted_code_line = None;
         self.sim_inputs.latch_angle_deg = 0.0;
         self.status_toast = None;
         if let Ok(mut vp) = self.viewport.lock() {
@@ -581,6 +1051,7 @@ impl AppState {
         }
         self.rebuild_geometry_and_frame_camera(true);
         self.ensure_demo_pins_if_in_memory();
+        self.refresh_code_diff();
     }
 
     pub fn set_viewport_rect(&mut self, rect: [f32; 4]) {
@@ -603,6 +1074,7 @@ impl AppState {
             vp.mode = mode;
             vp.dirty = true;
         }
+        self.measure_changes();
     }
 
     pub fn render_mode(&self) -> RenderMode {
@@ -749,7 +1221,13 @@ impl AppState {
                 return false;
             };
             let (o, d) = vp.camera.screen_ray(x / w, y / h, w / h);
-            (o, d, vp.explode, vp.hidden_parts.clone(), vp.section_plane())
+            (
+                o,
+                d,
+                vp.explode,
+                vp.hidden_parts.clone(),
+                vp.section_plane(),
+            )
         };
         let hit = self
             .mesh
@@ -809,7 +1287,8 @@ impl AppState {
             .unwrap_or_else(|| match self.doc.model_kind {
                 ModelKind::BearingBlock => "bearing-block".into(),
                 ModelKind::CableClip => "cable-clip".into(),
-                ModelKind::External(_) => "model".into(),
+                ModelKind::ElectronicsEnclosure => "electronics-enclosure".into(),
+                ModelKind::Declarative | ModelKind::External(_) => "model".into(),
             });
         let out_path = out_dir.join(format!("{stem}.{ext}"));
         export_mesh_to_path(&self.mesh, ext, &out_path)?;
@@ -835,11 +1314,13 @@ impl AppState {
                         self.source_error = None;
                         self.overrides.clear();
                         self.rebuild_geometry();
+                        self.refresh_code_diff();
                         self.status_toast = Some("Reloaded from file".into());
                     }
                     Err(err) => {
                         // Keep the last valid solid visible while reporting the parse error.
                         self.source_error = Some(err);
+                        self.build_failed = false;
                     }
                 }
                 changed = true;
@@ -868,9 +1349,67 @@ impl AppState {
         match self.doc.model_kind {
             ModelKind::BearingBlock => "bearing-block.parts".into(),
             ModelKind::CableClip => "cable-clip.parts".into(),
+            ModelKind::ElectronicsEnclosure => "electronics-enclosure.parts".into(),
+            ModelKind::Declarative => "design.parts".into(),
             ModelKind::External(_) => "external.cad".into(),
         }
     }
+}
+
+/// Splits drifted cylinders into shifted and resized bores. Only an inward-facing wall that runs
+/// all the way round, in a printed part, is a bore: bolt shanks, corner radii and slot ends drift
+/// too, but nobody drills them.
+fn count_bores(mesh: &SceneMesh, drifts: &[BoreDrift]) -> (usize, usize) {
+    struct Wall {
+        centre: Vec3,
+        /// Two directions across the axis.
+        across: [Vec3; 2],
+        shifted: bool,
+        facing: f32,
+        /// One bit for each eighth of a turn the wall covers.
+        octants: u8,
+    }
+    let mut walls: HashMap<u32, Wall> = HashMap::new();
+    for drift in drifts {
+        if let Some(face) = mesh.face_by_path(&drift.face_path)
+            && !face.is_bought
+            && let SurfaceKind::Cylinder { axis, .. } = face.kind
+        {
+            let aside = if axis.x.abs() < 0.7 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
+            let u = axis.cross(aside);
+            let wall = Wall {
+                centre: face.centroid,
+                across: [u, axis.cross(u)],
+                shifted: drift.center_shift_mm > 0.05,
+                facing: 0.0,
+                octants: 0,
+            };
+            walls.insert(face.face_id, wall);
+        }
+    }
+    for vertex in &mesh.vertices {
+        let Some(wall) = walls.get_mut(&vertex.face_id) else {
+            continue;
+        };
+        let normal = Vec3::from_array(vertex.normal);
+        let [x, y] = wall.across.map(|dir| normal.dot(dir));
+        // Skip flats that share the face, such as the ring a counterbore leaves.
+        if x.hypot(y) < 0.5 {
+            continue;
+        }
+        let turn = y.atan2(x) / std::f32::consts::TAU + 0.5;
+        wall.octants |= 1 << ((turn * 8.0) as u32).min(7);
+        wall.facing += normal.dot(Vec3::from_array(vertex.pos).sub(wall.centre));
+    }
+    let bores = walls
+        .values()
+        .filter(|w| w.octants == u8::MAX && w.facing < 0.0);
+    let (shifted, resized): (Vec<_>, Vec<_>) = bores.partition(|w| w.shifted);
+    (shifted.len(), resized.len())
 }
 
 pub fn export_mesh_to_path(mesh: &SceneMesh, fmt: &str, out_path: &Path) -> Result<(), String> {
@@ -902,7 +1441,9 @@ pub fn resolve_existing_path(input: &str) -> Result<PathBuf, String> {
     Err(format!("file not found: {input}"))
 }
 
-pub fn load_doc_from_path(path: &Path) -> Result<(PartDoc, SidecarView, Option<SystemTime>), String> {
+pub fn load_doc_from_path(
+    path: &Path,
+) -> Result<(PartDoc, SidecarView, Option<SystemTime>), String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -928,42 +1469,70 @@ pub fn load_doc_from_path(path: &Path) -> Result<(PartDoc, SidecarView, Option<S
             material: "PETG".into(),
             nozzle_mm: 0.4,
             layer_mm: 0.20,
+            face_source_lines: BTreeMap::new(),
+            unit_errors: Vec::new(),
+            ref_errors: Vec::new(),
         };
         return Ok((doc, sidecar, mtime));
     }
 
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    let doc = parts_lang::parse_parts(&source, Some(path))?;
+    let doc = if ext == "part" || parts_lang::is_partdown_source(&source, Some(path)) {
+        parts_lang::parse_partdown2(&source, Some(path))?
+    } else {
+        parts_lang::parse_parts(&source, Some(path))?
+    };
     Ok((doc, sidecar, mtime))
 }
 
-fn load_sample_doc(sample_idx: usize) -> (PartDoc, Option<String>, SidecarView, Option<SystemTime>) {
-    let (sample_file, embedded_src, kind, fallback_title) = if sample_idx == 1 {
-        (
+fn load_sample_doc(
+    sample_idx: usize,
+) -> (PartDoc, Option<String>, SidecarView, Option<SystemTime>) {
+    let (sample_file, embedded_src, kind, fallback_title) = match sample_idx {
+        1 => (
             "samples/cable-clip.parts",
             parts_lang::sample_cable_clip_source(),
             ModelKind::CableClip,
             "PETG Desk Cable Clip",
-        )
-    } else {
-        (
+        ),
+        2 => (
+            "samples/electronics-enclosure.parts",
+            parts_lang::sample_electronics_enclosure_source(),
+            ModelKind::ElectronicsEnclosure,
+            "ESP32 Sensor Enclosure",
+        ),
+        _ => (
             "samples/bearing-block.parts",
             parts_lang::sample_bearing_block_source(),
             ModelKind::BearingBlock,
             "608-2RS Bearing Block",
-        )
+        ),
     };
 
     let sample_path = PathBuf::from(sample_file);
     if sample_path.is_file()
-        && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&sample_path)
+        && let Ok((mut doc, sidecar, mtime)) = load_doc_from_path(&sample_path)
     {
+        if sample_idx == 2
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::ElectronicsEnclosure;
+        }
         return (doc, None, sidecar, mtime);
     }
 
     match parts_lang::parse_parts(embedded_src, None) {
-        Ok(doc) => (doc, None, SidecarView::default(), None),
+        Ok(mut doc) => {
+            if sample_idx == 2
+                && let ModelKind::External(ref p) = doc.model_kind
+                && !p.is_file()
+            {
+                doc.model_kind = ModelKind::ElectronicsEnclosure;
+            }
+            (doc, None, SidecarView::default(), None)
+        }
         Err(err) => {
             let fallback = PartDoc {
                 source_path: None,
@@ -977,6 +1546,9 @@ fn load_sample_doc(sample_idx: usize) -> (PartDoc, Option<String>, SidecarView, 
                 material: "PETG".into(),
                 nozzle_mm: 0.4,
                 layer_mm: 0.20,
+                face_source_lines: BTreeMap::new(),
+                unit_errors: Vec::new(),
+                ref_errors: Vec::new(),
             };
             (fallback, Some(err), SidecarView::default(), None)
         }
@@ -985,4 +1557,495 @@ fn load_sample_doc(sample_idx: usize) -> (PartDoc, Option<String>, SidecarView, 
 
 fn file_mtime_of(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn run_git_diff_head(path: &Path) -> Option<Vec<CodeDiffLine>> {
+    let abs = std::fs::canonicalize(path).ok()?;
+    let dir = abs.parent()?;
+    // An untracked file has an empty diff too, which must not read as "no changes".
+    let tracked = Command::new("git")
+        .current_dir(dir)
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(&abs)
+        .output()
+        .ok()?;
+    if !tracked.status.success() {
+        return None;
+    }
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["diff", "-U3", "HEAD", "--"])
+        .arg(&abs)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if stdout.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    Some(parse_unified_diff(&stdout))
+}
+
+/// Parses standard unified diff output (`git diff -U3`) into structured `CodeDiffLine`s.
+pub fn parse_unified_diff(raw: &str) -> Vec<CodeDiffLine> {
+    let mut out = Vec::new();
+    let mut old_ln = 0usize;
+    let mut new_ln = 0usize;
+    let mut in_hunk = false;
+
+    for line in raw.lines() {
+        if line.starts_with("@@ ") {
+            if let Some((o, n)) = parse_hunk_header(line) {
+                old_ln = o;
+                new_ln = n;
+                in_hunk = true;
+                out.push(CodeDiffLine {
+                    kind: DiffLineKind::HunkHeader,
+                    old_line: None,
+                    new_line: None,
+                    text: line.to_string(),
+                });
+            }
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('+') {
+            out.push(CodeDiffLine {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(new_ln),
+                text: rest.to_string(),
+            });
+            new_ln += 1;
+        } else if let Some(rest) = line.strip_prefix('-') {
+            out.push(CodeDiffLine {
+                kind: DiffLineKind::Removed,
+                old_line: Some(old_ln),
+                new_line: None,
+                text: rest.to_string(),
+            });
+            old_ln += 1;
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            out.push(CodeDiffLine {
+                kind: DiffLineKind::Context,
+                old_line: Some(old_ln),
+                new_line: Some(new_ln),
+                text: rest.to_string(),
+            });
+            old_ln += 1;
+            new_ln += 1;
+        } else if line.starts_with('\\') {
+            continue;
+        }
+    }
+    out
+}
+
+fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let end = rest.find(" @@")?;
+    let header = &rest[..end];
+    let mut parts = header.split_whitespace();
+    let old_tok = parts.next()?.strip_prefix('-')?;
+    let new_tok = parts.next()?.strip_prefix('+')?;
+    let old_start: usize = old_tok.split(',').next()?.parse().ok()?;
+    let new_start: usize = new_tok.split(',').next()?.parse().ok()?;
+    Some((old_start, new_start))
+}
+
+/// Computes a clean unified diff with `context` surrounding lines between `old` and `new`.
+pub fn compute_unified_diff(old: &str, new: &str, context: usize) -> Vec<CodeDiffLine> {
+    if old == new {
+        return Vec::new();
+    }
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let n = old_lines.len();
+    let m = new_lines.len();
+
+    // Trim shared prefix and suffix so LCS stays small and fast on large files.
+    let mut prefix = 0usize;
+    while prefix < n && prefix < m && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < n
+        && suffix + prefix < m
+        && old_lines[n - 1 - suffix] == new_lines[m - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..n - suffix];
+    let new_mid = &new_lines[prefix..m - suffix];
+    let a_len = old_mid.len();
+    let b_len = new_mid.len();
+
+    let mut ops: Vec<CodeDiffLine> = Vec::with_capacity(n + m);
+    for (i, &ln) in old_lines[..prefix].iter().enumerate() {
+        ops.push(CodeDiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(i + 1),
+            new_line: Some(i + 1),
+            text: ln.to_string(),
+        });
+    }
+
+    // LCS DP over the changed middle slice (bounded fallback for very huge files).
+    if a_len.saturating_mul(b_len) <= 400_000 {
+        let cols = b_len + 1;
+        let mut dp = vec![0u32; (a_len + 1) * cols];
+        for i in (0..a_len).rev() {
+            for j in (0..b_len).rev() {
+                dp[i * cols + j] = if old_mid[i] == new_mid[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
+            }
+        }
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < a_len || j < b_len {
+            if i < a_len && j < b_len && old_mid[i] == new_mid[j] {
+                ops.push(CodeDiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: Some(prefix + i + 1),
+                    new_line: Some(prefix + j + 1),
+                    text: old_mid[i].to_string(),
+                });
+                i += 1;
+                j += 1;
+            } else if i < a_len && (j == b_len || dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)])
+            {
+                ops.push(CodeDiffLine {
+                    kind: DiffLineKind::Removed,
+                    old_line: Some(prefix + i + 1),
+                    new_line: None,
+                    text: old_mid[i].to_string(),
+                });
+                i += 1;
+            } else {
+                ops.push(CodeDiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some(prefix + j + 1),
+                    text: new_mid[j].to_string(),
+                });
+                j += 1;
+            }
+        }
+    } else {
+        for (i, &ln) in old_mid.iter().enumerate() {
+            ops.push(CodeDiffLine {
+                kind: DiffLineKind::Removed,
+                old_line: Some(prefix + i + 1),
+                new_line: None,
+                text: ln.to_string(),
+            });
+        }
+        for (j, &ln) in new_mid.iter().enumerate() {
+            ops.push(CodeDiffLine {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(prefix + j + 1),
+                text: ln.to_string(),
+            });
+        }
+    }
+
+    for k in 0..suffix {
+        ops.push(CodeDiffLine {
+            kind: DiffLineKind::Context,
+            old_line: Some(n - suffix + k + 1),
+            new_line: Some(m - suffix + k + 1),
+            text: old_lines[n - suffix + k].to_string(),
+        });
+    }
+
+    // Group changed runs with `context` surrounding lines into unified hunks.
+    let changed_indices: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, op)| (op.kind != DiffLineKind::Context).then_some(idx))
+        .collect();
+    if changed_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for idx in changed_indices {
+        let start = idx.saturating_sub(context);
+        let end = (idx + context + 1).min(ops.len());
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            ranges.push((start, end));
+        }
+    }
+
+    let mut out = Vec::new();
+    for (start, end) in ranges {
+        let slice = &ops[start..end];
+        let old_start = slice.iter().find_map(|l| l.old_line).unwrap_or(1);
+        let new_start = slice.iter().find_map(|l| l.new_line).unwrap_or(1);
+        let old_count = slice.iter().filter(|l| l.old_line.is_some()).count();
+        let new_count = slice.iter().filter(|l| l.new_line.is_some()).count();
+        out.push(CodeDiffLine {
+            kind: DiffLineKind::HunkHeader,
+            old_line: None,
+            new_line: None,
+            text: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
+        });
+        out.extend(slice.iter().cloned());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unified_diff_computes_and_parses_single_line_param_edit() {
+        let old = parts_lang::sample_bearing_block_source();
+        let new = parts_lang::rewrite_param_in_source(old, "pitch", 60.0).unwrap();
+        let diff = compute_unified_diff(old, &new, 2);
+        assert!(diff.iter().any(|l| l.kind == DiffLineKind::HunkHeader));
+        assert_eq!(
+            diff.iter()
+                .filter(|l| l.kind == DiffLineKind::Removed)
+                .count(),
+            1
+        );
+        assert_eq!(
+            diff.iter()
+                .filter(|l| l.kind == DiffLineKind::Added)
+                .count(),
+            1
+        );
+
+        let raw =
+            "@@ -10,3 +10,3 @@\n context\n-param pitch = 54.0 mm\n+param pitch = 60.0 mm\n after\n";
+        let parsed = parse_unified_diff(raw);
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[0].kind, DiffLineKind::HunkHeader);
+        assert_eq!(parsed[2].old_line, Some(11));
+        assert_eq!(parsed[3].new_line, Some(11));
+    }
+
+    #[test]
+    fn bidirectional_face_code_sync_and_third_sample_work() {
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        st.select_face_by_path("housing.seat");
+        let line = st
+            .highlighted_code_line
+            .expect("housing.seat maps to a line");
+        assert!(line >= 1);
+
+        // Reverse lookup: clicking the `pitch` param line selects a mount face.
+        let pitch_line = st
+            .doc
+            .params
+            .iter()
+            .find(|p| p.name == "pitch")
+            .unwrap()
+            .line;
+        st.select_code_line(pitch_line);
+        let selected_path = st
+            .selected_face
+            .and_then(|id| st.mesh.face_by_id(id))
+            .map(|f| f.path.clone())
+            .unwrap_or_default();
+        assert!(
+            selected_path.starts_with("housing.mounts"),
+            "expected mount face for pitch line, got {selected_path}"
+        );
+
+        // Switch to 3rd flagship sample (ESP32 Sensor Enclosure).
+        st.switch_model(2);
+        assert_eq!(st.active_sample, 2);
+        assert!(!st.mesh.vertices.is_empty());
+        assert!(st.mesh.watertight);
+    }
+
+    #[test]
+    fn reload_source_str_preserves_last_good_solid_on_error() {
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        let good_verts = st.mesh.vertices.len();
+        assert!(good_verts > 0);
+        assert!(st.mesh.watertight);
+
+        let err = st
+            .reload_source_str("parts 1\nparam bore_d = 22.2 in 21..23 \"Missing mm\"\n")
+            .unwrap_err();
+        assert!(err.contains("#UNIT!"), "expected #UNIT! error, got: {err}");
+        assert!(st.source_error.is_some());
+        assert_eq!(st.mesh.vertices.len(), good_verts);
+        assert!(st.mesh.watertight);
+    }
+
+    #[test]
+    fn changes_view_measures_the_same_diff_as_the_cli() {
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        let kept = st.mesh.clone();
+        st.set_param_exact("pitch", 62.0);
+        assert!(
+            st.changes.is_none(),
+            "nothing is measured until it is shown"
+        );
+
+        st.set_render_mode(RenderMode::SpatialDiff);
+        let cli = parts_geom::compute_spatial_diff(&st.mesh, &kept);
+        let tag = |path: &str| st.mesh.face_by_path(path).map(|f| f.diff);
+        for path in ["bolt_left.head", "bolt_right.shank", "housing.rib_left"] {
+            assert_eq!(tag(path), Some(DiffTag::Shifted), "{path}");
+        }
+        for face in &cli.diff_mesh.faces {
+            assert_eq!(tag(&face.path), Some(face.diff), "{}", face.path);
+        }
+        let shown = st.viewport.lock().unwrap().mesh.clone();
+        assert!(
+            Arc::ptr_eq(&shown, &st.mesh),
+            "the viewport draws the measured solid"
+        );
+
+        let report = st.changes.as_ref().expect("measured");
+        assert!((report.iou - cli.volumetric_iou).abs() < 1e-6);
+        // Six cylinders move; four of them are bolts.
+        assert_eq!((report.bores_shifted, report.bores_resized), (2, 0));
+        assert_eq!(report.drifts.len(), 6);
+
+        // Dragging on while the view is open keeps measuring; a resized seat is not a shift.
+        st.reset_edits();
+        assert!(st.changes.is_none());
+        st.set_param_exact("bore_d", 22.6);
+        let report = st.changes.as_ref().expect("measured on rebuild");
+        assert_eq!((report.bores_shifted, report.bores_resized), (0, 1));
+    }
+
+    #[test]
+    fn kept_values_and_open_latches_are_not_changes() {
+        let clean = |st: &AppState| st.mesh.faces.iter().all(|f| f.diff == DiffTag::Unchanged);
+
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        st.doc.source_path = None;
+        st.set_render_mode(RenderMode::SpatialDiff);
+        st.set_param_exact("pitch", 62.0);
+        assert!(!clean(&st));
+        st.keep_edits();
+        assert!(clean(&st), "a kept value is the new baseline");
+
+        let mut st = AppState::new_with_sample(1, ThemePreset::Graphite);
+        st.set_render_mode(RenderMode::SpatialDiff);
+        st.set_param_exact("width", 20.0);
+        let at_rest = st.changes.as_ref().expect("measured").drifts.len();
+        st.set_latch_angle(40.0);
+        let swung = st.changes.as_ref().expect("measured").drifts.len();
+        assert_eq!(swung, at_rest, "the baseline swings with the latch");
+    }
+
+    #[test]
+    fn every_named_face_leads_to_a_source_line() {
+        for sample in 0..3 {
+            let st = AppState::new_with_sample(sample, ThemePreset::Graphite);
+            for face in &st.mesh.faces {
+                assert!(
+                    st.code_line_for_face(&face.path).is_some(),
+                    "{} has no source line",
+                    face.path
+                );
+            }
+        }
+        let st = AppState::new_with_sample(2, ThemePreset::Graphite);
+        let line = |path: &str| st.code_line_for_face(path);
+        assert_eq!(line("body.boss[0]_floor"), line("body.boss[0]"));
+        assert_eq!(line("lid.mount[1]_cbore"), line("lid.mount[1]"));
+        let screws = st
+            .doc
+            .bought
+            .iter()
+            .find(|b| b.name == "screws")
+            .map(|b| b.line);
+        assert_eq!(line("screw_fl.revolve[2]"), screws);
+    }
+
+    #[test]
+    fn a_file_without_a_commit_never_reads_as_unchanged() {
+        let dir = std::env::temp_dir().join(format!("parts_untracked_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git").current_dir(&dir).args(args).output();
+            assert!(out.expect("git runs").status.success(), "git {args:?}");
+        };
+        let file = dir.join("block.parts");
+        std::fs::write(&file, parts_lang::sample_bearing_block_source()).unwrap();
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ]);
+
+        let mut st =
+            AppState::from_target(Some(file.to_str().unwrap()), ThemePreset::Graphite).unwrap();
+        assert_eq!(st.code_diff_base, CodeDiffBase::KeptFile);
+        git(&["add", "block.parts"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "block",
+        ]);
+        st.refresh_code_diff();
+        assert_eq!(st.code_diff_base, CodeDiffBase::GitHead);
+        assert!(st.code_diff_lines.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grouped_parts_hide_and_show_together() {
+        let mut st = AppState::new_with_sample(2, ThemePreset::Graphite);
+        st.toggle_parts_visibility(&[2]);
+        st.toggle_parts_visibility(&[2, 3, 4, 5]);
+        assert!(
+            (2..6).all(|i| st.is_part_hidden(i)),
+            "a mixed group hides first"
+        );
+        st.toggle_parts_visibility(&[2, 3, 4, 5]);
+        assert!((0..10).all(|i| !st.is_part_hidden(i)));
+    }
+
+    #[test]
+    fn build_errors_clear_with_the_next_good_solid_but_source_errors_stay() {
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        let _ = st.reload_source_str("hello");
+        st.set_param_exact("pitch", 60.0);
+        assert!(
+            st.source_error.is_some(),
+            "the file on disk is still broken"
+        );
+
+        let mut st = AppState::new_with_sample(0, ThemePreset::Graphite);
+        st.source_error = Some("#SOLID! wall is thicker than the block".into());
+        st.build_failed = true;
+        st.set_param_exact("pitch", 60.0);
+        assert!(st.source_error.is_none());
+    }
 }

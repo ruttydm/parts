@@ -1,8 +1,33 @@
 #![forbid(unsafe_code)]
 
+pub mod brep;
 mod builder;
+pub mod bvh;
 mod io;
 mod models;
+pub mod ops;
+pub mod profile2d;
+pub mod step_ap214;
+
+pub use brep::{
+    AnalyticSurface, BRepAssembly, BRepEdge, BRepFace, BRepSolid, BRepVertex, CoEdge, EdgeCurve,
+    FaceLineage, FaceLoop, RefError, TopologyReport, adaptive_circle_segments,
+};
+pub use bvh::{
+    BoreDrift, BvhRayHit, BvhTri, ClashHit, MeshBvh, SpatialDiffReport, check_part_interference,
+    compute_spatial_diff, measure_part_min_wall,
+};
+pub use ops::{
+    BoreSpec, MirrorAxis, add_bore, add_boss, box_solid, chamfer_top_bottom, combine_solids,
+    cone_solid, cut_pocket, cut_pocket_on_face, cylinder_solid, extrude, fillet_vertical_corners,
+    mirror, pattern_linear, pattern_radial, revolve, rotate_xyz, shell_open_top, sphere_solid,
+    split_face_by_plane, torus_solid, translate,
+};
+pub use profile2d::{
+    Contour2D, ContourKind, Profile2D, Vec2, intersect_2d, signed_area_2d, subtract_2d,
+    triangulate_polygon_with_holes, union_2d,
+};
+pub use step_ap214::{brep_to_step_string, export_brep_step, export_scene_step};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -244,6 +269,12 @@ pub enum SurfaceKind {
     Plane,
     Cylinder { radius: f32, axis: Vec3 },
     Cone,
+    Sphere { radius: f32 },
+    Torus {
+        major_radius: f32,
+        minor_radius: f32,
+        axis: Vec3,
+    },
     Freeform,
 }
 
@@ -258,6 +289,7 @@ pub enum DiffTag {
     Unchanged,
     Added,
     Removed,
+    Shifted,
 }
 
 impl DiffTag {
@@ -266,6 +298,7 @@ impl DiffTag {
             Self::Unchanged => 0.0,
             Self::Added => 1.0,
             Self::Removed => -1.0,
+            Self::Shifted => 2.0,
         }
     }
 }
@@ -509,6 +542,20 @@ pub fn build_cable_clip(
     models::build_cable_clip(params, latch_angle_deg, baseline)
 }
 
+pub fn build_electronics_enclosure(
+    params: &BTreeMap<String, f32>,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> SceneMesh {
+    models::build_electronics_enclosure(params, baseline)
+}
+
+pub fn build_electronics_enclosure_brep(
+    params: &BTreeMap<String, f32>,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> Vec<BRepSolid> {
+    models::build_electronics_enclosure_brep(params, baseline)
+}
+
 pub fn load_external_cad(path: &Path) -> Result<SceneMesh, String> {
     io::load_external_cad(path)
 }
@@ -617,6 +664,14 @@ mod tests {
         assert_eq!(mesh.face_by_path("housing.seat").unwrap().diff, DiffTag::Added);
         assert_eq!(mesh.face_by_path("housing.tower").unwrap().diff, DiffTag::Added);
         assert_eq!(mesh.face_by_path("housing.base_top").unwrap().diff, DiffTag::Removed);
+        assert_eq!(
+            mesh.face_by_path("housing.mounts[left]").unwrap().diff,
+            DiffTag::Shifted
+        );
+        assert_eq!(
+            mesh.face_by_path("housing.mounts[right]").unwrap().diff,
+            DiffTag::Shifted
+        );
     }
 
     #[test]
@@ -784,5 +839,239 @@ END-ISO-10303-21;
         let _ = std::fs::remove_file(&cyl_path);
         assert_eq!(cyl.parts.len(), 1);
         assert!(cyl.parts[0].volume_mm3 > 700.0);
+    }
+
+    #[test]
+    fn brep_primitives_and_feature_ops_are_exact_and_watertight() {
+        let bx = box_solid(40.0, 24.0, 12.0, "plate").unwrap();
+        let rep = bx.validate_topology();
+        assert!(rep.valid && rep.watertight, "box errors: {:?}", rep.errors);
+        assert!((rep.volume_mm3 - 40.0 * 24.0 * 12.0).abs() < 1.0);
+
+        let cyl = cylinder_solid(20.0, 30.0, "shaft").unwrap();
+        let rep = cyl.validate_topology();
+        assert!(rep.valid && rep.watertight, "cyl errors: {:?}", rep.errors);
+        let exp_cyl_vol = std::f32::consts::PI * 100.0 * 30.0;
+        assert!((rep.volume_mm3 - exp_cyl_vol).abs() / exp_cyl_vol < 0.01);
+
+        let cone = cone_solid(20.0, 0.0, 18.0, "tip").unwrap();
+        let rep = cone.validate_topology();
+        assert!(rep.valid && rep.watertight, "cone errors: {:?}", rep.errors);
+        let frustum = cone_solid(20.0, 10.0, 15.0, "frust").unwrap();
+        let rep = frustum.validate_topology();
+        assert!(rep.valid && rep.watertight, "frustum errors: {:?}", rep.errors);
+
+        let sph = sphere_solid(24.0, "ball").unwrap();
+        let rep = sph.validate_topology();
+        assert!(rep.valid && rep.watertight, "sphere errors: {:?}", rep.errors);
+        let exp_sph_vol = (4.0 / 3.0) * std::f32::consts::PI * 12.0_f32.powi(3);
+        assert!((rep.volume_mm3 - exp_sph_vol).abs() / exp_sph_vol < 0.02);
+
+        let tor = torus_solid(30.0, 8.0, "oring").unwrap();
+        let rep = tor.validate_topology();
+        assert!(rep.valid && rep.watertight, "torus errors: {:?}", rep.errors);
+        let exp_tor_vol = 2.0 * std::f32::consts::PI.powi(2) * 15.0 * 16.0;
+        assert!((rep.volume_mm3 - exp_tor_vol).abs() / exp_tor_vol < 0.03);
+
+        // Partial 180-degree revolve
+        let partial = revolve(&[(4.0, 0.0), (12.0, 0.0), (12.0, 10.0), (4.0, 10.0)], 180.0, "half_ring").unwrap();
+        let rep = partial.validate_topology();
+        assert!(rep.valid && rep.watertight, "partial revolve errors: {:?}", rep.errors);
+
+        // Add counterbored + chamfered through-bore & blind bore + shell + boss
+        let mut spec = BoreSpec::through("mount_l", [-10.0, 0.0], 4.5);
+        spec.counterbore = Some((8.0, 3.0));
+        spec.chamfer = Some(0.5);
+        let bored = add_bore(&bx, spec).unwrap();
+        let bored = add_bore(&bored, BoreSpec::blind("pilot", [10.0, 0.0], 4.0, 6.0)).unwrap();
+        let rep = bored.validate_topology();
+        assert!(rep.valid && rep.watertight, "bored plate errors: {:?}", rep.errors);
+        assert!(bored.resolve_face("plate.mount_l").is_ok());
+        assert!(bored.resolve_face("pilot").is_ok());
+
+        // Fillet + chamfer + mirror
+        let filleted = fillet_vertical_corners(&bx, 4.0).unwrap();
+        assert!(filleted.validate_topology().valid);
+        let chamfered = chamfer_top_bottom(&bx, 1.5).unwrap();
+        assert!(chamfered.validate_topology().valid);
+        let mirrored = mirror(&bored, MirrorAxis::X);
+        assert!(mirrored.validate_topology().valid);
+
+        // Open-top shell + boss
+        let shelled = shell_open_top(&filleted, 2.5, 2.5).unwrap();
+        let with_boss = add_boss(&shelled, "standoff", [0.0, 0.0], 6.0, 2.5, 5.0).unwrap();
+        let rep = with_boss.validate_topology();
+        assert!(rep.valid && rep.watertight, "shell+boss errors: {:?}", rep.errors);
+        assert!(with_boss.resolve_face("rim").is_ok());
+        assert!(with_boss.resolve_face("floor").is_ok());
+        assert!(with_boss.resolve_face("standoff").is_ok());
+    }
+
+    #[test]
+    fn profile2d_booleans_preserve_analytic_circles_and_clip_overlaps() {
+        // 1. Subtracting an interior circle preserves ContourKind::Circle -> exact Cylinder on extrude!
+        let plate = Profile2D::rect(40.0, 30.0);
+        let hole = Profile2D::circle(10.0).translate(5.0, 0.0);
+        let sub = subtract_2d(&plate, &hole);
+        assert_eq!(sub.holes.len(), 1);
+        assert!(matches!(sub.holes[0].kind, ContourKind::Circle { radius, .. } if (radius - 5.0).abs() < 1e-4));
+        let solid = extrude(&sub, 8.0, "washer_plate").unwrap();
+        assert!(solid.validate_topology().valid);
+        let hole_fid = solid.resolve_face("washer_plate.hole[0]").unwrap();
+        assert!(matches!(
+            solid.face_by_id(hole_fid).unwrap().surface,
+            AnalyticSurface::Cylinder { radius, inward: true, .. } if (radius - 5.0).abs() < 1e-4
+        ));
+
+        // 2. Overlapping union (`plate + ear`) & edge-notch subtraction (`rect - notch`) & intersect
+        let ear = Profile2D::rect(20.0, 12.0).translate(22.0, 0.0);
+        let u = union_2d(&plate, &ear);
+        let u_area = u.area();
+        // 40*30 + 20*12 - overlap(8*12) = 1200 + 240 - 96 = 1344
+        assert!((u_area - 1344.0).abs() < 2.0, "union area={u_area}");
+        assert!(extrude(&u, 6.0, "plate_with_ear").unwrap().validate_topology().valid);
+
+        let notch = Profile2D::rect(10.0, 10.0).translate(20.0, 0.0);
+        let notched = subtract_2d(&plate, &notch);
+        // 1200 - 50 = 1150
+        assert!((notched.area() - 1150.0).abs() < 2.0, "notched area={}", notched.area());
+        assert!(extrude(&notched, 6.0, "notched").unwrap().validate_topology().valid);
+
+        let inter = intersect_2d(&plate, &notch);
+        assert!((inter.area() - 50.0).abs() < 1.0, "intersect area={}", inter.area());
+    }
+
+    #[test]
+    fn split_face_triggers_ref_ambiguity_and_preserves_watertightness() {
+        let plate = box_solid(40.0, 20.0, 8.0, "plate").unwrap();
+        assert!(plate.resolve_face("plate.top").is_ok());
+        assert!(plate.resolve_face("top").is_ok());
+
+        let split = split_face_by_plane(&plate, "plate.top", Vec3::ZERO, Vec3::X).unwrap();
+        let rep = split.validate_topology();
+        assert!(rep.valid && rep.watertight, "split errors: {:?}", rep.errors);
+
+        // Querying original path or role must now return RefError::Ambiguous!
+        match split.resolve_face("plate.top") {
+            Err(RefError::Ambiguous { selector, candidates }) => {
+                assert_eq!(selector, "plate.top");
+                assert_eq!(candidates.len(), 2);
+                assert!(candidates.contains(&"plate.top#0".to_string()));
+                assert!(candidates.contains(&"plate.top#1".to_string()));
+            }
+            other => panic!("expected RefError::Ambiguous, got {other:?}"),
+        }
+        assert!(matches!(split.resolve_face("top"), Err(RefError::Ambiguous { .. })));
+        assert!(split.resolve_face("plate.top#0").is_ok());
+        assert!(split.resolve_face("plate.top#1").is_ok());
+        assert!(matches!(
+            split.resolve_face("plate.nonexistent"),
+            Err(RefError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn bvh_clash_detection_min_wall_and_spatial_diff() {
+        // 1. Clean nominal bearing block -> ZERO false clashes!
+        let nominal = build_bearing_block(&BTreeMap::new(), None);
+        let nominal_clashes = check_part_interference(&nominal);
+        assert!(
+            nominal_clashes.is_empty(),
+            "nominal bearing block should have 0 clashes, found: {nominal_clashes:?}"
+        );
+
+        // 2. Narrow pitch bearing block (pitch=34 mm) -> bolt heads crash into housing tower!
+        let mut clash_p = BTreeMap::new();
+        clash_p.insert("pitch".into(), 34.0);
+        let clashing = build_bearing_block(&clash_p, None);
+        let hits = check_part_interference(&clashing);
+        assert!(!hits.is_empty(), "narrow pitch=34 mm must trigger #CLASH!");
+
+        // 3. Geometric min-wall measurement on a 2.8 mm hollow shell
+        let shell_box = box_solid(50.0, 40.0, 20.0, "box").unwrap();
+        let shell = shell_open_top(&shell_box, 2.8, 2.8).unwrap();
+        let shell_mesh = shell.tessellate(0.05);
+        let (min_w, face) = measure_part_min_wall(&shell_mesh, 0).expect("min wall");
+        assert!(
+            (min_w - 2.8).abs() < 0.25,
+            "expected ~2.8 mm wall, measured {min_w} mm on {face}"
+        );
+
+        // 4. 3D Spatial Diff detects shifted bolt mounts, bore diameter drift, and IoU < 1
+        let mut mod_p = BTreeMap::new();
+        mod_p.insert("bore_d".into(), 23.0);
+        mod_p.insert("pitch".into(), 60.0);
+        let modified = build_bearing_block(&mod_p, None);
+        let diff = compute_spatial_diff(&modified, &nominal);
+        assert!(diff.volumetric_iou > 0.5 && diff.volumetric_iou < 0.99);
+        assert!(
+            diff.shifted_faces.iter().any(|f| f == "housing.mounts[left]"),
+            "expected shifted left mount in {:?}",
+            diff.shifted_faces
+        );
+        assert!(
+            diff.bore_drifts.iter().any(|b| b.face_path == "housing.seat" && (b.new_diameter_mm - 23.0).abs() < 0.05),
+            "expected housing.seat bore drift in {:?}",
+            diff.bore_drifts
+        );
+    }
+
+    #[test]
+    fn electronics_enclosure_is_watertight_clash_free_and_exports_analytic_step() {
+        let params = BTreeMap::new();
+        let solids = build_electronics_enclosure_brep(&params, None);
+        assert_eq!(solids.len(), 10);
+        for s in &solids {
+            let rep = s.validate_topology();
+            assert!(
+                rep.valid && rep.watertight,
+                "enclosure solid '{}' invalid: {:?}",
+                s.name,
+                rep.errors
+            );
+        }
+
+        let mesh = build_electronics_enclosure(&params, None);
+        assert_eq!(mesh.parts.len(), 10);
+        assert!(mesh.watertight, "electronics enclosure assembly must be watertight");
+        assert!(mesh.parts[0].bounds.min.z.abs() < 1e-4, "body must sit on Z = 0");
+
+        // Verify key semantic faces exist
+        for path in [
+            "body.outer",
+            "body.inner",
+            "body.rim",
+            "body.floor",
+            "body.boss[0]",
+            "body.boss[3]",
+            "body.standoff[0]",
+            "body.standoff[3]",
+            "body.usbc_port",
+            "lid.mount[0]",
+            "lid.mount[3]",
+        ] {
+            assert!(
+                mesh.face_by_path(path).is_some(),
+                "missing enclosure face '{path}'"
+            );
+        }
+
+        // Zero volumetric interference across all 10 assembly parts!
+        let clashes = check_part_interference(&mesh);
+        assert!(
+            clashes.is_empty(),
+            "nominal electronics enclosure should have 0 clashes, found: {clashes:?}"
+        );
+
+        // Exact analytic STEP AP214 round-trip!
+        let step_path = tmp_path("enclosure.step");
+        export_brep_step(&solids, &step_path).expect("export_brep_step");
+        let reimported = load_external_cad(&step_path).expect("reimport analytic STEP");
+        let _ = std::fs::remove_file(&step_path);
+        assert_eq!(reimported.parts.len(), 10);
+        assert!(
+            reimported.watertight,
+            "reimported analytic STEP enclosure must remain watertight"
+        );
     }
 }

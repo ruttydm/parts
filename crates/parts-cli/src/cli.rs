@@ -3,8 +3,8 @@ use crate::state::{
 };
 use crate::theme::ThemePreset;
 use crate::ui;
-use parts_geom::{SceneMesh, SurfaceKind};
-use parts_lang::{PartDoc, SidecarView};
+use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
+use parts_lang::{ModelKind, PartDoc, SidecarView};
 use parts_proof::Severity;
 use parts_view::{
     CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
@@ -15,7 +15,8 @@ use rune::{AppSpec, Env, Runtime, Tx};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,20 +27,33 @@ USAGE:
   parts [file] [--theme omarchy|graphite|gruvbox|latte|rose-pine]
   parts check <file> [--strict] [--json] [--param k=v ...]
   parts inspect <file> [face] [--json]
+  parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
   parts render <file> [options] -o <out.png>
   parts build <file> --format step|3mf|stl [--param k=v ...] [-o <out>]
   parts snap [file] [options] -o <app.png>
+  parts skill --install [--target repo|claude|codex|opencode|cursor|all] | --tokens | --print
+  parts mcp
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
   bearing-block          608-2RS Bearing Block
   cable-clip             PETG Desk Cable Clip
+  electronics-enclosure  ESP32 Sensor Enclosure
+
+DIFF OPTIONS:
+  --against <path|HEAD>              Baseline .parts/.part/.step/.3mf/.stl file or Git HEAD
+  --param k=v                        Override bounded parameter on target (repeatable)
+  --views quad|iso|front|right|top   Camera preset for diff PNG (default: iso)
+  --theme <preset>                   omarchy | graphite | gruvbox | latte | rose-pine
+  --width <px> --height <px>         Diff PNG dimensions (default: 1280x840)
+  --json                             Machine-readable spatial diff JSON
+  -o, --out <diff.png>               Render green/red/amber SpatialDiff PNG
 
 RENDER OPTIONS:
   --views quad|iso|front|right|top   Camera preset or 2x2 quad view (default: iso)
   --dfm                              Overhang / DFM heatmap mode
-  --changes                          3D spatial diff mode (added green / removed red)
+  --changes                          3D spatial diff mode (added green / removed red / shifted amber)
   --section none|x|y|z               Cross-section plane axis
   --section-frac <0..1>              Section plane position (default: 0.52)
   --explode <0..1>                   Exploded assembly factor (default: 0.0)
@@ -57,6 +71,7 @@ SNAP OPTIONS (headless full-window Rune screenshot):
   --explode <0..1>                   Explode factor
   --param k=v                        Parameter override (repeatable)
   --select <face.path>               Select face before snap
+  --code-diff                        Open the Code tab on its changes (unsaved, or against HEAD)
   --width <px> --height <px>         Window dimensions (default: 1280x800)
   -o, --out <path>                   Output PNG path
 ";
@@ -72,6 +87,7 @@ pub struct SnapOpts {
     pub explode: f32,
     pub params: BTreeMap<String, f32>,
     pub select_face: Option<String>,
+    pub code_diff: bool,
     pub width: u32,
     pub height: u32,
     pub out_path: PathBuf,
@@ -89,6 +105,7 @@ impl Default for SnapOpts {
             explode: 0.0,
             params: BTreeMap::new(),
             select_face: None,
+            code_diff: false,
             width: 1280,
             height: 800,
             out_path: PathBuf::from("app.png"),
@@ -121,10 +138,13 @@ where
         }
         "check" => cmd_check(&tail[1..]),
         "inspect" => cmd_inspect(&tail[1..]),
+        "diff" => cmd_diff(&tail[1..]),
         "notes" => cmd_notes(&tail[1..]),
         "render" => cmd_render(&tail[1..]),
         "build" => cmd_build(&tail[1..]),
         "snap" => cmd_snap(&tail[1..]),
+        "skill" => crate::skill::run_skill_command(&tail[1..]),
+        "mcp" => crate::mcp::serve_stdio(),
         _ => cmd_desktop(tail),
     }
 }
@@ -205,12 +225,35 @@ fn poll_app(s: &mut AppState, now_secs: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn load_model_for_cli(
+pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
+    let direct = Path::new(file);
+    if direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    let in_samples = Path::new("samples").join(file);
+    if in_samples.is_file() {
+        return Some(in_samples);
+    }
+    let lower = file.to_ascii_lowercase();
+    let sample_name = match lower.as_str() {
+        "bearing-block" | "bearing-block.parts" => Some("samples/bearing-block.parts"),
+        "cable-clip" | "cable-clip.parts" => Some("samples/cable-clip.parts"),
+        "electronics-enclosure" | "electronics-enclosure.parts" => {
+            Some("samples/electronics-enclosure.parts")
+        }
+        _ => None,
+    };
+    sample_name
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+}
+
+pub(crate) fn load_model_for_cli(
     file: &str,
     overrides: &BTreeMap<String, f32>,
 ) -> Result<(PartDoc, SceneMesh, SidecarView), String> {
     let lower = file.to_ascii_lowercase();
-    let (doc, sidecar) = if Path::new(file).is_file() {
+    let (mut doc, sidecar) = if Path::new(file).is_file() {
         let (d, s, _) = load_doc_from_path(Path::new(file))?;
         (d, s)
     } else if Path::new("samples").join(file).is_file() {
@@ -235,17 +278,121 @@ fn load_model_for_cli(
             let d = parts_lang::parse_parts(parts_lang::sample_cable_clip_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if lower == "electronics-enclosure" || lower == "electronics-enclosure.parts" {
+        let p = Path::new("samples/electronics-enclosure.parts");
+        if p.is_file() {
+            let (d, s, _) = load_doc_from_path(p)?;
+            (d, s)
+        } else {
+            let d = parts_lang::parse_parts(parts_lang::sample_electronics_enclosure_source(), None)?;
+            (d, SidecarView::default())
+        }
     } else {
         let path = resolve_existing_path(file)?;
         let (d, s, _) = load_doc_from_path(&path)?;
         (d, s)
     };
 
+    if (lower == "electronics-enclosure" || lower == "electronics-enclosure.parts")
+        && let ModelKind::External(ref p) = doc.model_kind
+        && !p.is_file()
+    {
+        doc.model_kind = ModelKind::ElectronicsEnclosure;
+    }
+
     let mesh = match &doc.model_kind {
-        parts_lang::ModelKind::External(path) => parts_geom::load_external_cad(path)?,
+        ModelKind::External(path) => parts_geom::load_external_cad(path)?,
         _ => parts_lang::build_scene_for_doc(&doc, overrides, 0.0)?,
     };
     Ok((doc, mesh, sidecar))
+}
+
+pub(crate) fn load_git_head_mesh(path: &Path) -> Result<(String, SceneMesh), String> {
+    let abs_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("failed to resolve {}: {e}", path.display()))?;
+    let dir = abs_path
+        .parent()
+        .ok_or_else(|| format!("cannot determine directory for {}", abs_path.display()))?;
+
+    let top_out = Command::new("git")
+        .current_dir(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("failed to invoke git: {e}"))?;
+    if !top_out.status.success() {
+        return Err(format!(
+            "{} is not inside a Git repository",
+            path.display()
+        ));
+    }
+    let repo_root_raw = String::from_utf8_lossy(&top_out.stdout).trim().to_string();
+    let repo_root = std::fs::canonicalize(&repo_root_raw)
+        .unwrap_or_else(|_| PathBuf::from(&repo_root_raw));
+    let rel = abs_path
+        .strip_prefix(&repo_root)
+        .map_err(|_| format!("{} is outside git root {}", abs_path.display(), repo_root.display()))?;
+    let rel_posix = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let spec = format!("HEAD:{rel_posix}");
+
+    let show_out = Command::new("git")
+        .current_dir(&repo_root)
+        .args(["show", &spec])
+        .output()
+        .map_err(|e| format!("failed to run git show {spec}: {e}"))?;
+    if !show_out.status.success() {
+        let stderr = String::from_utf8_lossy(&show_out.stderr).trim().to_string();
+        return Err(format!("git show {spec} failed: {stderr}"));
+    }
+
+    let ext = abs_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "stl" || ext == "3mf" || ext == "step" || ext == "stp" {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "parts_git_head_{}_{}.{}",
+            std::process::id(),
+            nanos,
+            ext
+        ));
+        std::fs::write(&tmp, &show_out.stdout)
+            .map_err(|e| format!("failed to write temp HEAD file: {e}"))?;
+        let res = parts_geom::load_external_cad(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        let mesh = res?;
+        return Ok((spec, mesh));
+    }
+
+    let src = String::from_utf8(show_out.stdout)
+        .map_err(|e| format!("HEAD revision {spec} is not valid UTF-8: {e}"))?;
+    let mut doc = if ext == "part" || parts_lang::is_partdown_source(&src, Some(&abs_path)) {
+        parts_lang::parse_partdown2(&src, Some(&abs_path))?
+    } else {
+        parts_lang::parse_parts(&src, Some(&abs_path))?
+    };
+    if abs_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("electronics-enclosure.parts"))
+        && let ModelKind::External(ref p) = doc.model_kind
+        && !p.is_file()
+    {
+        doc.model_kind = ModelKind::ElectronicsEnclosure;
+    }
+    let mesh = match &doc.model_kind {
+        ModelKind::External(p) => parts_geom::load_external_cad(p)?,
+        _ => parts_lang::build_scene_for_doc(&doc, &BTreeMap::new(), 0.0)?,
+    };
+    Ok((spec, mesh))
 }
 
 fn parse_param_kv(raw: &str) -> Result<(String, f32), String> {
@@ -503,6 +650,356 @@ fn cmd_inspect(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+#[derive(Serialize)]
+struct DiffCliJson<'a> {
+    file: &'a str,
+    baseline: &'a str,
+    volumetric_iou: f32,
+    volumetric_iou_pct: f32,
+    volume_delta_mm3: f32,
+    bbox_delta_mm: [f32; 3],
+    added_faces: &'a [String],
+    removed_faces: &'a [String],
+    shifted_faces: &'a [String],
+    bore_drifts: &'a [BoreDrift],
+    out: Option<String>,
+}
+
+fn cmd_diff(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut against: Option<String> = None;
+    let mut overrides = BTreeMap::new();
+    let mut theme = ThemePreset::Graphite;
+    let mut width: u32 = 1280;
+    let mut height: u32 = 840;
+    let mut quad = false;
+    let mut preset = ViewPreset::Iso;
+    let mut json = false;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--against=") {
+            against = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--param=") {
+            match parse_param_kv(val) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--theme=") {
+            let Some(p) = ThemePreset::from_str_name(val) else {
+                eprintln!("error: unknown theme '{val}'");
+                return 2;
+            };
+            theme = p;
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--out=") {
+            out_path = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+
+        match arg {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--theme <preset>] [--width <px>] [--height <px>] [--json] [-o <diff.png>]"
+                );
+                return 0;
+            }
+            "--against" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --against requires a baseline path or HEAD");
+                    return 2;
+                };
+                against = Some(v.clone());
+                i += 2;
+            }
+            "--param" => {
+                let Some(kv) = args.get(i + 1) else {
+                    eprintln!("error: --param requires k=v");
+                    return 2;
+                };
+                match parse_param_kv(kv) {
+                    Ok((k, v)) => {
+                        overrides.insert(k, v);
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--views" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --views requires quad|iso|front|right|top");
+                    return 2;
+                };
+                match v.to_ascii_lowercase().as_str() {
+                    "quad" => quad = true,
+                    "iso" => {
+                        quad = false;
+                        preset = ViewPreset::Iso;
+                    }
+                    "front" => {
+                        quad = false;
+                        preset = ViewPreset::Front;
+                    }
+                    "right" => {
+                        quad = false;
+                        preset = ViewPreset::Right;
+                    }
+                    "top" => {
+                        quad = false;
+                        preset = ViewPreset::Top;
+                    }
+                    other => {
+                        eprintln!("error: unknown --views '{other}'");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--theme" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --theme requires a value");
+                    return 2;
+                };
+                let Some(p) = ThemePreset::from_str_name(v) else {
+                    eprintln!("error: unknown theme '{v}'");
+                    return 2;
+                };
+                theme = p;
+                i += 2;
+            }
+            "--width" => {
+                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                    eprintln!("error: --width requires an integer");
+                    return 2;
+                };
+                width = v.clamp(128, 4096);
+                i += 2;
+            }
+            "--height" => {
+                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                    eprintln!("error: --height requires an integer");
+                    return 2;
+                };
+                height = v.clamp(128, 4096);
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "-o" | "--out" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: -o requires an output path");
+                    return 2;
+                };
+                out_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for diff");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else if against.is_none() {
+                    // Allow convenient two-positional syntax: `parts diff v2.step v1.step`
+                    against = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]"
+        );
+        return 2;
+    };
+
+    let (_, current_mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let (baseline_label, baseline_mesh) = match against.as_deref() {
+        Some(target) if target.eq_ignore_ascii_case("HEAD") => {
+            let Some(disk_path) = resolve_model_disk_path(&file) else {
+                eprintln!("error: --against HEAD requires a file on disk (could not find '{file}')");
+                return 2;
+            };
+            match load_git_head_mesh(&disk_path) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+        }
+        Some(other_path) => match load_model_for_cli(other_path, &BTreeMap::new()) {
+            Ok((_, mesh, _)) => (other_path.to_string(), mesh),
+            Err(e) => {
+                eprintln!("error: failed to load baseline '{other_path}': {e}");
+                return 2;
+            }
+        },
+        None if !overrides.is_empty() => match load_model_for_cli(&file, &BTreeMap::new()) {
+            Ok((_, mesh, _)) => (format!("{file} (defaults)"), mesh),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        },
+        None => {
+            if let Some(disk_path) = resolve_model_disk_path(&file)
+                && let Ok(pair) = load_git_head_mesh(&disk_path)
+            {
+                pair
+            } else {
+                match load_model_for_cli(&file, &BTreeMap::new()) {
+                    Ok((_, mesh, _)) => (format!("{file} (defaults)"), mesh),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+        }
+    };
+
+    let report = parts_geom::compute_spatial_diff(&current_mesh, &baseline_mesh);
+
+    let mut rendered_info: Option<(String, usize)> = None;
+    if let Some(ref png_path) = out_path {
+        let pal = theme.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let opts = HeadlessRenderOpts {
+            width,
+            height,
+            quad,
+            preset,
+            mode: RenderMode::SpatialDiff,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            ..HeadlessRenderOpts::default()
+        };
+        let png = match parts_view::render_mesh_png(&report.diff_mesh, &opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("error: diff render failed: {e}");
+                return 2;
+            }
+        };
+        if let Err(e) = write_output_file(png_path, &png) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        rendered_info = Some((png_path.display().to_string(), png.len()));
+    }
+
+    if json {
+        let payload = DiffCliJson {
+            file: &file,
+            baseline: &baseline_label,
+            volumetric_iou: report.volumetric_iou,
+            volumetric_iou_pct: report.volumetric_iou * 100.0,
+            volume_delta_mm3: report.volume_delta_mm3,
+            bbox_delta_mm: report.bbox_delta_mm,
+            added_faces: &report.added_faces,
+            removed_faces: &report.removed_faces,
+            shifted_faces: &report.shifted_faces,
+            bore_drifts: &report.bore_drifts,
+            out: rendered_info.as_ref().map(|(p, _)| p.clone()),
+        };
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize diff report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!("Spatial Diff: {file}  vs  {baseline_label}");
+        println!("{}", "-".repeat(72));
+        println!("Volumetric IoU:  {:.1}%", report.volumetric_iou * 100.0);
+        println!("Volume Delta:    {:+.2} mm³", report.volume_delta_mm3);
+        println!(
+            "BBox Delta:      ΔX {:+.2} mm · ΔY {:+.2} mm · ΔZ {:+.2} mm",
+            report.bbox_delta_mm[0], report.bbox_delta_mm[1], report.bbox_delta_mm[2]
+        );
+        if !report.bore_drifts.is_empty() {
+            println!("\nBore Drifts ({}):", report.bore_drifts.len());
+            for bd in &report.bore_drifts {
+                let d_delta = bd.new_diameter_mm - bd.old_diameter_mm;
+                println!(
+                    "  {:<26} Ø{:.2} -> Ø{:.2} mm ({:+.2} mm) · center shift {:.2} mm",
+                    bd.face_path,
+                    bd.old_diameter_mm,
+                    bd.new_diameter_mm,
+                    d_delta,
+                    bd.center_shift_mm
+                );
+            }
+        }
+        println!(
+            "\nAdded ({}):   {}",
+            report.added_faces.len(),
+            format_face_list(&report.added_faces)
+        );
+        println!(
+            "Removed ({}): {}",
+            report.removed_faces.len(),
+            format_face_list(&report.removed_faces)
+        );
+        println!(
+            "Shifted ({}): {}",
+            report.shifted_faces.len(),
+            format_face_list(&report.shifted_faces)
+        );
+        if let Some((path_str, bytes)) = rendered_info {
+            println!("\nRendered diff PNG: {path_str} ({width}×{height}, {bytes} bytes)");
+        }
+    }
+
+    0
+}
+
+fn format_face_list(faces: &[String]) -> String {
+    if faces.is_empty() {
+        "none".into()
+    } else {
+        faces.join(", ")
+    }
 }
 
 fn cmd_notes(args: &[String]) -> i32 {
@@ -912,6 +1409,11 @@ fn cmd_snap(args: &[String]) -> i32 {
                 opts.mode = RenderMode::SpatialDiff;
                 i += 1;
             }
+            "--code-diff" => {
+                opts.code_diff = true;
+                opts.tab = Tab::Code;
+                i += 1;
+            }
             "--section" => {
                 let Some(v) = args.get(i + 1) else {
                     eprintln!("error: --section requires none|x|y|z");
@@ -1043,7 +1545,17 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     if let Some(face) = &opts.select_face {
         state.select_face_by_path(face);
     }
+    state.show_code_diff(opts.code_diff);
 
+    snap_state_to_png_bytes(state, opts.width, opts.height)
+}
+
+/// Renders an already-constructed `AppState` into headless Rune desktop window PNG bytes.
+pub fn snap_state_to_png_bytes(
+    state: AppState,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
     let is_dark = state.palette.is_dark;
     let shared_vp = state.viewport.clone();
     let mut compositor = CadCompositor::<AppState>::new(shared_vp);
@@ -1052,8 +1564,8 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
         .or_else(|_| Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::empty()))
         .map_err(|e| format!("failed to create headless GPU: {e:?}"))?;
 
-    let w = opts.width.max(640);
-    let h = opts.height.max(480);
+    let w = width.max(640);
+    let h = height.max(480);
     let mut rt = Runtime::new(
         state,
         ui::view,
@@ -1149,6 +1661,12 @@ fn format_surface_kind(kind: SurfaceKind) -> String {
         SurfaceKind::Plane => "Plane".into(),
         SurfaceKind::Cylinder { radius, .. } => format!("Cylinder Ø{:.2}mm", radius * 2.0),
         SurfaceKind::Cone => "Cone".into(),
+        SurfaceKind::Sphere { radius } => format!("Sphere Ø{:.2}mm", radius * 2.0),
+        SurfaceKind::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => format!("Torus R{:.2}/r{:.2}mm", major_radius, minor_radius),
         SurfaceKind::Freeform => "Freeform".into(),
     }
 }
