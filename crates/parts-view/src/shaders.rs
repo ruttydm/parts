@@ -1,0 +1,455 @@
+#![forbid(unsafe_code)]
+
+//! WGSL shaders for the depth-buffered 3D studio CAD viewport renderer.
+
+/// Subtle studio backdrop radial/vertical gradient shader (fullscreen triangle).
+/// Uses 16-byte immediate `bg_params = (bg_r, bg_g, bg_b, is_light)`.
+pub const BG_WGSL: &str = r#"
+struct BgParams {
+    color: vec4<f32>,
+}
+var<immediate> bg: BgParams;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
+    var p = vec2<f32>(-1.0, -1.0);
+    if (idx == 1u) {
+        p = vec2<f32>(3.0, -1.0);
+    } else if (idx == 2u) {
+        p = vec2<f32>(-1.0, 3.0);
+    }
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return VsOut(vec4<f32>(p, 0.9999, 1.0), uv);
+}
+
+// Sub-LSB noise so the long, dark gradient never shows 8-bit banding.
+fn dither(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let base = clamp(bg.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let is_light = bg.color.w > 0.5;
+    // One large softbox on a seamless paper sweep: a broad pool of light behind the part that
+    // falls off into the corners, with the floor staying a touch brighter than the ceiling.
+    let d = (in.uv - vec2<f32>(0.5, 0.47)) * vec2<f32>(1.0, 1.12);
+    let r2 = dot(d, d);
+    let pool = exp(-r2 * 4.2);
+    let corner = smoothstep(0.10, 0.72, r2);
+    let floor_lift = smoothstep(0.30, 1.0, in.uv.y);
+    var col = base;
+    if (is_light) {
+        col = mix(base, vec3<f32>(1.0), pool * 0.62);
+        col = col * (1.0 - corner * 0.055) - vec3<f32>(0.010) * floor_lift;
+    } else {
+        col = base * (0.80 + 0.62 * pool) + vec3<f32>(0.012) * pool;
+        col = col * (1.0 - corner * 0.26) + base * 0.07 * floor_lift;
+    }
+    col = col + vec3<f32>(dither(in.pos.xy) / 255.0);
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
+/// Studio CAD solid surface shader (`TriangleList`): matte-satin printed plastic with faint layer
+/// lines, brushed metal lit by a procedural softbox studio, planar section hatching, DFM overhang
+/// analysis, spatial diff, face selection/hover, and sRGB output.
+pub const SOLID_WGSL: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    eye_and_mode: vec4<f32>,
+    section_plane: vec4<f32>,
+    accent_and_bg: vec4<f32>,
+    select_and_hover: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec3<f32>,
+    @location(3) meta: vec4<f32>,
+}
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) base_color: vec3<f32>,
+    @location(3) meta: vec4<f32>,
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Procedural light tent: bright overhead softbox, a tall side strip, dark floor. Gives metal
+// something to reflect without an environment map.
+fn studio(r: vec3<f32>, rough: f32) -> vec3<f32> {
+    let sky = smoothstep(-0.35, 0.95, r.z);
+    var c = mix(vec3<f32>(0.10, 0.10, 0.11), vec3<f32>(0.58, 0.60, 0.63), sky);
+    let key = max(dot(r, normalize(vec3<f32>(0.55, -0.55, 0.72))), 0.0);
+    c = c + vec3<f32>(1.10, 1.06, 1.00) * pow(key, mix(26.0, 5.0, rough));
+    let strip = max(dot(r, normalize(vec3<f32>(-0.86, -0.34, 0.30))), 0.0);
+    c = c + vec3<f32>(0.46, 0.50, 0.56) * pow(strip, mix(40.0, 8.0, rough));
+    return c;
+}
+
+@vertex
+fn vs(in: VsIn) -> VsOut {
+    var out: VsOut;
+    out.clip_pos = u.view_proj * vec4<f32>(in.pos, 1.0);
+    out.world_pos = in.pos;
+    out.world_normal = in.normal;
+    out.base_color = in.color;
+    out.meta = in.meta;
+    return out;
+}
+
+@fragment
+fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Screen-space derivatives first, while control flow is still uniform.
+    let layer_px = fwidth(in.world_pos.z) / 0.2;
+
+    let section_active = dot(u.section_plane.xyz, u.section_plane.xyz) > 0.5;
+    var section_dist = -1000.0;
+    if (section_active) {
+        section_dist = dot(in.world_pos, u.section_plane.xyz) + u.section_plane.w;
+        if (section_dist > 0.0) {
+            discard;
+        }
+    }
+
+    let n_len = length(in.world_normal);
+    var n = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal / n_len, n_len > 1e-5);
+    if (!front_facing) {
+        n = -n;
+    }
+
+    let v_vec = u.eye_and_mode.xyz - in.world_pos;
+    let v_len = length(v_vec);
+    let v = select(vec3<f32>(0.0, -1.0, 0.0), v_vec / v_len, v_len > 1e-5);
+
+    let mode = u.eye_and_mode.w;
+    let is_light = u.accent_and_bg.w > 0.5;
+    let face_id = in.meta.x;
+    let overhang_deg = in.meta.y;
+    let diff_tag = in.meta.z;
+    let is_bought = in.meta.w > 0.5;
+
+    // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
+    var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
+
+    if (mode >= 0.5 && mode < 1.5) {
+        // DFM Overhang analysis mode:
+        // < 30 deg: neutral engineering slate
+        // 30..48 deg: warm amber ramp
+        // > 48 deg: coral-red with diagonal warning stripe modulation
+        let safe_slate = select(vec3<f32>(0.50, 0.51, 0.52), vec3<f32>(0.70, 0.71, 0.73), is_light);
+        let amber_lo = vec3<f32>(0.90, 0.72, 0.34);
+        let amber_hi = vec3<f32>(0.92, 0.56, 0.20);
+        let danger_hi = vec3<f32>(0.90, 0.34, 0.30);
+        let danger_lo = vec3<f32>(0.74, 0.22, 0.21);
+        if (overhang_deg < 30.0) {
+            albedo_srgb = safe_slate;
+        } else if (overhang_deg <= 48.0) {
+            let t = clamp((overhang_deg - 30.0) / 18.0, 0.0, 1.0);
+            let warm = mix(amber_lo, amber_hi, t);
+            albedo_srgb = mix(safe_slate, warm, smoothstep(0.0, 0.25, t));
+        } else {
+            let stripe_coord = (in.world_pos.x + in.world_pos.y - in.world_pos.z) * 0.22;
+            let stripe = smoothstep(0.42, 0.58, abs(fract(stripe_coord) - 0.5) * 2.0);
+            albedo_srgb = mix(danger_lo, danger_hi, 0.45 + 0.55 * stripe);
+        }
+    } else if (mode >= 1.5) {
+        // Spatial Diff mode:
+        // Unchanged -> clean muted cool-gray
+        // Added (> 0.5) -> green
+        // Removed (< -0.5) -> red
+        let neutral = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.72, 0.73, 0.75), is_light);
+        if (diff_tag > 0.5) {
+            albedo_srgb = vec3<f32>(0.24, 0.72, 0.44);
+        } else if (diff_tag < -0.5) {
+            albedo_srgb = vec3<f32>(0.90, 0.32, 0.29);
+        } else {
+            albedo_srgb = neutral;
+        }
+    }
+
+    let is_section_interior = section_active && !front_facing;
+    let shaded_mode = mode < 0.5;
+    if (is_section_interior && !shaded_mode) {
+        // A cut face is no printed surface, so it must not inherit a verdict from whatever lies
+        // behind it.
+        albedo_srgb = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.70, 0.71, 0.73), is_light);
+    }
+    // Bright bought hardware is metal; dark bought hardware is rubber seals and black oxide.
+    let metal = select(0.0, smoothstep(0.34, 0.58, luma(albedo_srgb)), is_bought && shaded_mode);
+    if (shaded_mode && !is_bought) {
+        // Real PETG is a little chalkier than its swatch colour.
+        albedo_srgb = mix(vec3<f32>(luma(albedo_srgb)), albedo_srgb, 0.90);
+    }
+    let albedo = srgb_to_linear(albedo_srgb);
+
+    // Faint 0.2 mm print layers on upright walls; fades out before it can alias.
+    if (shaded_mode && !is_bought) {
+        let vertical = 1.0 - smoothstep(0.55, 0.95, abs(n.z));
+        let visible = 1.0 - smoothstep(0.16, 0.46, layer_px);
+        let ridge = cos(in.world_pos.z / 0.2 * 6.2831853);
+        n = normalize(n + vec3<f32>(0.0, 0.0, ridge * 0.045 * vertical * visible));
+    }
+
+    // Large warm key softbox, cool fill from the opposite side, thin back rim. Z-up right-handed.
+    let l_key = normalize(vec3<f32>(0.58, -0.50, 0.92));
+    let l_fill = normalize(vec3<f32>(-0.78, -0.30, 0.42));
+    let l_rim = normalize(vec3<f32>(-0.26, 0.88, 0.38));
+    let key_color = vec3<f32>(1.00, 0.975, 0.94);
+    let fill_color = vec3<f32>(0.95, 0.97, 1.00);
+    let rim_color = vec3<f32>(0.93, 0.96, 1.00);
+
+    // A wide source wraps light well past the terminator.
+    let wrap = 0.22;
+    let diff_key = clamp((dot(n, l_key) + wrap) / (1.0 + wrap), 0.0, 1.0);
+    let diff_fill = clamp((dot(n, l_fill) + 0.30) / 1.30, 0.0, 1.0);
+    let diff_rim = max(dot(n, l_rim), 0.0);
+
+    let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
+    let ground_amb = select(vec3<f32>(0.075, 0.074, 0.076), vec3<f32>(0.18, 0.18, 0.19), is_light);
+    let sky_amb = select(vec3<f32>(0.150, 0.155, 0.168), vec3<f32>(0.30, 0.31, 0.33), is_light);
+    let ambient_boost = 1.0 + u.select_and_hover.z * 0.32;
+    // Contact darkening near the plate seats the part on it.
+    let z_ao = mix(0.62, 1.0, smoothstep(0.0, 11.0, max(in.world_pos.z, 0.0)));
+    let ambient = mix(ground_amb, sky_amb, hemi_t) * ambient_boost * z_ao;
+
+    let ndv = clamp(dot(n, v), 0.0, 1.0);
+    let fresnel = pow(1.0 - ndv, 4.0);
+    let r = reflect(-v, n);
+
+    // Satin plastic: diffuse body, one broad soft highlight, slight grazing sheen.
+    let h_key = normalize(l_key + v);
+    let sheen = pow(max(dot(n, h_key), 0.0), 18.0) * 0.105
+        + pow(max(dot(n, h_key), 0.0), 90.0) * 0.045;
+    let plastic = albedo
+        * (ambient
+            + key_color * pow(diff_key, 1.6) * 0.80
+            + fill_color * diff_fill * 0.38 * z_ao
+            + rim_color * diff_rim * 0.16)
+        + key_color * sheen
+        + studio(r, 1.0) * fresnel * select(0.10, 0.05, is_light);
+
+    // Metal: tinted reflection of the light tent, over a little diffuse so it never goes black.
+    let brushed = albedo * studio(r, 0.45) * mix(1.12, 1.30, fresnel)
+        + albedo * (ambient * 0.8 + key_color * diff_key * 0.26);
+    var lit = mix(plastic, brushed, metal);
+
+    // An analysis colour is data: keep it legible on the downward faces it usually lands on.
+    let flagged = (mode >= 0.5 && mode < 1.5 && overhang_deg > 30.0)
+        || (mode >= 1.5 && abs(diff_tag) > 0.5);
+    if (flagged) {
+        lit = max(lit, mix(lit, albedo * 0.82, 0.72));
+    }
+
+    if (is_section_interior) {
+        // Draw the cut as drafting would: project onto the section plane along the view ray and
+        // hatch there, flat and unlit, in the colour of the part that was cut.
+        let ray = in.world_pos - u.eye_and_mode.xyz;
+        let denom = dot(ray, u.section_plane.xyz);
+        let numer = -(dot(u.eye_and_mode.xyz, u.section_plane.xyz) + u.section_plane.w);
+        let t_cut = select(1.0, numer / denom, abs(denom) > 1e-5);
+        let cut = u.eye_and_mode.xyz + ray * t_cut;
+        let dir = select(1.0, -1.0, is_bought);
+        let across = select(cut.x, cut.y, abs(u.section_plane.x) > 0.5);
+        let up = select(cut.z, cut.y, abs(u.section_plane.z) > 0.5);
+        let period = select(0.36, 0.56, is_bought);
+        let line_d = abs(fract((across * dir + up) * period) - 0.5);
+        let aa = 0.09;
+        let hatch = 1.0 - smoothstep(0.075, 0.075 + aa, line_d);
+        let paper = select(vec3<f32>(0.105, 0.107, 0.110), vec3<f32>(0.93, 0.935, 0.945), is_light);
+        let body = mix(srgb_to_linear(paper), albedo, select(0.20, 0.26, is_light));
+        let ink = mix(albedo, srgb_to_linear(paper), select(0.12, 0.05, is_light));
+        lit = mix(body, ink, hatch * 0.82);
+    }
+
+    // Fine seam right along an active section cut.
+    if (section_active && !is_section_interior && abs(section_dist) < 0.22) {
+        let seam = 1.0 - smoothstep(0.0, 0.22, abs(section_dist));
+        lit = mix(lit, albedo * 1.35, seam * 0.5);
+    }
+
+    // Face selection & hover: tint toward the accent, or toward white when the part is already
+    // close to the accent colour and a tint would not be seen.
+    let sel_id = u.select_and_hover.x;
+    let hov_id = u.select_and_hover.y;
+    let is_selected = sel_id > 0.5 && abs(face_id - sel_id) < 0.5;
+    let is_hovered = !is_selected && hov_id > 0.5 && abs(face_id - hov_id) < 0.5;
+    if ((is_selected || is_hovered) && !is_section_interior) {
+        let near = 1.0 - smoothstep(0.10, 0.34, distance(albedo_srgb, u.accent_and_bg.xyz));
+        let tint = mix(u.accent_and_bg.xyz, vec3<f32>(1.0, 0.93, 0.85), near * 0.62);
+        let glow = srgb_to_linear(tint) * (0.40 + 0.62 * diff_key + 0.18 * diff_fill);
+        lit = mix(lit, glow, select(0.24, 0.74, is_selected));
+    }
+
+    // Soft highlight shoulder: speculars roll off instead of clipping.
+    let over = max(lit - vec3<f32>(0.74), vec3<f32>(0.0));
+    let mapped = min(lit, vec3<f32>(0.74)) + over / (vec3<f32>(1.0) + over * 3.0);
+
+    return vec4<f32>(linear_to_srgb(mapped), 1.0);
+}
+"#;
+
+/// Crisp 3D CAD feature edge & Z=0 build-plate ground grid shader (`LineList`).
+/// Depth-tested (`LessEqual`, depth write disabled) with subtle clip-space Z bias on CAD edges
+/// so edges never z-fight with solid faces.
+pub const LINE_WGSL: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    eye_and_mode: vec4<f32>,
+    section_plane: vec4<f32>,
+    accent_and_bg: vec4<f32>,
+    select_and_hover: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) meta: vec2<f32>, // x: 0=grid, 1=axis, 2=cad_edge; y: face_id
+}
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) meta: vec2<f32>,
+}
+
+@vertex
+fn vs(in: VsIn) -> VsOut {
+    var clip = u.view_proj * vec4<f32>(in.pos, 1.0);
+    // Tight clip-space Z nudge (~0.25 mm at typical CAD distance): prevents coplanar z-fighting
+    // without letting hidden back edges bleed through thin ribs, gussets, or fasteners.
+    if (in.meta.x >= 1.5) {
+        clip.z = max(clip.z - 0.000025 * clip.w, 0.0);
+    } else if (in.meta.x >= 0.5) {
+        // Slightly lift build-plate X/Y center axes above minor grid lines.
+        clip.z = max(clip.z - 0.000008 * clip.w, 0.0);
+    }
+    var out: VsOut;
+    out.clip_pos = clip;
+    out.world_pos = in.pos;
+    out.color = in.color;
+    out.meta = in.meta;
+    return out;
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    var col = in.color;
+
+    if (in.meta.x >= 1.5) {
+        // CAD feature edges honor section clipping.
+        let section_active = dot(u.section_plane.xyz, u.section_plane.xyz) > 0.5;
+        if (section_active) {
+            let dist = dot(in.world_pos, u.section_plane.xyz) + u.section_plane.w;
+            if (dist > 0.005) {
+                discard;
+            }
+            // Drafting omits the lines behind a cut. Keep the cut's own outline and let the rest
+            // recede, so far-side edges never read as features of the hatched face.
+            col.a = col.a * mix(1.0, 0.16, smoothstep(0.05, 0.60, -dist));
+        }
+        // Boundary of the selected face: a crisp light outline that reads on any material.
+        let sel_id = u.select_and_hover.x;
+        if (sel_id > 0.5 && abs(in.meta.y - sel_id) < 0.5) {
+            let is_light = u.accent_and_bg.w > 0.5;
+            let mark = select(mix(u.accent_and_bg.xyz, vec3<f32>(1.0), 0.45), u.accent_and_bg.xyz, is_light);
+            col = vec4<f32>(mark, 0.95);
+        }
+    } else {
+        // The plate grid is a whisper that dissolves into the floor; its axes only hint at X/Y.
+        let fade_r = max(u.select_and_hover.w, 60.0);
+        let r = length(in.world_pos.xy);
+        let fade = 1.0 - smoothstep(fade_r * 0.22, fade_r * 0.96, r);
+        let quiet = select(1.0, 0.55, in.meta.x >= 0.5);
+        col.a = col.a * fade * quiet;
+        if (col.a < 0.005) {
+            discard;
+        }
+    }
+
+    return col;
+}
+"#;
+
+/// Compact screen-corner NDC XYZ orientation triad shader (`TriangleList`, alpha-blended).
+pub const TRIAD_WGSL: &str = r#"
+struct VsIn {
+    @location(0) ndc: vec2<f32>,
+    @location(1) color: vec4<f32>,
+}
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+}
+
+@vertex
+fn vs(in: VsIn) -> VsOut {
+    return VsOut(vec4<f32>(in.ndc, 0.0, 1.0), in.color);
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    // Muted enamel axis colours; the gizmo should not outshine the part.
+    let grey = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return vec4<f32>(mix(vec3<f32>(grey), in.color.rgb, 0.70), in.color.a * 0.94);
+}
+"#;
+
+/// Zero-copy linear-filtered blit shader painting the supersampled 3D offscreen texture
+/// into Rune's `El::effect` slot or headless `Offscreen` output.
+pub const PAINT_WGSL: &str = r#"
+struct Place {
+    rect: vec4<f32>,
+    viewport: vec2<f32>,
+    encoded: f32,
+    pad: f32,
+}
+var<immediate> place: Place;
+
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var filtering: sampler;
+
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> Out {
+    let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+    let at = (place.rect.xy + corner * place.rect.zw) / place.viewport * 2.0 - 1.0;
+    return Out(vec4<f32>(at.x, -at.y, 0.0, 1.0), corner);
+}
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    let c = textureSample(image, filtering, in.uv).rgb;
+    return vec4<f32>(select(pow(c, vec3<f32>(2.2)), c, place.encoded > 0.5), 1.0);
+}
+"#;

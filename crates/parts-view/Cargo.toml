@@ -1,0 +1,12 @@
+[package]
+name = "parts-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+parts-geom = { workspace = true }
+rune = { workspace = true }
+rune-gpu = { workspace = true }
+bytemuck = { workspace = true }
+png = { workspace = true }

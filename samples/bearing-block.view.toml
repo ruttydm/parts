@@ -1,0 +1,18 @@
+[camera]
+yaw = 0.72
+pitch = 0.44
+distance = 132.0
+
+[[pins]]
+id = "pin-1"
+face = "housing.seat"
+author = "Rutger"
+text = "Verify 608-2RS press clearance (+0.06 mm printed gap after 0.14 mm PETG shrink)."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "housing.mounts[left]"
+author = "Rutger"
+text = "Confirm M4 DIN 912 socket head clears tower outer wall + 3 mm hex key access."
+resolved = false

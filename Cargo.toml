@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/parts-geom",
+    "crates/parts-lang",
+    "crates/parts-proof",
+    "crates/parts-sim",
+    "crates/parts-fab",
+    "crates/parts-view",
+    "crates/parts-cli",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+parts-geom = { path = "crates/parts-geom" }
+parts-lang = { path = "crates/parts-lang" }
+parts-proof = { path = "crates/parts-proof" }
+parts-sim = { path = "crates/parts-sim" }
+parts-fab = { path = "crates/parts-fab" }
+parts-view = { path = "crates/parts-view" }
+
+rune = { git = "https://github.com/anomalyco/rune", rev = "22b484a2f18bfcabee83166f44f3e084381db019", features = ["tooling"] }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "22b484a2f18bfcabee83166f44f3e084381db019" }
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml_edit = { version = "0.25", features = ["serde"] }
+png = "0.18"
+flate2 = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1

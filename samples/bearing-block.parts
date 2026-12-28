@@ -1,0 +1,27 @@
+parts 0.1
+
+# 608-2RS Pillow-Block Bearing Housing
+name     = "608-2RS Bearing Block"
+model    = "bearing_block"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Bearing seat Ø"
+param pitch  = 54.0 mm  in 32.0..72.0   step 1.0  "Bolt pitch"
+param wall   = 5.0 mm   in 1.4..9.0     step 0.5  "Tower wall"
+param height = 32.0 mm  in 24.0..48.0   step 1.0  "Center height"
+param depth  = 18.0 mm  in 12.0..30.0   step 1.0  "Block depth"
+
+# Off-the-shelf bought hardware (exact solids + BOM costing)
+buy bearing = "skf/608-2rs"  x 1 @ 2.40 "SKF 608-2RS Bearing"
+buy bolts   = "din912/m4x12" x 2 @ 0.18 "M4×12 Socket Head Cap Screw"
+
+# Inline physical proofs (checked by `parts check`)
+must watertight(housing)
+must fit(bearing in housing.seat, gap: 0.04..0.24 mm)
+must no_clash(housing, bolts)
+must wall >= 1.6 mm
+must hold 35 N radial on housing.seat, safety_factor: 2.0

@@ -1,0 +1,2294 @@
+use crate::builder::{PartBuilder, SceneBuilder};
+use crate::{DiffTag, PartKind, SceneMesh, SurfaceKind, Vec3};
+use std::collections::BTreeMap;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+const COLOR_HOUSING_PETG: [f32; 3] = [0.91, 0.44, 0.21];
+const COLOR_BEARING_OUTER: [f32; 3] = [0.78, 0.81, 0.86];
+const COLOR_BEARING_INNER: [f32; 3] = [0.75, 0.78, 0.83];
+const COLOR_BEARING_SEAL: [f32; 3] = [0.16, 0.18, 0.22];
+const COLOR_BOLT_OXIDE: [f32; 3] = [0.24, 0.27, 0.33];
+
+const COLOR_CLAMP_PETG: [f32; 3] = [0.88, 0.48, 0.22];
+const COLOR_LATCH_TEAL: [f32; 3] = [0.20, 0.68, 0.68];
+const COLOR_BRASS_INSERT: [f32; 3] = [0.86, 0.70, 0.28];
+const COLOR_STEEL_PIN: [f32; 3] = [0.73, 0.76, 0.81];
+
+const DENSITY_PETG: f32 = 1.27;
+const DENSITY_STEEL: f32 = 7.85;
+const DENSITY_BRASS: f32 = 8.50;
+
+type PerimNode = (f32, f32, bool, Option<(f32, f32)>);
+
+fn param(params: &BTreeMap<String, f32>, key: &str, default: f32) -> f32 {
+    params.get(key).copied().unwrap_or(default)
+}
+
+fn diff_for(
+    params: &BTreeMap<String, f32>,
+    baseline: Option<&BTreeMap<String, f32>>,
+    key: &str,
+    default: f32,
+) -> DiffTag {
+    let Some(base) = baseline else {
+        return DiffTag::Unchanged;
+    };
+    let cur = param(params, key, default);
+    let old = param(base, key, default);
+    let d = cur - old;
+    if d > 0.01 {
+        DiffTag::Added
+    } else if d < -0.01 {
+        DiffTag::Removed
+    } else {
+        DiffTag::Unchanged
+    }
+}
+
+fn combine_diff(a: DiffTag, b: DiffTag) -> DiffTag {
+    if a != DiffTag::Unchanged { a } else { b }
+}
+
+/// Simple deterministic ear-clipping triangulator for a non-self-intersecting CCW 2D polygon.
+fn triangulate_ccw_2d(pts: &[(f32, f32)]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let cross2 = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> f32 {
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    };
+    let point_in_tri = |p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> bool {
+        let c1 = cross2(a, b, p);
+        let c2 = cross2(b, c, p);
+        let c3 = cross2(c, a, p);
+        c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6
+    };
+
+    let mut poly: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n.saturating_sub(2));
+    let mut guard = 0usize;
+
+    while poly.len() > 3 && guard < n * n * 2 {
+        guard += 1;
+        let m = poly.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let ip = poly[(i + m - 1) % m];
+            let ic = poly[i];
+            let inx = poly[(i + 1) % m];
+            let a = pts[ip];
+            let b = pts[ic];
+            let c = pts[inx];
+            if cross2(a, b, c) <= 1e-7 {
+                continue;
+            }
+            let mut inside = false;
+            for &k in &poly {
+                if k == ip || k == ic || k == inx {
+                    continue;
+                }
+                if point_in_tri(pts[k], a, b, c) {
+                    inside = true;
+                    break;
+                }
+            }
+            if !inside {
+                tris.push([ip, ic, inx]);
+                poly.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            // Relax collinearity if needed
+            let mut best = None;
+            let mut best_area = -1.0f32;
+            for i in 0..m {
+                let ip = poly[(i + m - 1) % m];
+                let ic = poly[i];
+                let inx = poly[(i + 1) % m];
+                let area = cross2(pts[ip], pts[ic], pts[inx]);
+                if area > best_area {
+                    best_area = area;
+                    best = Some(i);
+                }
+            }
+            if let Some(i) = best {
+                let ip = poly[(i + m - 1) % m];
+                let ic = poly[i];
+                let inx = poly[(i + 1) % m];
+                tris.push([ip, ic, inx]);
+                poly.remove(i);
+            } else {
+                break;
+            }
+        }
+    }
+    if poly.len() == 3 {
+        tris.push([poly[0], poly[1], poly[2]]);
+    }
+    tris
+}
+
+// ============================================================================
+// SHOWCASE MODEL 1: 608-2RS Pillow-Block Bearing Housing
+// ============================================================================
+
+pub fn build_bearing_block(
+    params: &BTreeMap<String, f32>,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> SceneMesh {
+    let bore_d = param(params, "bore_d", 22.20).clamp(14.0, 34.0);
+    let pitch = param(params, "pitch", 54.0).clamp(24.0, 96.0);
+    let wall = param(params, "wall", 5.0).clamp(1.2, 14.0);
+    let height = param(params, "height", 32.0).clamp(20.0, 60.0);
+    let depth = param(params, "depth", 18.0).clamp(10.0, 40.0);
+
+    let bore_r = bore_d * 0.5;
+    let outer_r = bore_r + wall;
+    let flange_h = 8.0_f32.min((height - bore_r - 2.0).max(4.5));
+    let base_w = (pitch + 22.0).max(bore_d + 2.0 * wall + 20.0);
+    let half_w = base_w * 0.5;
+    let half_y = depth * 0.5;
+    let hole_x = pitch * 0.5;
+    let bolt_r = 2.25_f32; // Ø4.5 mm M4 clearance
+    let cbore_r = 3.90_f32; // Ø7.8 mm M4 DIN 912 counterbore
+    let cbore_d = 2.5_f32.min(flange_h * 0.45);
+    let cbore_z = flange_h - cbore_d;
+
+    let seat_diff = diff_for(params, baseline, "bore_d", 22.20);
+    let tower_diff = combine_diff(
+        diff_for(params, baseline, "wall", 5.0),
+        diff_for(params, baseline, "height", 32.0),
+    );
+    let pitch_diff = diff_for(params, baseline, "pitch", 54.0);
+    let depth_diff = diff_for(params, baseline, "depth", 18.0);
+    let front_diff = combine_diff(tower_diff, depth_diff);
+
+    let mut scene = SceneBuilder::new("608-2RS Bearing Block");
+
+    // ------------------------------------------------------------------------
+    // Part 0: Printed PETG Pillow-Block Housing
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "housing",
+            "Pillow-Block Housing",
+            "PETG",
+            PartKind::Printed,
+            COLOR_HOUSING_PETG,
+            Vec3::ZERO,
+            DENSITY_PETG,
+        );
+
+        let flange_y_wall = (half_y - cbore_r).max(0.5);
+        let f_seat = pb.add_face(
+            "housing.seat",
+            SurfaceKind::Cylinder {
+                radius: bore_r,
+                axis: Vec3::Y,
+            },
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            seat_diff,
+        );
+        let f_rim_front = pb.add_face(
+            "housing.seat_rim_front",
+            SurfaceKind::Cone,
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            seat_diff,
+        );
+        let f_rim_back = pb.add_face(
+            "housing.seat_rim_back",
+            SurfaceKind::Cone,
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            seat_diff,
+        );
+        let f_tower = pb.add_face(
+            "housing.tower",
+            SurfaceKind::Cylinder {
+                radius: outer_r,
+                axis: Vec3::Y,
+            },
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            tower_diff,
+        );
+        let f_tower_front = pb.add_face(
+            "housing.tower_front",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            front_diff,
+        );
+        let f_tower_back = pb.add_face(
+            "housing.tower_back",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(wall),
+            front_diff,
+        );
+        let f_rib_left = pb.add_face(
+            "housing.rib_left",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(5.0),
+            tower_diff,
+        );
+        let f_rib_right = pb.add_face(
+            "housing.rib_right",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(5.0),
+            tower_diff,
+        );
+        let f_base_top = pb.add_face(
+            "housing.base_top",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(flange_h),
+            pitch_diff,
+        );
+        let f_base_bottom = pb.add_face(
+            "housing.base_bottom",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(flange_h),
+            DiffTag::Unchanged,
+        );
+        let f_base_side = pb.add_face(
+            "housing.base_side",
+            SurfaceKind::Plane,
+            COLOR_HOUSING_PETG,
+            Some(flange_y_wall),
+            combine_diff(pitch_diff, depth_diff),
+        );
+        let f_mount_left = pb.add_face(
+            "housing.mounts[left]",
+            SurfaceKind::Cylinder {
+                radius: bolt_r,
+                axis: Vec3::Z,
+            },
+            COLOR_HOUSING_PETG,
+            Some(flange_y_wall),
+            pitch_diff,
+        );
+        let f_mount_right = pb.add_face(
+            "housing.mounts[right]",
+            SurfaceKind::Cylinder {
+                radius: bolt_r,
+                axis: Vec3::Z,
+            },
+            COLOR_HOUSING_PETG,
+            Some(flange_y_wall),
+            pitch_diff,
+        );
+
+        let split_candidate = hole_x - cbore_r - 0.8;
+        let unified_shell = split_candidate >= outer_r + 0.2;
+
+        if unified_shell {
+            let split_x = split_candidate;
+            let rib_half_y = 2.5_f32.min(half_y * 0.45);
+            let y_nodes = [-half_y, -rib_half_y, 0.0, rib_half_y, half_y];
+            let has_ribs = (split_x - outer_r) >= 2.2 && (height - flange_h) >= 8.0;
+            let rib_outer_x = if has_ribs {
+                (split_x - 0.5).min(outer_r + 7.5)
+            } else {
+                outer_r
+            };
+            let rib_top_z = flange_h + (height - flange_h) * 0.72;
+
+            // 1. Left & right flange wings (with rounded corners + M4 through-bore + counterbore)
+            emit_flange_wing(
+                &mut pb,
+                1.0,
+                split_x,
+                half_w,
+                half_y,
+                hole_x,
+                flange_h,
+                cbore_z,
+                bolt_r,
+                cbore_r,
+                &y_nodes,
+                f_base_top,
+                f_base_bottom,
+                f_base_side,
+                f_mount_right,
+            );
+            emit_flange_wing(
+                &mut pb,
+                -1.0,
+                split_x,
+                half_w,
+                half_y,
+                hole_x,
+                flange_h,
+                cbore_z,
+                bolt_r,
+                cbore_r,
+                &y_nodes,
+                f_base_top,
+                f_base_bottom,
+                f_base_side,
+                f_mount_left,
+            );
+
+            // 2. Center flange block (x in [-split_x, +split_x], z in [0, flange_h])
+            // X-grid matches tower bottom (16 segments across [-outer_r, +outer_r]) plus rib strips
+            let n_tower_bot = 16usize;
+            let mut x_nodes = Vec::with_capacity(n_tower_bot + 5);
+            x_nodes.push(-split_x);
+            if has_ribs {
+                x_nodes.push(-rib_outer_x);
+            }
+            for i in 0..=n_tower_bot {
+                let t = i as f32 / n_tower_bot as f32;
+                x_nodes.push(-outer_r + 2.0 * outer_r * t);
+            }
+            if has_ribs {
+                x_nodes.push(rib_outer_x);
+            }
+            x_nodes.push(split_x);
+
+            // Bottom face (z = 0, normal -Z) across center block
+            for ix in 0..(x_nodes.len() - 1) {
+                let x0 = x_nodes[ix];
+                let x1 = x_nodes[ix + 1];
+                for iy in 0..(y_nodes.len() - 1) {
+                    let y0 = y_nodes[iy];
+                    let y1 = y_nodes[iy + 1];
+                    pb.push_quad_flat(
+                        f_base_bottom,
+                        Vec3::new(x0, y0, 0.0),
+                        Vec3::new(x0, y1, 0.0),
+                        Vec3::new(x1, y1, 0.0),
+                        Vec3::new(x1, y0, 0.0),
+                    );
+                }
+            }
+
+            // Front (y = -half_y) and back (y = +half_y) flange side walls across center block
+            for ix in 0..(x_nodes.len() - 1) {
+                let x0 = x_nodes[ix];
+                let x1 = x_nodes[ix + 1];
+                pb.push_quad_flat(
+                    f_base_side,
+                    Vec3::new(x0, -half_y, 0.0),
+                    Vec3::new(x1, -half_y, 0.0),
+                    Vec3::new(x1, -half_y, flange_h),
+                    Vec3::new(x0, -half_y, flange_h),
+                );
+                pb.push_quad_flat(
+                    f_base_side,
+                    Vec3::new(x0, half_y, 0.0),
+                    Vec3::new(x0, half_y, flange_h),
+                    Vec3::new(x1, half_y, flange_h),
+                    Vec3::new(x1, half_y, 0.0),
+                );
+            }
+
+            // Top face of center flange outside tower footprint (and omitting gusset footprints)
+            let rib_x_idx_left = if has_ribs { Some(1usize) } else { None };
+            let rib_x_idx_right = if has_ribs {
+                Some(x_nodes.len() - 3)
+            } else {
+                None
+            };
+            let tower_x_start = if has_ribs { 2usize } else { 1usize };
+            let tower_x_end = tower_x_start + n_tower_bot; // exclusive interval count
+
+            for ix in 0..(x_nodes.len() - 1) {
+                if ix >= tower_x_start && ix < tower_x_end {
+                    continue; // covered seamlessly by tower
+                }
+                let x0 = x_nodes[ix];
+                let x1 = x_nodes[ix + 1];
+                let is_rib_x = Some(ix) == rib_x_idx_left || Some(ix) == rib_x_idx_right;
+                for iy in 0..(y_nodes.len() - 1) {
+                    let is_rib_y = iy == 1 || iy == 2; // [-rib_half_y, 0] and [0, +rib_half_y]
+                    if is_rib_x && is_rib_y {
+                        continue; // covered seamlessly by gusset rib
+                    }
+                    let y0 = y_nodes[iy];
+                    let y1 = y_nodes[iy + 1];
+                    pb.push_quad_flat(
+                        f_base_top,
+                        Vec3::new(x0, y0, flange_h),
+                        Vec3::new(x1, y0, flange_h),
+                        Vec3::new(x1, y1, flange_h),
+                        Vec3::new(x0, y1, flange_h),
+                    );
+                }
+            }
+
+            // 3. Arched Bearing Tower + 64-segment Horizontal Bore + 45° Chamfers
+            let n_side_below = 4usize;
+            let n_side_above = 4usize;
+            let mut z_side = Vec::with_capacity(n_side_below + n_side_above + 1);
+            for i in 0..=n_side_below {
+                let t = i as f32 / n_side_below as f32;
+                z_side.push(flange_h + (rib_top_z - flange_h) * t);
+            }
+            for i in 1..=n_side_above {
+                let t = i as f32 / n_side_above as f32;
+                z_side.push(rib_top_z + (height - rib_top_z) * t);
+            }
+
+            emit_bearing_tower(
+                &mut pb,
+                outer_r,
+                bore_r,
+                height,
+                flange_h,
+                half_y,
+                wall,
+                &y_nodes,
+                &z_side,
+                n_side_below,
+                has_ribs,
+                false, // bottom open into unified flange
+                f_seat,
+                f_rim_front,
+                f_rim_back,
+                f_tower,
+                f_tower_front,
+                f_tower_back,
+            );
+
+            // 4. Twin Structural Gusset Ribs (joining tower side walls to flange top cleanly!)
+            if has_ribs {
+                emit_gusset_rib(
+                    &mut pb,
+                    1.0,
+                    outer_r,
+                    rib_outer_x,
+                    flange_h,
+                    rib_top_z,
+                    &z_side[0..=n_side_below],
+                    rib_half_y,
+                    f_rib_right,
+                );
+                emit_gusset_rib(
+                    &mut pb,
+                    -1.0,
+                    outer_r,
+                    rib_outer_x,
+                    flange_h,
+                    rib_top_z,
+                    &z_side[0..=n_side_below],
+                    rib_half_y,
+                    f_rib_left,
+                );
+            }
+        } else {
+            // Clash-test narrow pitch fallback: build closed flange shell + closed tower shell
+            // so even extreme clashing parameter combinations stay 100% manifold and watertight!
+            let split_x = (hole_x - cbore_r - 0.4).max(0.5);
+            let y_nodes = [-half_y, -half_y * 0.5, 0.0, half_y * 0.5, half_y];
+            emit_flange_wing(
+                &mut pb,
+                1.0,
+                split_x,
+                half_w,
+                half_y,
+                hole_x,
+                flange_h,
+                cbore_z,
+                bolt_r,
+                cbore_r,
+                &y_nodes,
+                f_base_top,
+                f_base_bottom,
+                f_base_side,
+                f_mount_right,
+            );
+            emit_flange_wing(
+                &mut pb,
+                -1.0,
+                split_x,
+                half_w,
+                half_y,
+                hole_x,
+                flange_h,
+                cbore_z,
+                bolt_r,
+                cbore_r,
+                &y_nodes,
+                f_base_top,
+                f_base_bottom,
+                f_base_side,
+                f_mount_left,
+            );
+            // Center solid flange slab
+            for iy in 0..(y_nodes.len() - 1) {
+                let y0 = y_nodes[iy];
+                let y1 = y_nodes[iy + 1];
+                pb.push_quad_flat(
+                    f_base_top,
+                    Vec3::new(-split_x, y0, flange_h),
+                    Vec3::new(split_x, y0, flange_h),
+                    Vec3::new(split_x, y1, flange_h),
+                    Vec3::new(-split_x, y1, flange_h),
+                );
+                pb.push_quad_flat(
+                    f_base_bottom,
+                    Vec3::new(-split_x, y0, 0.0),
+                    Vec3::new(-split_x, y1, 0.0),
+                    Vec3::new(split_x, y1, 0.0),
+                    Vec3::new(split_x, y0, 0.0),
+                );
+            }
+            pb.push_quad_flat(
+                f_base_side,
+                Vec3::new(-split_x, -half_y, 0.0),
+                Vec3::new(split_x, -half_y, 0.0),
+                Vec3::new(split_x, -half_y, flange_h),
+                Vec3::new(-split_x, -half_y, flange_h),
+            );
+            pb.push_quad_flat(
+                f_base_side,
+                Vec3::new(-split_x, half_y, 0.0),
+                Vec3::new(-split_x, half_y, flange_h),
+                Vec3::new(split_x, half_y, flange_h),
+                Vec3::new(split_x, half_y, 0.0),
+            );
+
+            // Closed tower shell seated slightly into flange top to prevent z-fighting
+            let tower_z0 = flange_h - 0.4;
+            let z_side: Vec<f32> = (0..=8)
+                .map(|i| tower_z0 + (height - tower_z0) * (i as f32 / 8.0))
+                .collect();
+            emit_bearing_tower(
+                &mut pb,
+                outer_r,
+                bore_r,
+                height,
+                tower_z0,
+                half_y,
+                wall,
+                &y_nodes,
+                &z_side,
+                4,
+                false,
+                true, // closed bottom cap
+                f_seat,
+                f_rim_front,
+                f_rim_back,
+                f_tower,
+                f_tower_front,
+                f_tower_back,
+            );
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 1: Bought SKF 608-2RS Deep-Groove Ball Bearing
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "bearing_608",
+            "SKF 608-2RS Bearing",
+            "Chrome Steel / NBR",
+            PartKind::Bought {
+                sku: "skf/608-2rs".into(),
+            },
+            COLOR_BEARING_OUTER,
+            Vec3::new(0.0, -28.0, 0.0),
+            DENSITY_STEEL,
+        );
+        let f_outer = pb.add_face(
+            "bearing.outer_race",
+            SurfaceKind::Cylinder {
+                radius: 11.0,
+                axis: Vec3::Y,
+            },
+            COLOR_BEARING_OUTER,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_inner = pb.add_face(
+            "bearing.inner_race",
+            SurfaceKind::Cylinder {
+                radius: 4.0,
+                axis: Vec3::Y,
+            },
+            COLOR_BEARING_INNER,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_seal_front = pb.add_face(
+            "bearing.seal_front",
+            SurfaceKind::Plane,
+            COLOR_BEARING_SEAL,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_seal_back = pb.add_face(
+            "bearing.seal_back",
+            SurfaceKind::Plane,
+            COLOR_BEARING_SEAL,
+            None,
+            DiffTag::Unchanged,
+        );
+
+        let origin = Vec3::new(0.0, 0.0, height);
+        // Outer steel race (r = 9.0..11.0, y = -3.5..+3.5, with 0.3 mm edge chamfers)
+        let outer_prof = [
+            (-3.5, 9.2),
+            (-3.5, 10.7),
+            (-3.2, 11.0),
+            (3.2, 11.0),
+            (3.5, 10.7),
+            (3.5, 9.2),
+            (3.3, 9.0),
+            (-3.3, 9.0),
+        ];
+        pb.push_revolved_loop(
+            origin,
+            Vec3::Y,
+            &outer_prof,
+            &[f_outer; 8],
+            &[false, true, true, true, false, true, true, true],
+            48,
+        );
+
+        // Inner steel race (r = 4.0..6.2, y = -3.5..+3.5, with 0.25 mm chamfers)
+        let inner_prof = [
+            (-3.5, 4.25),
+            (-3.5, 6.0),
+            (-3.3, 6.2),
+            (3.3, 6.2),
+            (3.5, 6.0),
+            (3.5, 4.25),
+            (3.25, 4.0),
+            (-3.25, 4.0),
+        ];
+        pb.push_revolved_loop(
+            origin,
+            Vec3::Y,
+            &inner_prof,
+            &[f_inner; 8],
+            &[false, true, true, true, false, true, true, true],
+            48,
+        );
+
+        // Recessed dark-slate rubber seals (r = 6.24..8.96, y = -3.1..+3.1)
+        let seal_prof = [(-3.1, 6.24), (-3.1, 8.96), (3.1, 8.96), (3.1, 6.24)];
+        pb.push_revolved_loop(
+            origin,
+            Vec3::Y,
+            &seal_prof,
+            &[f_seal_front, f_seal_front, f_seal_back, f_seal_back],
+            &[false, true, false, true],
+            48,
+        );
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Parts 2 & 3: Bought DIN 912 M4x12 Socket Head Cap Screws
+    // ------------------------------------------------------------------------
+    emit_socket_bolt(&mut scene, "bolt_left", "M4×12 Bolt (Left)", -hole_x, cbore_z);
+    emit_socket_bolt(&mut scene, "bolt_right", "M4×12 Bolt (Right)", hole_x, cbore_z);
+
+    scene.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_flange_wing(
+    pb: &mut PartBuilder,
+    side: f32, // +1.0 = right wing, -1.0 = left wing
+    split_x: f32,
+    half_w: f32,
+    half_y: f32,
+    hole_x: f32,
+    flange_h: f32,
+    cbore_z: f32,
+    bolt_r: f32,
+    cbore_r: f32,
+    y_nodes: &[f32; 5],
+    f_top: u32,
+    f_bot: u32,
+    f_side: u32,
+    f_mount: u32,
+) {
+    let corner_r = 3.5_f32.min(half_y * 0.42).min((half_w - split_x) * 0.35);
+    let mut perim_r: Vec<PerimNode> = Vec::with_capacity(32);
+
+    // Build CCW outer perimeter of right wing (x in [split_x, half_w], y in [-half_y, +half_y]):
+    // 1. Bottom edge: (split_x, -half_y) -> (half_w - corner_r, -half_y), 7 segments
+    let x_c = half_w - corner_r;
+    let y_c = half_y - corner_r;
+    for i in 0..7 {
+        let t = i as f32 / 7.0;
+        perim_r.push((split_x + (x_c - split_x) * t, -half_y, false, None));
+    }
+    // 2. Bottom-right rounded corner: angle -PI/2 -> 0, 4 segments
+    for i in 0..4 {
+        let ang = -FRAC_PI_2 + FRAC_PI_2 * (i as f32 / 4.0);
+        perim_r.push((
+            x_c + corner_r * ang.cos(),
+            -y_c + corner_r * ang.sin(),
+            false,
+            Some((ang.cos(), ang.sin())),
+        ));
+    }
+    // 3. Right outer edge: (half_w, -y_c) -> (half_w, +y_c), 6 segments
+    for i in 0..6 {
+        let t = i as f32 / 6.0;
+        perim_r.push((half_w, -y_c + 2.0 * y_c * t, false, None));
+    }
+    // 4. Top-right rounded corner: angle 0 -> +PI/2, 4 segments
+    for i in 0..4 {
+        let ang = FRAC_PI_2 * (i as f32 / 4.0);
+        perim_r.push((
+            x_c + corner_r * ang.cos(),
+            y_c + corner_r * ang.sin(),
+            false,
+            Some((ang.cos(), ang.sin())),
+        ));
+    }
+    // 5. Top edge: (x_c, +half_y) -> (split_x, +half_y), 7 segments
+    for i in 0..7 {
+        let t = i as f32 / 7.0;
+        perim_r.push((x_c - (x_c - split_x) * t, half_y, false, None));
+    }
+    // 6. Left seam edge (x = split_x): exact y_nodes reversed (+half_y down to -half_y), 4 segments
+    for k in (1..5).rev() {
+        perim_r.push((split_x, y_nodes[k], true, None));
+    }
+
+    // Mirror to left wing if side < 0, keeping strictly CCW order in XY
+    let n = perim_r.len();
+    let perim: Vec<PerimNode> = if side > 0.0 {
+        perim_r
+    } else {
+        // Reversing X flips orientation, so reverse sequence to keep CCW!
+        // Note: edge i -> (i+1) in mirrored order corresponds to reversed edge!
+        let mut pts = Vec::with_capacity(n);
+        for i in (0..n).rev() {
+            let (px, py, _seam, cn) = perim_r[i];
+            let prev_idx = (i + n - 1) % n;
+            // Seam flag belongs to the segment starting at this vertex in the new order
+            let is_seam = perim_r[prev_idx].2;
+            let m_cn = cn.map(|(nx, ny)| (-nx, ny));
+            pts.push((-px, py, is_seam, m_cn));
+        }
+        pts
+    };
+
+    let hx = side * hole_x;
+    let mut cbore_pts = Vec::with_capacity(n);
+    let mut bore_pts = Vec::with_capacity(n);
+    let mut rad_dirs = Vec::with_capacity(n);
+
+    for &(px, py, _, _) in &perim {
+        let theta = (py).atan2(px - hx);
+        let ct = theta.cos();
+        let st = theta.sin();
+        rad_dirs.push((ct, st));
+        cbore_pts.push((hx + cbore_r * ct, cbore_r * st));
+        bore_pts.push((hx + bolt_r * ct, bolt_r * st));
+    }
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ox0, oy0, is_seam, cn0) = perim[i];
+        let (ox1, oy1, _, cn1) = perim[j];
+        let (cx0, cy0) = cbore_pts[i];
+        let (cx1, cy1) = cbore_pts[j];
+        let (bx0, by0) = bore_pts[i];
+        let (bx1, by1) = bore_pts[j];
+        let (rx0, ry0) = rad_dirs[i];
+        let (rx1, ry1) = rad_dirs[j];
+
+        // Top annulus (+Z)
+        pb.push_quad_flat(
+            f_top,
+            Vec3::new(cx0, cy0, flange_h),
+            Vec3::new(ox0, oy0, flange_h),
+            Vec3::new(ox1, oy1, flange_h),
+            Vec3::new(cx1, cy1, flange_h),
+        );
+
+        // Counterbore vertical wall (inward radial normal)
+        let n_in0 = Vec3::new(-rx0, -ry0, 0.0);
+        let n_in1 = Vec3::new(-rx1, -ry1, 0.0);
+        pb.push_quad_smooth(
+            f_mount,
+            Vec3::new(cx0, cy0, cbore_z),
+            Vec3::new(cx0, cy0, flange_h),
+            Vec3::new(cx1, cy1, flange_h),
+            Vec3::new(cx1, cy1, cbore_z),
+            n_in0,
+            n_in0,
+            n_in1,
+            n_in1,
+        );
+
+        // Counterbore shelf (+Z)
+        pb.push_quad_flat(
+            f_mount,
+            Vec3::new(bx0, by0, cbore_z),
+            Vec3::new(cx0, cy0, cbore_z),
+            Vec3::new(cx1, cy1, cbore_z),
+            Vec3::new(bx1, by1, cbore_z),
+        );
+
+        // Through-bore vertical wall (inward radial normal)
+        pb.push_quad_smooth(
+            f_mount,
+            Vec3::new(bx0, by0, 0.0),
+            Vec3::new(bx0, by0, cbore_z),
+            Vec3::new(bx1, by1, cbore_z),
+            Vec3::new(bx1, by1, 0.0),
+            n_in0,
+            n_in0,
+            n_in1,
+            n_in1,
+        );
+
+        // Bottom annulus (-Z)
+        pb.push_quad_flat(
+            f_bot,
+            Vec3::new(ox0, oy0, 0.0),
+            Vec3::new(bx0, by0, 0.0),
+            Vec3::new(bx1, by1, 0.0),
+            Vec3::new(ox1, oy1, 0.0),
+        );
+
+        // Outer vertical wall (omit seam edge shared with center flange block!)
+        if !is_seam {
+            let p0 = Vec3::new(ox0, oy0, 0.0);
+            let p1 = Vec3::new(ox1, oy1, 0.0);
+            let p2 = Vec3::new(ox1, oy1, flange_h);
+            let p3 = Vec3::new(ox0, oy0, flange_h);
+            if let (Some((nx0, ny0)), Some((nx1, ny1))) = (cn0, cn1) {
+                let vn0 = Vec3::new(nx0, ny0, 0.0);
+                let vn1 = Vec3::new(nx1, ny1, 0.0);
+                pb.push_quad_smooth(f_side, p0, p1, p2, p3, vn0, vn1, vn1, vn0);
+            } else {
+                pb.push_quad_flat(f_side, p0, p1, p2, p3);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_bearing_tower(
+    pb: &mut PartBuilder,
+    outer_r: f32,
+    bore_r: f32,
+    height: f32,
+    z_base: f32,
+    half_y: f32,
+    wall: f32,
+    y_nodes: &[f32; 5],
+    z_side: &[f32],
+    n_side_below: usize,
+    has_ribs: bool,
+    cap_bottom: bool,
+    f_seat: u32,
+    f_rim_front: u32,
+    f_rim_back: u32,
+    f_tower: u32,
+    f_tower_front: u32,
+    f_tower_back: u32,
+) {
+    let n_arch = 32usize;
+    let n_side = z_side.len() - 1; // 8
+    let n_bot = 16usize;
+    let cham = 1.0_f32.min(wall * 0.35).min(half_y * 0.30);
+    let cham_r = bore_r + cham;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TowerSeg {
+        Arch,
+        LeftSide(usize),  // z_side index from top down
+        Bottom,
+        RightSide(usize), // z_side index from bottom up
+    }
+
+    let mut outer_xz: Vec<(f32, f32, TowerSeg)> = Vec::with_capacity(n_arch + 2 * n_side + n_bot);
+
+    // 1. Top semicircle arch: phi = 0 -> PI (32 segments)
+    for i in 0..n_arch {
+        let phi = PI * (i as f32 / n_arch as f32);
+        outer_xz.push((
+            outer_r * phi.cos(),
+            height + outer_r * phi.sin(),
+            TowerSeg::Arch,
+        ));
+    }
+    // 2. Left vertical side: x = -outer_r, z from height down to z_base (n_side segments)
+    for i in 0..n_side {
+        let z_idx = n_side - i;
+        outer_xz.push((-outer_r, z_side[z_idx], TowerSeg::LeftSide(z_idx - 1)));
+    }
+    // 3. Bottom edge: z = z_base, x from -outer_r to +outer_r (16 segments)
+    for i in 0..n_bot {
+        let t = i as f32 / n_bot as f32;
+        outer_xz.push((-outer_r + 2.0 * outer_r * t, z_base, TowerSeg::Bottom));
+    }
+    // 4. Right vertical side: x = +outer_r, z from z_base up to height (n_side segments)
+    for (i, &z) in z_side.iter().enumerate().take(n_side) {
+        outer_xz.push((outer_r, z, TowerSeg::RightSide(i)));
+    }
+
+    let n = outer_xz.len();
+    let mut cham_xz = Vec::with_capacity(n);
+    let mut bore_xz = Vec::with_capacity(n);
+    let mut rad_xz = Vec::with_capacity(n);
+
+    for &(ox, oz, _) in &outer_xz {
+        let phi = (oz - height).atan2(ox);
+        let cp = phi.cos();
+        let sp = phi.sin();
+        rad_xz.push((cp, sp));
+        cham_xz.push((cham_r * cp, height + cham_r * sp));
+        bore_xz.push((bore_r * cp, height + bore_r * sp));
+    }
+
+    let y_front = -half_y;
+    let y_back = half_y;
+    let y_cf = -half_y + cham;
+    let y_cb = half_y - cham;
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ox0, oz0, seg) = outer_xz[i];
+        let (ox1, oz1, _) = outer_xz[j];
+        let (cx0, cz0) = cham_xz[i];
+        let (cx1, cz1) = cham_xz[j];
+        let (bx0, bz0) = bore_xz[i];
+        let (bx1, bz1) = bore_xz[j];
+        let (rx0, rz0) = rad_xz[i];
+        let (rx1, rz1) = rad_xz[j];
+
+        // Front X-Z face (y = -half_y, normal -Y)
+        pb.push_quad_flat(
+            f_tower_front,
+            Vec3::new(cx0, y_front, cz0),
+            Vec3::new(ox0, y_front, oz0),
+            Vec3::new(ox1, y_front, oz1),
+            Vec3::new(cx1, y_front, cz1),
+        );
+
+        // Back X-Z face (y = +half_y, normal +Y)
+        pb.push_quad_flat(
+            f_tower_back,
+            Vec3::new(ox0, y_back, oz0),
+            Vec3::new(cx0, y_back, cz0),
+            Vec3::new(cx1, y_back, cz1),
+            Vec3::new(ox1, y_back, oz1),
+        );
+
+        // Front 45° bore chamfer (inward + -Y normal)
+        let nf0 = Vec3::new(-rx0, -1.0, -rz0).normalize();
+        let nf1 = Vec3::new(-rx1, -1.0, -rz1).normalize();
+        pb.push_quad_smooth(
+            f_rim_front,
+            Vec3::new(cx0, y_front, cz0),
+            Vec3::new(cx1, y_front, cz1),
+            Vec3::new(bx1, y_cf, bz1),
+            Vec3::new(bx0, y_cf, bz0),
+            nf0,
+            nf1,
+            nf1,
+            nf0,
+        );
+
+        // Inner cylindrical bore seat (inward radial normal)
+        let ni0 = Vec3::new(-rx0, 0.0, -rz0);
+        let ni1 = Vec3::new(-rx1, 0.0, -rz1);
+        pb.push_quad_smooth(
+            f_seat,
+            Vec3::new(bx0, y_cf, bz0),
+            Vec3::new(bx1, y_cf, bz1),
+            Vec3::new(bx1, y_cb, bz1),
+            Vec3::new(bx0, y_cb, bz0),
+            ni0,
+            ni1,
+            ni1,
+            ni0,
+        );
+
+        // Back 45° bore chamfer (inward + +Y normal)
+        let nb0 = Vec3::new(-rx0, 1.0, -rz0).normalize();
+        let nb1 = Vec3::new(-rx1, 1.0, -rz1).normalize();
+        pb.push_quad_smooth(
+            f_rim_back,
+            Vec3::new(bx0, y_cb, bz0),
+            Vec3::new(bx1, y_cb, bz1),
+            Vec3::new(cx1, y_back, cz1),
+            Vec3::new(cx0, y_back, cz0),
+            nb0,
+            nb1,
+            nb1,
+            nb0,
+        );
+
+        // Outer extruded skin across y_nodes (4 Y-strips matching flange/ribs!)
+        match seg {
+            TowerSeg::Arch => {
+                let no0 = Vec3::new(rx0, 0.0, rz0);
+                let no1 = Vec3::new(rx1, 0.0, rz1);
+                for iy in 0..(y_nodes.len() - 1) {
+                    let y0 = y_nodes[iy];
+                    let y1 = y_nodes[iy + 1];
+                    pb.push_quad_smooth(
+                        f_tower,
+                        Vec3::new(ox0, y0, oz0),
+                        Vec3::new(ox0, y1, oz0),
+                        Vec3::new(ox1, y1, oz1),
+                        Vec3::new(ox1, y0, oz1),
+                        no0,
+                        no0,
+                        no1,
+                        no1,
+                    );
+                }
+            }
+            TowerSeg::LeftSide(z_band) | TowerSeg::RightSide(z_band) => {
+                for iy in 0..(y_nodes.len() - 1) {
+                    let is_rib_patch = has_ribs && z_band < n_side_below && (iy == 1 || iy == 2);
+                    if is_rib_patch {
+                        continue; // seamlessly opens into gusset rib
+                    }
+                    let y0 = y_nodes[iy];
+                    let y1 = y_nodes[iy + 1];
+                    pb.push_quad_flat(
+                        f_tower,
+                        Vec3::new(ox0, y0, oz0),
+                        Vec3::new(ox0, y1, oz0),
+                        Vec3::new(ox1, y1, oz1),
+                        Vec3::new(ox1, y0, oz1),
+                    );
+                }
+            }
+            TowerSeg::Bottom => {
+                if cap_bottom {
+                    for iy in 0..(y_nodes.len() - 1) {
+                        let y0 = y_nodes[iy];
+                        let y1 = y_nodes[iy + 1];
+                        pb.push_quad_flat(
+                            f_tower,
+                            Vec3::new(ox0, y0, oz0),
+                            Vec3::new(ox0, y1, oz0),
+                            Vec3::new(ox1, y1, oz1),
+                            Vec3::new(ox1, y0, oz1),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_gusset_rib(
+    pb: &mut PartBuilder,
+    side: f32, // +1.0 right, -1.0 left
+    outer_r: f32,
+    rib_outer_x: f32,
+    flange_h: f32,
+    rib_top_z: f32,
+    z_attach: &[f32], // ascending from flange_h to rib_top_z
+    rib_half_y: f32,
+    face_id: u32,
+) {
+    let x_in = side * outer_r;
+    let x_out = side * rib_outer_x;
+    let nose_h = 1.6_f32.min((rib_top_z - flange_h) * 0.25);
+    let shoulder = 1.2_f32.min((rib_outer_x - outer_r) * 0.25);
+    let x_sh = side * (outer_r + shoulder);
+    let y_mid = [-rib_half_y, 0.0, rib_half_y];
+
+    // 2D rib silhouette points (excluding internal tower/flange attachment edges):
+    // From (x_in, rib_top_z) -> (x_sh, rib_top_z) -> (x_out, flange_h + nose_h) -> (x_out, flange_h)
+    let p_top_in = (x_in, rib_top_z);
+    let p_sh = (x_sh, rib_top_z);
+    let p_nose = (x_out, flange_h + nose_h);
+    let p_foot = (x_out, flange_h);
+
+    // Side faces at y = -rib_half_y (normal -Y) and y = +rib_half_y (normal +Y)
+    // Fan from p_nose to all perimeter segments so every z_attach vertex is matched cleanly!
+    let mut loop_xz = Vec::with_capacity(z_attach.len() + 3);
+    if side > 0.0 {
+        // CCW in X-Z: up along x_in (reverse -> down along x_in? Let's trace!)
+        // For right rib (x_out > x_in):
+        // (x_in, flange_h) -> (x_out, flange_h) -> (x_out, flange_h + nose_h) -> (x_sh, rib_top_z) -> (x_in, rib_top_z) -> down x_in
+        loop_xz.push((x_in, flange_h));
+        loop_xz.push(p_foot);
+        loop_xz.push(p_nose);
+        loop_xz.push(p_sh);
+        for &z in z_attach.iter().rev() {
+            loop_xz.push((x_in, z));
+        }
+        loop_xz.pop(); // avoid duplicating (x_in, flange_h)
+    } else {
+        // For left rib (x_out < x_in), CCW in X-Z:
+        // (x_out, flange_h) -> (x_in, flange_h) -> up x_in -> (x_in, rib_top_z) -> (x_sh, rib_top_z) -> (x_out, flange_h + nose_h)
+        loop_xz.push(p_foot);
+        for &z in z_attach {
+            loop_xz.push((x_in, z));
+        }
+        loop_xz.push(p_sh);
+        loop_xz.push(p_nose);
+    }
+
+    let tris = triangulate_ccw_2d(&loop_xz);
+    for [a, b, c] in tris {
+        let (ax, az) = loop_xz[a];
+        let (bx, bz) = loop_xz[b];
+        let (cx, cz) = loop_xz[c];
+        // Front face (y = -rib_half_y, normal -Y): CCW in X-Z gives -Y
+        pb.push_tri_flat(
+            face_id,
+            Vec3::new(ax, -rib_half_y, az),
+            Vec3::new(bx, -rib_half_y, bz),
+            Vec3::new(cx, -rib_half_y, cz),
+        );
+        // Back face (y = +rib_half_y, normal +Y): reversed order gives +Y
+        pb.push_tri_flat(
+            face_id,
+            Vec3::new(ax, rib_half_y, az),
+            Vec3::new(cx, rib_half_y, cz),
+            Vec3::new(bx, rib_half_y, bz),
+        );
+    }
+
+    // Exposed outer perimeter edges of rib extruded across y_mid ([-rib_half_y, 0, +rib_half_y])
+    let outer_edges = if side > 0.0 {
+        [
+            (p_foot, p_nose),
+            (p_nose, p_sh),
+            (p_sh, p_top_in),
+        ]
+    } else {
+        [
+            (p_top_in, p_sh),
+            (p_sh, p_nose),
+            (p_nose, p_foot),
+        ]
+    };
+    for ((x0, z0), (x1, z1)) in outer_edges {
+        for iy in 0..2 {
+            let y0 = y_mid[iy];
+            let y1 = y_mid[iy + 1];
+            pb.push_quad_flat(
+                face_id,
+                Vec3::new(x0, y0, z0),
+                Vec3::new(x0, y1, z0),
+                Vec3::new(x1, y1, z1),
+                Vec3::new(x1, y0, z1),
+            );
+        }
+    }
+}
+
+fn emit_socket_bolt(scene: &mut SceneBuilder, name: &str, label: &str, cx: f32, seat_z: f32) {
+    let mut pb = scene.start_part(
+        name,
+        label,
+        "12.9 Oxide Steel",
+        PartKind::Bought {
+            sku: "din912/m4x12".into(),
+        },
+        COLOR_BOLT_OXIDE,
+        Vec3::new(0.0, 0.0, 22.0),
+        DENSITY_STEEL,
+    );
+    let f_head = pb.add_face(
+        format!("{name}.head"),
+        SurfaceKind::Cylinder {
+            radius: 3.5,
+            axis: Vec3::Z,
+        },
+        COLOR_BOLT_OXIDE,
+        None,
+        DiffTag::Unchanged,
+    );
+    let f_shank = pb.add_face(
+        format!("{name}.shank"),
+        SurfaceKind::Cylinder {
+            radius: 2.0,
+            axis: Vec3::Z,
+        },
+        COLOR_BOLT_OXIDE,
+        None,
+        DiffTag::Unchanged,
+    );
+
+    let head_r = 3.5_f32;
+    let head_top_r = 3.25_f32;
+    let head_h = 4.0_f32;
+    let z_head_top = seat_z + head_h;
+    let z_cham = z_head_top - 0.28;
+    let shank_r = 2.0_f32;
+    let z_shank_bot = -3.5_f32;
+    let z_shank_tip = z_shank_bot + 0.35;
+
+    let hex_af = 3.0_f32; // M4 DIN 912 uses 3 mm Allen key
+    let hex_r = hex_af / 3.0_f32.sqrt(); // circumradius
+    let z_hex_bot = z_head_top - 2.0;
+
+    // 24 segments = 4 segments per hex side (exact vertex match between circular head and recessed hex!)
+    let n = 24usize;
+    let mut circ_head = Vec::with_capacity(n);
+    let mut circ_top = Vec::with_capacity(n);
+    let mut circ_shank = Vec::with_capacity(n);
+    let mut circ_tip = Vec::with_capacity(n);
+    let mut hex_ring = Vec::with_capacity(n);
+    let mut rad_dirs = Vec::with_capacity(n);
+
+    let hex_corners: Vec<(f32, f32)> = (0..6)
+        .map(|k| {
+            let a = (k as f32) * (PI / 3.0);
+            (cx + hex_r * a.cos(), hex_r * a.sin())
+        })
+        .collect();
+
+    for i in 0..n {
+        let side = i / 4;
+        let sub = (i % 4) as f32 / 4.0;
+        let a = hex_corners[side];
+        let b = hex_corners[(side + 1) % 6];
+        let hx = a.0 + (b.0 - a.0) * sub;
+        let hy = a.1 + (b.1 - a.1) * sub;
+        hex_ring.push((hx, hy));
+
+        let theta = hy.atan2(hx - cx);
+        let ct = theta.cos();
+        let st = theta.sin();
+        rad_dirs.push((ct, st));
+        circ_head.push((cx + head_r * ct, head_r * st));
+        circ_top.push((cx + head_top_r * ct, head_top_r * st));
+        circ_shank.push((cx + shank_r * ct, shank_r * st));
+        circ_tip.push((cx + (shank_r - 0.35) * ct, (shank_r - 0.35) * st));
+    }
+
+    let hex_center = Vec3::new(cx, 0.0, z_hex_bot);
+    let tip_center = Vec3::new(cx, 0.0, z_shank_bot);
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (rx0, ry0) = rad_dirs[i];
+        let (rx1, ry1) = rad_dirs[j];
+        let n0 = Vec3::new(rx0, ry0, 0.0);
+        let n1 = Vec3::new(rx1, ry1, 0.0);
+
+        // 1. Hex socket floor (+Z)
+        pb.push_tri_flat(
+            f_head,
+            hex_center,
+            Vec3::new(hex_ring[i].0, hex_ring[i].1, z_hex_bot),
+            Vec3::new(hex_ring[j].0, hex_ring[j].1, z_hex_bot),
+        );
+        // 2. Hex socket inner vertical walls
+        pb.push_quad_flat(
+            f_head,
+            Vec3::new(hex_ring[i].0, hex_ring[i].1, z_hex_bot),
+            Vec3::new(hex_ring[i].0, hex_ring[i].1, z_head_top),
+            Vec3::new(hex_ring[j].0, hex_ring[j].1, z_head_top),
+            Vec3::new(hex_ring[j].0, hex_ring[j].1, z_hex_bot),
+        );
+        // 3. Top flat annulus from hex to head_top_r (+Z)
+        pb.push_quad_flat(
+            f_head,
+            Vec3::new(hex_ring[i].0, hex_ring[i].1, z_head_top),
+            Vec3::new(circ_top[i].0, circ_top[i].1, z_head_top),
+            Vec3::new(circ_top[j].0, circ_top[j].1, z_head_top),
+            Vec3::new(hex_ring[j].0, hex_ring[j].1, z_head_top),
+        );
+        // 4. Top rim chamfer
+        let nc0 = Vec3::new(rx0, ry0, 1.0).normalize();
+        let nc1 = Vec3::new(rx1, ry1, 1.0).normalize();
+        pb.push_quad_smooth(
+            f_head,
+            Vec3::new(circ_top[i].0, circ_top[i].1, z_head_top),
+            Vec3::new(circ_head[i].0, circ_head[i].1, z_cham),
+            Vec3::new(circ_head[j].0, circ_head[j].1, z_cham),
+            Vec3::new(circ_top[j].0, circ_top[j].1, z_head_top),
+            nc0,
+            nc0,
+            nc1,
+            nc1,
+        );
+        // 5. Head outer cylinder
+        pb.push_quad_smooth(
+            f_head,
+            Vec3::new(circ_head[i].0, circ_head[i].1, seat_z),
+            Vec3::new(circ_head[j].0, circ_head[j].1, seat_z),
+            Vec3::new(circ_head[j].0, circ_head[j].1, z_cham),
+            Vec3::new(circ_head[i].0, circ_head[i].1, z_cham),
+            n0,
+            n1,
+            n1,
+            n0,
+        );
+        // 6. Head underside shoulder (-Z)
+        pb.push_quad_flat(
+            f_head,
+            Vec3::new(circ_head[i].0, circ_head[i].1, seat_z),
+            Vec3::new(circ_shank[i].0, circ_shank[i].1, seat_z),
+            Vec3::new(circ_shank[j].0, circ_shank[j].1, seat_z),
+            Vec3::new(circ_head[j].0, circ_head[j].1, seat_z),
+        );
+        // 7. Shank cylinder
+        pb.push_quad_smooth(
+            f_shank,
+            Vec3::new(circ_shank[i].0, circ_shank[i].1, z_shank_tip),
+            Vec3::new(circ_shank[j].0, circ_shank[j].1, z_shank_tip),
+            Vec3::new(circ_shank[j].0, circ_shank[j].1, seat_z),
+            Vec3::new(circ_shank[i].0, circ_shank[i].1, seat_z),
+            n0,
+            n1,
+            n1,
+            n0,
+        );
+        // 8. Shank bottom chamfer
+        let nb0 = Vec3::new(rx0, ry0, -1.0).normalize();
+        let nb1 = Vec3::new(rx1, ry1, -1.0).normalize();
+        pb.push_quad_smooth(
+            f_shank,
+            Vec3::new(circ_tip[i].0, circ_tip[i].1, z_shank_bot),
+            Vec3::new(circ_tip[j].0, circ_tip[j].1, z_shank_bot),
+            Vec3::new(circ_shank[j].0, circ_shank[j].1, z_shank_tip),
+            Vec3::new(circ_shank[i].0, circ_shank[i].1, z_shank_tip),
+            nb0,
+            nb1,
+            nb1,
+            nb0,
+        );
+        // 9. Shank bottom cap (-Z)
+        pb.push_tri_flat(
+            f_shank,
+            tip_center,
+            Vec3::new(circ_tip[j].0, circ_tip[j].1, z_shank_bot),
+            Vec3::new(circ_tip[i].0, circ_tip[i].1, z_shank_bot),
+        );
+    }
+
+    pb.finish(scene);
+}
+
+// ============================================================================
+// SHOWCASE MODEL 2: Hinged PETG Desk Cable Clip
+// ============================================================================
+
+pub fn build_cable_clip(
+    params: &BTreeMap<String, f32>,
+    latch_angle_deg: f32,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> SceneMesh {
+    let desk = param(params, "desk", 26.0).clamp(14.0, 46.0);
+    let cable = param(params, "cable", 6.5).clamp(3.0, 12.0);
+    let wall = param(params, "wall", 4.0).clamp(1.2, 8.0);
+    let width = param(params, "width", 18.0).clamp(10.0, 36.0);
+
+    let half_y = width * 0.5;
+    let jaw_len = 24.0_f32;
+    let spine_t = wall + 1.5;
+    let deck_h = (wall + 3.5).max(7.2);
+    let z_jaw_bot = wall;
+    let z_jaw_top = wall + desk;
+    let z_top = z_jaw_top + deck_h;
+
+    let saddle_r = (cable + 0.8) * 0.5;
+    let u_cradle = spine_t + saddle_r + 2.4;
+    let z_cradle_c = z_top - 0.6;
+    let u_front_face = u_cradle + saddle_r + 3.0;
+
+    let ear_r = 4.0_f32;
+    let hinge_r = 1.65_f32; // Ø3.3 mm for M3 steel pin
+    let u_hinge = u_front_face + ear_r;
+    let z_hinge = z_top - ear_r - 0.4;
+    let z_front_bot = (z_cradle_c - saddle_r - wall.max(3.2))
+        .min(z_jaw_top)
+        .min(z_hinge - ear_r - 1.0);
+    let ear_half_y = (width * 0.23).clamp(2.2, 4.2);
+
+    // Brass insert bore on top deck (drawn Ø4.14 -> printed Ø4.00 after PETG shrink)
+    let u_ins = -10.5_f32;
+    let ins_r = 2.07_f32;
+    let ins_cham = 0.4_f32;
+    let ins_depth = 5.7_f32.min(deck_h - 1.2);
+    let ins_box_half = 4.4_f32;
+    let u_ins_l = u_ins - ins_box_half;
+    let u_ins_r = u_ins + ins_box_half;
+
+    // Shift X so the entire clip is cleanly centered on the build plate
+    let x_shift = 0.5 * (-jaw_len + u_hinge + ear_r);
+
+    let desk_diff = diff_for(params, baseline, "desk", 26.0);
+    let cable_diff = diff_for(params, baseline, "cable", 6.5);
+    let wall_diff = diff_for(params, baseline, "wall", 4.0);
+    let width_diff = diff_for(params, baseline, "width", 18.0);
+
+    let mut scene = SceneBuilder::new("PETG Desk Cable Clip");
+
+    // ------------------------------------------------------------------------
+    // Part 0: Printed PETG C-Clamp Body
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "clamp",
+            "Desk C-Clamp",
+            "PETG",
+            PartKind::Printed,
+            COLOR_CLAMP_PETG,
+            Vec3::ZERO,
+            DENSITY_PETG,
+        );
+
+        let f_neck = pb.add_face(
+            "clamp.neck",
+            SurfaceKind::Plane,
+            COLOR_CLAMP_PETG,
+            Some(spine_t),
+            combine_diff(wall_diff, desk_diff),
+        );
+        let f_top = pb.add_face(
+            "clamp.top",
+            SurfaceKind::Plane,
+            COLOR_CLAMP_PETG,
+            Some(deck_h),
+            combine_diff(wall_diff, desk_diff),
+        );
+        let f_bottom = pb.add_face(
+            "clamp.bottom",
+            SurfaceKind::Plane,
+            COLOR_CLAMP_PETG,
+            Some(wall),
+            wall_diff,
+        );
+        let f_jaw_inner = pb.add_face(
+            "clamp.jaw_inner",
+            SurfaceKind::Plane,
+            COLOR_CLAMP_PETG,
+            Some(wall),
+            desk_diff,
+        );
+        let f_insert_bore = pb.add_face(
+            "clamp.insert_bore",
+            SurfaceKind::Cylinder {
+                radius: ins_r,
+                axis: Vec3::Z,
+            },
+            COLOR_CLAMP_PETG,
+            Some((half_y - ins_r).max(0.5)),
+            DiffTag::Unchanged,
+        );
+        let f_cradle = pb.add_face(
+            "clamp.cradle",
+            SurfaceKind::Cylinder {
+                radius: saddle_r,
+                axis: Vec3::Y,
+            },
+            COLOR_CLAMP_PETG,
+            Some(wall),
+            cable_diff,
+        );
+        let f_hinge_bore = pb.add_face(
+            "clamp.hinge_bore",
+            SurfaceKind::Cylinder {
+                radius: hinge_r,
+                axis: Vec3::Y,
+            },
+            COLOR_CLAMP_PETG,
+            Some(ear_r - hinge_r),
+            DiffTag::Unchanged,
+        );
+        let f_side = pb.add_face(
+            "clamp.side",
+            SurfaceKind::Plane,
+            COLOR_CLAMP_PETG,
+            Some(width),
+            width_diff,
+        );
+
+        // Shared Y-grid (6 segments matching both insert-bore O-grid & central hinge ear!)
+        let y_grid = [
+            -half_y,
+            -0.5 * (half_y + ear_half_y),
+            -ear_half_y,
+            0.0,
+            ear_half_y,
+            0.5 * (half_y + ear_half_y),
+            half_y,
+        ];
+
+        // Build CCW 2D profile of clamp body in X-Z (excluding front protruding hinge ear)
+        #[derive(Clone, Copy)]
+        enum ClampEdge {
+            Bottom,
+            Neck,
+            Front,
+            HingeAttach,        // front face segment where hinge ear attaches
+            Cradle(f32, f32),   // inward normal (nx, nz) at start & next vertex
+            Top,
+            InsertCutout,
+            JawInner,
+        }
+
+        let mut prof: Vec<(f32, f32, ClampEdge)> = Vec::new();
+        let fillet_r = 2.0_f32.min(desk * 0.25);
+
+        // 1. Bottom edge on z = 0 from left tip to rear spine corner
+        prof.push((-jaw_len + 1.2, 0.0, ClampEdge::Bottom));
+        prof.push((spine_t - 1.5, 0.0, ClampEdge::Bottom));
+        // Rear bottom corner chamfer
+        prof.push((spine_t, 1.5, ClampEdge::Neck));
+        // Rear outer spine up to front cradle block underside
+        prof.push((spine_t, z_front_bot - 2.0, ClampEdge::Neck));
+        // Transition out to front cradle block underside
+        prof.push((spine_t + 2.0, z_front_bot, ClampEdge::Neck));
+        prof.push((u_front_face, z_front_bot, ClampEdge::Front));
+
+        // Front vertical face up to z_top, with 4 exact segments spanning [z_hinge - ear_r, z_hinge + ear_r]
+        let z_ear_bot = z_hinge - ear_r;
+        let z_ear_top = z_hinge + ear_r;
+        let n_ear_attach = 4usize;
+        let mut z_ear_nodes = Vec::with_capacity(n_ear_attach + 1);
+        for k in 0..=n_ear_attach {
+            z_ear_nodes.push(z_ear_bot + (z_ear_top - z_ear_bot) * (k as f32 / n_ear_attach as f32));
+        }
+        for &z in z_ear_nodes.iter().take(n_ear_attach) {
+            prof.push((u_front_face, z, ClampEdge::HingeAttach));
+        }
+        prof.push((u_front_face, z_ear_top, ClampEdge::Front));
+        prof.push((u_front_face, z_top, ClampEdge::Top));
+
+        // Top deck right of cable cradle -> semicircular cable cradle (16 segments, right to left)
+        let n_cradle = 16usize;
+        for k in 0..=n_cradle {
+            let ang = -PI * (k as f32 / n_cradle as f32); // 0 -> -PI (bottom semicircle)
+            let ux = u_cradle + saddle_r * ang.cos();
+            let uz = (z_cradle_c + saddle_r * ang.sin()).min(z_top);
+            if k < n_cradle {
+                // Inward radial normal points toward cradle center: (-cos, -sin)
+                let ang_next = -PI * ((k + 1) as f32 / n_cradle as f32);
+                prof.push((ux, uz, ClampEdge::Cradle(ang, ang_next)));
+            } else {
+                prof.push((ux, uz, ClampEdge::Top));
+            }
+        }
+
+        // Top deck across insert cutout [u_ins_r -> u_ins_l] with 6 exact subdivisions!
+        let n_ins_seg = 6usize;
+        for k in 0..n_ins_seg {
+            let t = k as f32 / n_ins_seg as f32;
+            let ux = u_ins_r - (u_ins_r - u_ins_l) * t;
+            prof.push((ux, z_top, ClampEdge::InsertCutout));
+        }
+        prof.push((u_ins_l, z_top, ClampEdge::Top));
+        prof.push((-jaw_len + 1.5, z_top, ClampEdge::Top));
+
+        // Upper jaw tip chamfer & underside (inner jaw top at z_jaw_top)
+        prof.push((-jaw_len, z_top - 1.5, ClampEdge::Top));
+        prof.push((-jaw_len, z_jaw_top + 1.0, ClampEdge::JawInner));
+        prof.push((-jaw_len + 1.0, z_jaw_top, ClampEdge::JawInner));
+
+        // Inner upper C-jaw fillet into rear spine (4 segments)
+        for k in 0..=4 {
+            let ang = FRAC_PI_2 - FRAC_PI_2 * (k as f32 / 4.0);
+            prof.push((
+                -fillet_r + fillet_r * ang.cos(),
+                z_jaw_top - fillet_r + fillet_r * ang.sin(),
+                ClampEdge::JawInner,
+            ));
+        }
+
+        // Inner lower C-jaw fillet into lower jaw top (4 segments)
+        for k in 0..=4 {
+            let ang = -FRAC_PI_2 * (k as f32 / 4.0);
+            prof.push((
+                -fillet_r + fillet_r * ang.cos(),
+                z_jaw_bot + fillet_r + fillet_r * ang.sin(),
+                ClampEdge::JawInner,
+            ));
+        }
+
+        // Lower jaw top with subtle grip ridge toward tip
+        prof.push((-jaw_len + 1.2, z_jaw_bot, ClampEdge::JawInner));
+        prof.push((-jaw_len, z_jaw_bot - 1.0, ClampEdge::Bottom));
+        prof.push((-jaw_len, 1.2, ClampEdge::Bottom));
+
+        // Shift all u -> x = u - x_shift
+        let pts_2d: Vec<(f32, f32)> = prof.iter().map(|&(u, z, _)| (u - x_shift, z)).collect();
+        let tris = triangulate_ccw_2d(&pts_2d);
+        for [a, b, c] in tris {
+            let (ax, az) = pts_2d[a];
+            let (bx, bz) = pts_2d[b];
+            let (cx, cz) = pts_2d[c];
+            // Front face (-Y)
+            pb.push_tri_flat(
+                f_side,
+                Vec3::new(ax, -half_y, az),
+                Vec3::new(bx, -half_y, bz),
+                Vec3::new(cx, -half_y, cz),
+            );
+            // Back face (+Y)
+            pb.push_tri_flat(
+                f_side,
+                Vec3::new(ax, half_y, az),
+                Vec3::new(cx, half_y, cz),
+                Vec3::new(bx, half_y, bz),
+            );
+        }
+
+        // Extrude perimeter across y_grid (omitting insert cutout & hinge ear attach window!)
+        let np = prof.len();
+        for i in 0..np {
+            let j = (i + 1) % np;
+            let (x0, z0) = pts_2d[i];
+            let (x1, z1) = pts_2d[j];
+            let edge = prof[i].2;
+            match edge {
+                ClampEdge::InsertCutout => continue, // replaced seamlessly by vertical insert O-grid
+                ClampEdge::HingeAttach => {
+                    // Emit outer Y strips (iy = 0,1 and 4,5), leave iy = 2,3 ([-ear_half_y, +ear_half_y]) open for hinge ear!
+                    for iy in 0..(y_grid.len() - 1) {
+                        if iy == 2 || iy == 3 {
+                            continue;
+                        }
+                        let y0 = y_grid[iy];
+                        let y1 = y_grid[iy + 1];
+                        pb.push_quad_flat(
+                            f_neck,
+                            Vec3::new(x0, y0, z0),
+                            Vec3::new(x0, y1, z0),
+                            Vec3::new(x1, y1, z1),
+                            Vec3::new(x1, y0, z1),
+                        );
+                    }
+                }
+                ClampEdge::Cradle(a0, a1) => {
+                    let n0 = Vec3::new(-a0.cos(), 0.0, -a0.sin());
+                    let n1 = Vec3::new(-a1.cos(), 0.0, -a1.sin());
+                    for iy in 0..(y_grid.len() - 1) {
+                        let y0 = y_grid[iy];
+                        let y1 = y_grid[iy + 1];
+                        pb.push_quad_smooth(
+                            f_cradle,
+                            Vec3::new(x0, y0, z0),
+                            Vec3::new(x0, y1, z0),
+                            Vec3::new(x1, y1, z1),
+                            Vec3::new(x1, y0, z1),
+                            n0,
+                            n0,
+                            n1,
+                            n1,
+                        );
+                    }
+                }
+                other => {
+                    let fid = match other {
+                        ClampEdge::Bottom => f_bottom,
+                        ClampEdge::Neck | ClampEdge::Front => f_neck,
+                        ClampEdge::Top => f_top,
+                        ClampEdge::JawInner => f_jaw_inner,
+                        _ => f_neck,
+                    };
+                    for iy in 0..(y_grid.len() - 1) {
+                        let y0 = y_grid[iy];
+                        let y1 = y_grid[iy + 1];
+                        pb.push_quad_flat(
+                            fid,
+                            Vec3::new(x0, y0, z0),
+                            Vec3::new(x0, y1, z0),
+                            Vec3::new(x1, y1, z1),
+                            Vec3::new(x1, y0, z1),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Seamless vertical blind bore for M3 heat-set insert on top deck [u_ins_l..u_ins_r] x [-half_y..+half_y]
+        emit_blind_insert_bore(
+            &mut pb,
+            u_ins - x_shift,
+            u_ins_l - x_shift,
+            u_ins_r - x_shift,
+            &y_grid,
+            z_top,
+            ins_r,
+            ins_cham,
+            ins_depth,
+            f_top,
+            f_insert_bore,
+        );
+
+        // Seamless front central clevis hinge ear (y in [-ear_half_y, +ear_half_y])
+        emit_hinge_knuckle(
+            &mut pb,
+            u_front_face - x_shift,
+            u_hinge - x_shift,
+            z_hinge,
+            ear_r,
+            hinge_r,
+            &z_ear_nodes,
+            &[-ear_half_y, 0.0, ear_half_y],
+            true, // attaches along x = u_front_face - x_shift
+            f_neck,
+            f_hinge_bore,
+        );
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 1: Printed PETG Hinged Retention Latch (rotates by latch_angle_deg)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "latch",
+            "Cable Retention Latch",
+            "PETG",
+            PartKind::Printed,
+            COLOR_LATCH_TEAL,
+            Vec3::new(18.0, 0.0, 14.0),
+            DENSITY_PETG,
+        );
+
+        let f_pivot = pb.add_face(
+            "latch.pivot_bore",
+            SurfaceKind::Cylinder {
+                radius: hinge_r,
+                axis: Vec3::Y,
+            },
+            COLOR_LATCH_TEAL,
+            Some(ear_r - hinge_r),
+            DiffTag::Unchanged,
+        );
+        let f_lip = pb.add_face(
+            "latch.lip",
+            SurfaceKind::Plane,
+            COLOR_LATCH_TEAL,
+            Some((wall * 0.75).max(2.4)),
+            cable_diff,
+        );
+        let f_body = pb.add_face(
+            "latch.body",
+            SurfaceKind::Plane,
+            COLOR_LATCH_TEAL,
+            Some((wall * 0.85).clamp(2.8, 5.5)),
+            combine_diff(cable_diff, width_diff),
+        );
+
+        let pivot_world = Vec3::new(u_hinge - x_shift, 0.0, z_hinge);
+        let rad = latch_angle_deg.to_radians();
+        let (sa, ca) = rad.sin_cos();
+        // Rotate around +Y at pivot_world so positive angle swings the -X latch arm UPWARD!
+        let xform_pt = |local: Vec3| -> Vec3 {
+            Vec3::new(
+                pivot_world.x + local.x * ca + local.z * sa,
+                pivot_world.y + local.y,
+                pivot_world.z - local.x * sa + local.z * ca,
+            )
+        };
+        let xform_n = |n: Vec3| -> Vec3 {
+            Vec3::new(n.x * ca + n.z * sa, n.y, -n.x * sa + n.z * ca).normalize()
+        };
+
+        let latch_half_y = (half_y - 0.15).max(ear_half_y + 1.6);
+        let clevis_in_y = ear_half_y + 0.30;
+        let arm_thick = (wall * 0.85).clamp(3.0, 5.2);
+        // Local coordinates relative to hinge center (0, 0):
+        // Clamp top deck sits at dz = z_top - z_hinge = ear_r + 0.4
+        let dz_clear_top = (z_top - z_hinge) + 0.35;
+        let du_attach = -ear_r - 0.5;
+        let du_cradle = u_cradle - u_hinge; // negative
+        let du_lip = du_cradle - saddle_r - 3.0;
+        let z_arch_top = dz_clear_top + arm_thick;
+
+        let z_cheek_nodes: Vec<f32> = (0..=4)
+            .map(|k| -ear_r + 2.0 * ear_r * (k as f32 / 4.0))
+            .collect();
+
+        // Build left & right clevis cheeks around (0, 0) + central latch arm bridge cleanly!
+        let latch_y = [-latch_half_y, -clevis_in_y, clevis_in_y, latch_half_y];
+
+        // 1. Bridge profile in local (du, dz) for du <= du_attach (full width y in [-latch_half_y, +latch_half_y])
+        let mut arm_prof: Vec<(f32, f32, bool)> = Vec::new();
+        // Start at (du_attach, -ear_r) going CCW in (du, dz):
+        // Up along du_attach (4 cheek attach segments up to +ear_r, then up to z_arch_top)
+        for &z in z_cheek_nodes.iter().take(4) {
+            arm_prof.push((du_attach, z, true)); // cheek attach zone
+        }
+        arm_prof.push((du_attach, ear_r, false));
+        arm_prof.push((du_attach, z_arch_top, false));
+        // Top of latch arm over cable cradle to lip tip
+        arm_prof.push((du_lip - 2.0, z_arch_top, false));
+        arm_prof.push((du_lip - 3.6, z_arch_top - 1.2, false));
+        // Downward snap retention lip (`latch.lip`)
+        arm_prof.push((du_lip - 3.6, dz_clear_top - 2.2, false));
+        arm_prof.push((du_lip - 1.6, dz_clear_top - 2.2, false));
+        arm_prof.push((du_lip - 0.6, dz_clear_top - 0.3, false));
+        // Underside of latch arm clearing cable cradle
+        arm_prof.push((du_cradle - saddle_r * 0.7, dz_clear_top, false));
+        arm_prof.push((du_cradle, dz_clear_top + 0.8, false));
+        arm_prof.push((du_cradle + saddle_r * 0.7, dz_clear_top, false));
+        arm_prof.push((du_attach - 1.6, dz_clear_top, false));
+        // Step down cleanly to bottom of cheek attach plane
+        arm_prof.push((du_attach - 1.6, -ear_r + 1.0, false));
+        arm_prof.push((du_attach - 0.8, -ear_r, false));
+
+        let arm_2d: Vec<(f32, f32)> = arm_prof.iter().map(|&(u, z, _)| (u, z)).collect();
+        let arm_tris = triangulate_ccw_2d(&arm_2d);
+        for [a, b, c] in arm_tris {
+            let (ax, az) = arm_2d[a];
+            let (bx, bz) = arm_2d[b];
+            let (cx, cz) = arm_2d[c];
+            pb.push_tri_flat(
+                f_body,
+                xform_pt(Vec3::new(ax, -latch_half_y, az)),
+                xform_pt(Vec3::new(bx, -latch_half_y, bz)),
+                xform_pt(Vec3::new(cx, -latch_half_y, cz)),
+            );
+            pb.push_tri_flat(
+                f_body,
+                xform_pt(Vec3::new(ax, latch_half_y, az)),
+                xform_pt(Vec3::new(cx, latch_half_y, cz)),
+                xform_pt(Vec3::new(bx, latch_half_y, bz)),
+            );
+        }
+
+        let na = arm_prof.len();
+        for i in 0..na {
+            let j = (i + 1) % na;
+            let (x0, z0, is_cheek) = arm_prof[i];
+            let (x1, z1, _) = arm_prof[j];
+            let fid = if x0 <= du_lip - 0.5 && x1 <= du_lip - 0.5 {
+                f_lip
+            } else {
+                f_body
+            };
+            for iy in 0..3 {
+                // On cheek attach plane, omit outer strips (iy == 0 and iy == 2) where cheeks join seamlessly!
+                if is_cheek && (iy == 0 || iy == 2) {
+                    continue;
+                }
+                let y0 = latch_y[iy];
+                let y1 = latch_y[iy + 1];
+                pb.push_quad_flat(
+                    fid,
+                    xform_pt(Vec3::new(x0, y0, z0)),
+                    xform_pt(Vec3::new(x0, y1, z0)),
+                    xform_pt(Vec3::new(x1, y1, z1)),
+                    xform_pt(Vec3::new(x1, y0, z1)),
+                );
+            }
+        }
+
+        // 2. Twin Clevis Cheeks around local (0, 0), attached seamlessly at du = du_attach!
+        for cheek_y in [[-latch_half_y, -clevis_in_y], [clevis_in_y, latch_half_y]] {
+            emit_hinge_knuckle_xformed(
+                &mut pb,
+                du_attach,
+                0.0,
+                0.0,
+                ear_r,
+                hinge_r,
+                &z_cheek_nodes,
+                &cheek_y,
+                true,
+                &xform_pt,
+                &xform_n,
+                f_body,
+                f_pivot,
+            );
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 2: Bought Ruthex M3x5.7 Knurled Brass Heat-Set Insert
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "insert_m3",
+            "Ruthex M3×5.7 Brass Insert",
+            "CW614N Brass",
+            PartKind::Bought {
+                sku: "ruthex/rx-m3x5.7".into(),
+            },
+            COLOR_BRASS_INSERT,
+            Vec3::new(0.0, 0.0, 18.0),
+            DENSITY_BRASS,
+        );
+        let f_outer = pb.add_face(
+            "insert_m3.outer",
+            SurfaceKind::Cylinder {
+                radius: 2.3,
+                axis: Vec3::Z,
+            },
+            COLOR_BRASS_INSERT,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_bore = pb.add_face(
+            "insert_m3.bore",
+            SurfaceKind::Cylinder {
+                radius: 1.3,
+                axis: Vec3::Z,
+            },
+            COLOR_BRASS_INSERT,
+            None,
+            DiffTag::Unchanged,
+        );
+
+        let origin = Vec3::new(u_ins - x_shift, 0.0, z_top - 5.7);
+        // Stepped dual-band knurled profile (ID 2.6 mm, OD 4.6 mm, height 5.7 mm)
+        let prof = [
+            (0.0, 1.30),
+            (0.0, 1.95),
+            (1.1, 1.95),
+            (1.3, 2.30),
+            (2.8, 2.30),
+            (3.0, 2.02),
+            (3.6, 2.02),
+            (3.8, 2.30),
+            (5.45, 2.30),
+            (5.7, 2.10),
+            (5.7, 1.30),
+        ];
+        let faces = [
+            f_outer, f_outer, f_outer, f_outer, f_outer, f_outer, f_outer, f_outer, f_outer,
+            f_outer, f_bore,
+        ];
+        let smooth = [
+            false, true, true, true, true, true, true, true, true, false, true,
+        ];
+        pb.push_revolved_loop(origin, Vec3::Z, &prof, &faces, &smooth, 32);
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 3: Bought M3x20 Steel Hinge Pin
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "pin_m3",
+            "M3×20 Steel Hinge Pin",
+            "Stainless Steel",
+            PartKind::Bought {
+                sku: "din912/m3x20".into(),
+            },
+            COLOR_STEEL_PIN,
+            Vec3::new(0.0, -22.0, 0.0),
+            DENSITY_STEEL,
+        );
+        let f_shaft = pb.add_face(
+            "pin_m3.shaft",
+            SurfaceKind::Cylinder {
+                radius: 1.5,
+                axis: Vec3::Y,
+            },
+            COLOR_STEEL_PIN,
+            None,
+            DiffTag::Unchanged,
+        );
+        let pin_half = (half_y + 1.0).max(10.0);
+        let origin = Vec3::new(u_hinge - x_shift, 0.0, z_hinge);
+        let prof = [
+            (-pin_half, 0.0),
+            (-pin_half, 1.15),
+            (-pin_half + 0.35, 1.50),
+            (pin_half - 0.35, 1.50),
+            (pin_half, 1.15),
+            (pin_half, 0.0),
+        ];
+        pb.push_revolved_loop(
+            origin,
+            Vec3::Y,
+            &prof,
+            &[f_shaft; 6],
+            &[false, true, true, true, false, false],
+            28,
+        );
+        pb.finish(&mut scene);
+    }
+
+    scene.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_blind_insert_bore(
+    pb: &mut PartBuilder,
+    cx: f32,
+    x_l: f32,
+    x_r: f32,
+    y_grid: &[f32],
+    z_top: f32,
+    bore_r: f32,
+    cham: f32,
+    depth: f32,
+    f_top: u32,
+    f_bore: u32,
+) {
+    let n_side = y_grid.len() - 1; // 6 segments per side -> 24 total
+    let y_min = y_grid[0];
+    let y_max = y_grid[n_side];
+
+    // CCW outer rectangle on z = z_top matching exact clamp profile edges!
+    let mut outer = Vec::with_capacity(n_side * 4);
+    // 1. Front edge (y = y_min): x_l -> x_r
+    for k in 0..n_side {
+        let t = k as f32 / n_side as f32;
+        outer.push((x_l + (x_r - x_l) * t, y_min));
+    }
+    // 2. Right edge (x = x_r): y_min -> y_max (exact y_grid!)
+    for &y in &y_grid[0..n_side] {
+        outer.push((x_r, y));
+    }
+    // 3. Back edge (y = y_max): x_r -> x_l
+    for k in 0..n_side {
+        let t = k as f32 / n_side as f32;
+        outer.push((x_r - (x_r - x_l) * t, y_max));
+    }
+    // 4. Left edge (x = x_l): y_max -> y_min (exact y_grid reversed!)
+    for &y in y_grid[1..=n_side].iter().rev() {
+        outer.push((x_l, y));
+    }
+
+    let n = outer.len();
+    let cham_r = bore_r + cham;
+    let z_cham = z_top - cham;
+    let z_bot = z_top - depth;
+
+    let mut c_ring = Vec::with_capacity(n);
+    let mut b_ring = Vec::with_capacity(n);
+    let mut rad = Vec::with_capacity(n);
+    for &(ox, oy) in &outer {
+        let th = oy.atan2(ox - cx);
+        let ct = th.cos();
+        let st = th.sin();
+        rad.push((ct, st));
+        c_ring.push((cx + cham_r * ct, cham_r * st));
+        b_ring.push((cx + bore_r * ct, bore_r * st));
+    }
+
+    let floor_c = Vec3::new(cx, 0.0, z_bot);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (rx0, ry0) = rad[i];
+        let (rx1, ry1) = rad[j];
+
+        // Top deck annulus (+Z)
+        pb.push_quad_flat(
+            f_top,
+            Vec3::new(c_ring[i].0, c_ring[i].1, z_top),
+            Vec3::new(outer[i].0, outer[i].1, z_top),
+            Vec3::new(outer[j].0, outer[j].1, z_top),
+            Vec3::new(c_ring[j].0, c_ring[j].1, z_top),
+        );
+
+        // Lead-in 45° chamfer into insert bore (inward + +Z normal)
+        let nc0 = Vec3::new(-rx0, -ry0, 1.0).normalize();
+        let nc1 = Vec3::new(-rx1, -ry1, 1.0).normalize();
+        pb.push_quad_smooth(
+            f_bore,
+            Vec3::new(b_ring[i].0, b_ring[i].1, z_cham),
+            Vec3::new(c_ring[i].0, c_ring[i].1, z_top),
+            Vec3::new(c_ring[j].0, c_ring[j].1, z_top),
+            Vec3::new(b_ring[j].0, b_ring[j].1, z_cham),
+            nc0,
+            nc0,
+            nc1,
+            nc1,
+        );
+
+        // Inner cylindrical bore wall (inward radial normal)
+        let ni0 = Vec3::new(-rx0, -ry0, 0.0);
+        let ni1 = Vec3::new(-rx1, -ry1, 0.0);
+        pb.push_quad_smooth(
+            f_bore,
+            Vec3::new(b_ring[i].0, b_ring[i].1, z_bot),
+            Vec3::new(b_ring[i].0, b_ring[i].1, z_cham),
+            Vec3::new(b_ring[j].0, b_ring[j].1, z_cham),
+            Vec3::new(b_ring[j].0, b_ring[j].1, z_bot),
+            ni0,
+            ni0,
+            ni1,
+            ni1,
+        );
+
+        // Blind bore floor (+Z)
+        pb.push_tri_flat(
+            f_bore,
+            floor_c,
+            Vec3::new(b_ring[i].0, b_ring[i].1, z_bot),
+            Vec3::new(b_ring[j].0, b_ring[j].1, z_bot),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_hinge_knuckle(
+    pb: &mut PartBuilder,
+    x_attach: f32,
+    cx: f32,
+    cz: f32,
+    ear_r: f32,
+    bore_r: f32,
+    z_attach: &[f32],
+    y_nodes: &[f32],
+    open_left_attach: bool,
+    f_body: u32,
+    f_bore: u32,
+) {
+    emit_hinge_knuckle_xformed(
+        pb,
+        x_attach,
+        cx,
+        cz,
+        ear_r,
+        bore_r,
+        z_attach,
+        y_nodes,
+        open_left_attach,
+        &|p| p,
+        &|n| n,
+        f_body,
+        f_bore,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_hinge_knuckle_xformed(
+    pb: &mut PartBuilder,
+    x_attach: f32,
+    cx: f32,
+    cz: f32,
+    ear_r: f32,
+    bore_r: f32,
+    z_attach: &[f32], // ascending from cz - ear_r to cz + ear_r
+    y_nodes: &[f32],
+    open_left_attach: bool,
+    xform_pt: &dyn Fn(Vec3) -> Vec3,
+    xform_n: &dyn Fn(Vec3) -> Vec3,
+    f_body: u32,
+    f_bore: u32,
+) {
+    // CCW outer X-Z loop around (cx, cz):
+    // 1. Semicircular front nose from -PI/2 -> +PI/2 (12 segments)
+    // 2. Top horizontal tangent from (cx, cz + ear_r) to (x_attach, cz + ear_r) (2 segments)
+    // 3. Left attachment edge down z_attach (4 segments, omitted if open_left_attach)
+    // 4. Bottom horizontal tangent from (x_attach, cz - ear_r) to (cx, cz - ear_r) (2 segments)
+    let n_arc = 12usize;
+    let n_tan = 2usize;
+    let n_att = z_attach.len() - 1;
+    let mut outer: Vec<PerimNode> = Vec::with_capacity(n_arc + 2 * n_tan + n_att);
+
+    for k in 0..n_arc {
+        let a = -FRAC_PI_2 + PI * (k as f32 / n_arc as f32);
+        outer.push((
+            cx + ear_r * a.cos(),
+            cz + ear_r * a.sin(),
+            false,
+            Some((a.cos(), a.sin())),
+        ));
+    }
+    for k in 0..n_tan {
+        let t = k as f32 / n_tan as f32;
+        outer.push((cx + (x_attach - cx) * t, cz + ear_r, false, None));
+    }
+    for k in (1..=n_att).rev() {
+        outer.push((x_attach, z_attach[k], true, None));
+    }
+    for k in 0..n_tan {
+        let t = k as f32 / n_tan as f32;
+        outer.push((x_attach + (cx - x_attach) * t, cz - ear_r, false, None));
+    }
+
+    let n = outer.len();
+    let mut bore = Vec::with_capacity(n);
+    let mut rad = Vec::with_capacity(n);
+    for &(ox, oz, _, _) in &outer {
+        let phi = (oz - cz).atan2(ox - cx);
+        let cp = phi.cos();
+        let sp = phi.sin();
+        rad.push((cp, sp));
+        bore.push((cx + bore_r * cp, cz + bore_r * sp));
+    }
+
+    let y_front = y_nodes[0];
+    let y_back = y_nodes[y_nodes.len() - 1];
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ox0, oz0, is_attach, an0) = outer[i];
+        let (ox1, oz1, _, an1) = outer[j];
+        let (bx0, bz0) = bore[i];
+        let (bx1, bz1) = bore[j];
+        let (rx0, rz0) = rad[i];
+        let (rx1, rz1) = rad[j];
+
+        // Front cheek (-Y)
+        pb.push_quad_flat(
+            f_body,
+            xform_pt(Vec3::new(bx0, y_front, bz0)),
+            xform_pt(Vec3::new(ox0, y_front, oz0)),
+            xform_pt(Vec3::new(ox1, y_front, oz1)),
+            xform_pt(Vec3::new(bx1, y_front, bz1)),
+        );
+        // Back cheek (+Y)
+        pb.push_quad_flat(
+            f_body,
+            xform_pt(Vec3::new(ox0, y_back, oz0)),
+            xform_pt(Vec3::new(bx0, y_back, bz0)),
+            xform_pt(Vec3::new(bx1, y_back, bz1)),
+            xform_pt(Vec3::new(ox1, y_back, oz1)),
+        );
+
+        // Inner horizontal hinge bore (inward radial normal)
+        let ni0 = xform_n(Vec3::new(-rx0, 0.0, -rz0));
+        let ni1 = xform_n(Vec3::new(-rx1, 0.0, -rz1));
+        for iy in 0..(y_nodes.len() - 1) {
+            let y0 = y_nodes[iy];
+            let y1 = y_nodes[iy + 1];
+            pb.push_quad_smooth(
+                f_bore,
+                xform_pt(Vec3::new(bx0, y0, bz0)),
+                xform_pt(Vec3::new(bx1, y0, bz1)),
+                xform_pt(Vec3::new(bx1, y1, bz1)),
+                xform_pt(Vec3::new(bx0, y1, bz0)),
+                ni0,
+                ni1,
+                ni1,
+                ni0,
+            );
+        }
+
+        // Outer knuckle wall (omit attachment edge when fused into main body!)
+        if !(open_left_attach && is_attach) {
+            for iy in 0..(y_nodes.len() - 1) {
+                let y0 = y_nodes[iy];
+                let y1 = y_nodes[iy + 1];
+                let p0 = xform_pt(Vec3::new(ox0, y0, oz0));
+                let p1 = xform_pt(Vec3::new(ox0, y1, oz0));
+                let p2 = xform_pt(Vec3::new(ox1, y1, oz1));
+                let p3 = xform_pt(Vec3::new(ox1, y0, oz1));
+                if let (Some((nx0, nz0)), Some((nx1, nz1))) = (an0, an1) {
+                    let vn0 = xform_n(Vec3::new(nx0, 0.0, nz0));
+                    let vn1 = xform_n(Vec3::new(nx1, 0.0, nz1));
+                    pb.push_quad_smooth(f_body, p0, p1, p2, p3, vn0, vn0, vn1, vn1);
+                } else {
+                    pb.push_quad_flat(f_body, p0, p1, p2, p3);
+                }
+            }
+        }
+    }
+}

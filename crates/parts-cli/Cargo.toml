@@ -1,0 +1,23 @@
+[package]
+name = "parts-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "parts"
+path = "src/main.rs"
+
+[dependencies]
+parts-geom = { workspace = true }
+parts-lang = { workspace = true }
+parts-proof = { workspace = true }
+parts-sim = { workspace = true }
+parts-fab = { workspace = true }
+parts-view = { workspace = true }
+rune = { workspace = true }
+rune-gpu = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml_edit = { workspace = true }
+png = { workspace = true }

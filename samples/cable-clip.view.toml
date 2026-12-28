@@ -1,0 +1,18 @@
+[camera]
+yaw = 0.68
+pitch = 0.42
+distance = 115.0
+
+[[pins]]
+id = "pin-1"
+face = "clamp.insert_bore"
+author = "Rutger"
+text = "Drawn Ø4.14 mm pilot yields printed Ø4.00 mm for Ruthex M3x5.7 heat-set insert."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "latch.lip"
+author = "Rutger"
+text = "Check snap-fit retention overhang and PETG Z-layer safety factor under 18 N pull."
+resolved = false

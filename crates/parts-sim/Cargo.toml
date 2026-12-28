@@ -1,0 +1,10 @@
+[package]
+name = "parts-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+parts-geom = { workspace = true }
+parts-lang = { workspace = true }
+serde = { workspace = true }

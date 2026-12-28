@@ -1,0 +1,26 @@
+parts 0.1
+
+# Hinged PETG Desk Cable Clip with M3 Heat-Set Insert
+name     = "PETG Desk Cable Clip"
+model    = "cable_clip"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param desk  = 26.0 mm in 18.0..38.0 step 0.5 "Desk thickness"
+param cable = 6.5 mm  in 3.5..10.5  step 0.5 "Cable diameter"
+param wall  = 4.0 mm  in 1.4..7.0   step 0.5 "Clamp wall"
+param width = 18.0 mm in 12.0..28.0 step 1.0 "Clip width"
+
+# Off-the-shelf bought hardware (exact solids + BOM costing)
+buy insert = "ruthex/rx-m3x5.7" x 1 @ 0.22 "Ruthex M3×5.7 Heat-Set Insert"
+buy pin    = "din912/m3x20"     x 1 @ 0.14 "M3×20 Steel Hinge Pin"
+
+# Inline physical proofs (checked by `parts check`)
+must watertight(clamp, latch)
+must fit(insert in clamp.insert_bore)
+must swing_clear(latch, 0..115 deg)
+must wall >= 1.6 mm
+must hold 18 N snap on latch.lip, safety_factor: 1.8
