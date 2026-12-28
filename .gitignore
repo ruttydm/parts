@@ -1,0 +1,11 @@
+/target/
+/.parts/
+*.png
+*.stl
+*.3mf
+*.step
+*.stp
+*.gcode
+.DS_Store
+.env
+.env.*

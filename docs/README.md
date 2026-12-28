@@ -1,0 +1,25 @@
+# `parts` Master Plan & Engineering Specifications
+
+Date: 2026-12-28
+Status: Approved architectural baseline — ready for Phase 0 implementation
+License target: `MIT OR Apache-2.0` (clean-room)
+Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d4824) (background research: `GIN-5817`)
+
+## Reading Order
+
+| # | Document | Purpose |
+|---|---|---|
+| 1 | [01-vision-and-principles.md](01-vision-and-principles.md) | Why we are building `parts`, the Omarchy "fix everything" vertical thesis, BYO-harness DNA, clean-room legal boundaries, and explicit non-goals. |
+| 2 | [02-architecture-and-crates.md](02-architecture-and-crates.md) | The 7-layer vertical stack, 7-crate Cargo workspace, immutable content-hashed feature DAG, Rune GPU `Compositor` seam, and on-disk file/sidecar contract. |
+| 3 | [03-geometry-kernel-and-dsl.md](03-geometry-kernel-and-dsl.md) | `parts-geom` (exact analytic + NURBS B-rep, persistent topological naming, STEP/3MF/DXF/URDF) and `parts-lang` (`.parts` declarative DSL, `must` proofs, Partdown 2 & STEP importers). |
+| 4 | [04-physical-proof-and-try-it.md](04-physical-proof-and-try-it.md) | `parts-proof` (10 hard diagnostics, `#FIT!` currency & calibration coupons, BVH clash/retention) and `parts-sim` (XPBD/Featherstone kinematics, anisotropic print-aware FEA). |
+| 5 | [05-brep-slicer-and-build-it.md](05-brep-slicer-and-build-it.md) | `parts-fab` (direct B-rep-to-G-code slicing with native `G2`/`G3` arcs, named-face seams, FEA reinforcement, printer dispatch, Open Hardware Pack BOM, optional DIYMapper/Abundance hook). |
+| 6 | [06-ui-ux-and-cli-contract.md](06-ui-ux-and-cli-contract.md) | Calm Rune desktop review desk (`View` / `Code` / `Try It` / `Build It`), Omarchy live theme watch, spatial diffs, named-face pins, full CLI verb reference, JSON schemas, and MCP. |
+| 7 | [07-roadmap-and-oracles.md](07-roadmap-and-oracles.md) | Object-driven vertical phases (Phase 0 → v1.0), physical print gates, and deterministic CI test oracles that make vertical ownership zero-maintenance for coding agents. |
+| 8 | [08-vertical-integration-scenarios.md](08-vertical-integration-scenarios.md) | Concrete real-world scenarios, advantages, and honest trade-offs of a 100% pure-Rust vertical stack vs. glued external toolchains. |
+
+## Visual Mockups & Overview (`docs/mockups/`)
+
+- [master-overview.html](mockups/master-overview.html) — Interactive 4-tab Master Overview, 7-layer vertical stack, feature map, 3-model council synthesis, and phased roadmap.
+- [opus-5-6-mockup.html](mockups/opus-5-6-mockup.html) — Interactive WebGL Rune + Omarchy UI study (`cable-clip.parts`, Gruvbox / Catppuccin Latte / Rosé Pine / Tokyo Night).
+- [astra-6-3-mockup.html](mockups/astra-6-3-mockup.html) — Interactive Rune + Omarchy review desk study (`bearing-block`, 608-2RS + M4 SHCS + bore-fit calibration + live check bar).

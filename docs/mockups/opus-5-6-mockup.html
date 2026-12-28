@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Parts studio mockup</title>
+<style>
+html,body{margin:0;padding:0;background:transparent}
+*{box-sizing:border-box;min-width:0}
+#frame{
+  --bg:#282828;--fg:#d4be98;--accent:#7daea3;--red:#ea6962;--orange:#e1875c;--yellow:#d8a657;--green:#a9b665;
+  --o4:#2f2e2c;--o8:#363431;--o12:#3d3a35;--o18:#474339;--soft:#b0a083;--accentInk:#7daea3;--sel:#37403e;
+  --redInk:#ea6962;--yellowInk:#d8a657;--greenInk:#a9b665;
+  width:100%;max-width:960px;margin:0 auto;color:var(--fg);background:var(--bg);
+  border:2px solid var(--accent);overflow:hidden;
+  font:13px/1.45 "JetBrainsMono Nerd Font","JetBrains Mono","Cascadia Code",ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace;
+  -webkit-font-smoothing:antialiased;font-variant-ligatures:none
+}
+#app{display:grid;grid-template-columns:172px minmax(0,1fr);height:652px;grid-template-rows:minmax(0,1fr)}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4}
+.soft{color:var(--soft)}
+.ok{color:var(--greenInk)}.warn{color:var(--yellowInk)}.bad{color:var(--redInk)}
+
+/* sidebar */
+aside{border-right:1px solid var(--o12);display:flex;flex-direction:column;padding:10px 8px}
+.search{display:flex;align-items:center;gap:8px;height:32px;padding:0 9px;margin-bottom:10px;border:1px solid var(--o12);background:var(--o4);color:var(--soft)}
+.file{display:block;width:100%;padding:7px 9px;margin-bottom:2px}
+.file b{display:block;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file span{display:block;font-size:12px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file:hover{background:var(--o4)}
+.file.on{background:var(--sel)}.file.on b{color:var(--accentInk)}
+#tree{margin:2px 0 10px;padding:0;list-style:none}
+#tree button{display:flex;align-items:center;gap:8px;width:100%;height:26px;padding:0 9px 0 13px;font-size:12px}
+#tree button:hover{background:var(--o4)}
+#tree i{width:9px;height:9px;flex:none}
+#tree em{margin-left:auto;font-style:normal;color:var(--soft)}
+#tree button[aria-pressed=false]{color:var(--soft);text-decoration:line-through}
+#tree button[aria-pressed=false] i{opacity:.25}
+.printer{margin-top:auto;padding:9px 9px 2px;border-top:1px solid var(--o12);font-size:12px;color:var(--soft)}
+.printer b{display:block;color:var(--fg);font-weight:400}
+
+/* main */
+main{display:flex;flex-direction:column;min-height:0}
+header{display:flex;align-items:stretch;justify-content:space-between;height:46px;flex:none;border-bottom:1px solid var(--o12);padding-left:14px}
+header h1{margin:0;font-size:14px;font-weight:700;align-self:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[role=tablist]{display:flex;flex:none}
+[role=tab]{padding:0 13px;border-left:1px solid var(--o12);white-space:nowrap}
+[role=tab]:hover{background:var(--o4)}
+[role=tab][aria-selected=true]{background:var(--sel);color:var(--accentInk);font-weight:700}
+
+#stage{position:relative;flex:none;height:356px;overflow:hidden;border-bottom:1px solid var(--o12);touch-action:pan-y}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab}
+#gl.drag{cursor:grabbing}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#ov line{stroke:var(--fg);stroke-width:1}
+#ov .lead{stroke:var(--accent)}
+#ov text{fill:var(--fg);font-size:12px;font-weight:700;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+#tb{display:flex;justify-content:space-between;height:36px;flex:none;border-bottom:1px solid var(--o12);font-size:12px}
+.bar{display:flex}
+.bar button{padding:0 11px;border-right:1px solid var(--o12);white-space:nowrap}
+.bar button:hover{background:var(--o4)}
+.bar button[aria-pressed=true]{background:var(--sel);color:var(--accentInk);font-weight:700}
+#tools button:first-child{padding-left:14px}
+#views button{border-right:0;border-left:1px solid var(--o12);color:var(--soft)}
+#cut{position:absolute;left:10px;bottom:10px;display:flex;align-items:center;gap:8px;padding:0 10px;height:28px;font-size:12px;background:var(--bg);border:1px solid var(--o18)}
+#cut input{width:110px}
+.pin{position:absolute;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;display:grid;place-items:center;font-size:12px;font-weight:700;background:var(--accentInk);color:var(--bg);border:1px solid var(--bg)}
+.pin.done{background:var(--bg);color:var(--greenInk);border-color:var(--greenInk)}
+.pin.behind{opacity:.35}
+.pin.on{outline:2px solid var(--fg)}
+#card{position:absolute;right:10px;top:10px;width:204px;padding:10px 12px 11px;background:var(--bg);border:1px solid var(--accent);font-size:12px}
+#card p{margin:3px 0 8px;font-size:13px}
+#card div{display:flex;gap:6px;flex-wrap:wrap}
+.btn{height:27px;padding:0 9px;border:1px solid var(--o18);background:var(--o4);font-size:12px;white-space:nowrap}
+.btn:hover{background:var(--o12)}
+.btn.main{background:var(--sel);border-color:var(--accent);color:var(--accentInk);font-weight:700}
+#pick{position:absolute;left:10px;bottom:10px;max-width:calc(100% - 20px);display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:6px 8px 6px 10px;background:var(--bg);border:1px solid var(--accent);font-size:12px}
+#pick input{width:210px;height:27px;padding:0 8px;background:var(--o4);border:1px solid var(--o18)}
+#note{position:absolute;left:10px;top:10px;right:10px;font-size:12px;color:var(--soft);pointer-events:none}
+#note b{display:block;color:var(--fg);font-size:14px}
+#ramp{position:absolute;left:10px;bottom:12px;display:flex;align-items:center;gap:8px;font-size:12px}
+#ramp i{width:96px;height:8px;background:linear-gradient(90deg,var(--greenInk),var(--yellow),var(--red))}
+[hidden]{display:none!important}
+
+/* lower panels */
+#panel{flex:1;min-height:0;overflow:hidden;display:grid;grid-template-rows:minmax(0,1fr)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr)}
+.two>section{padding:8px 14px 0;overflow:auto}
+.two>section+section{border-left:1px solid var(--o12)}
+h2{margin:0 0 5px;font-size:12px;font-weight:400;color:var(--soft);display:flex;justify-content:space-between;height:20px;align-items:center}
+h2 span{display:flex;gap:10px}
+h2 button{color:var(--accentInk);text-decoration:underline;text-underline-offset:3px}
+.sl{display:grid;grid-template-columns:62px minmax(0,1fr) 62px;align-items:center;gap:8px;height:37px}
+.sl output{text-align:right;font-weight:700}
+.sl.mod output{color:var(--accentInk)}
+input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:20px;margin:0;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gradient(90deg,var(--accent) var(--p,50%),var(--o18) var(--p,50%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:18px;margin-top:-7px;background:var(--accent);border:2px solid var(--bg);outline:1px solid var(--accent)}
+input[type=range]::-moz-range-track{height:4px;background:linear-gradient(90deg,var(--accent) var(--p,50%),var(--o18) var(--p,50%))}
+input[type=range]::-moz-range-thumb{width:8px;height:16px;border-radius:0;background:var(--accent);border:2px solid var(--bg);outline:1px solid var(--accent)}
+.row{display:grid;grid-template-columns:18px minmax(0,1fr);gap:0 6px;width:calc(100% + 12px);margin:0 -6px;padding:4px 6px;align-items:start}
+button.row:hover{background:var(--o4)}
+button.row.on{background:var(--sel)}
+.row b{font-weight:400}
+.row small{grid-column:2;font-size:12px;color:var(--soft);line-height:1.35}
+.row svg{margin-top:2px;width:15px;height:15px}
+
+#code{overflow:auto;padding:8px 0;margin:0;font-size:12.5px;line-height:19px}
+#code div{display:grid;grid-template-columns:4px 34px max-content;white-space:pre;min-width:100%;width:max-content}
+#code div:hover{background:var(--o4)}
+#code div.sel{background:var(--sel)}
+#code i{font-style:normal;color:var(--soft);text-align:right;padding-right:12px}
+#code u{text-decoration:none}
+#code .chg u{background:var(--yellow)}#code .add u{background:var(--greenInk)}
+.k{color:var(--accentInk);font-weight:700}.n{color:var(--yellowInk)}.s{color:var(--greenInk)}.c{color:var(--soft)}
+
+#big{margin:4px 0 2px;font-size:22px;line-height:1.2;font-weight:700}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.bom{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:0 8px;align-items:center;height:25px;width:100%;font-size:12.5px}
+.bom i{width:10px;height:10px}
+.bom span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bom em{font-style:normal;color:var(--soft);font-size:12px}
+button.bom:hover{background:var(--o4)}
+
+footer{display:flex;align-items:center;justify-content:space-between;gap:10px;height:28px;flex:none;padding:0 14px;border-top:1px solid var(--o12);font-size:12px;color:var(--soft);white-space:nowrap}
+footer span{overflow:hidden;text-overflow:ellipsis}footer #mass{flex:none}
+#desk{display:flex;align-items:center;gap:6px 4px;flex-wrap:wrap;padding:6px 10px;border-top:2px solid var(--accent);background:var(--o4);font-size:12px}
+#desk>span{margin-right:auto;color:var(--soft)}
+#desk button{display:flex;align-items:center;gap:7px;height:28px;padding:0 9px;border:1px solid transparent}
+#desk button:hover{background:var(--o8)}
+#desk button[aria-pressed=true]{border-color:var(--accent);background:var(--sel);font-weight:700}
+#desk i{width:12px;height:12px;border:3px solid}
+@media(max-width:640px){
+  #app{grid-template-columns:minmax(0,1fr);height:auto}
+  aside{display:none}
+  header{flex-wrap:wrap;height:auto;padding:0}header h1{padding:10px 14px;width:100%}
+  [role=tablist]{width:100%;border-top:1px solid var(--o12)}[role=tab]{flex:1;padding:10px 2px;text-align:center}
+  [role=tab]:first-child{border-left:0}
+  .two{grid-template-columns:minmax(0,1fr)}.two>section{padding-bottom:12px}.two>section+section{border-left:0;border-top:1px solid var(--o12)}
+  #code{max-height:340px}#desk>span{width:100%}
+  .bar button{padding:0 7px}#card{width:auto;left:10px;top:auto;bottom:10px}#tb{flex-wrap:wrap;height:auto}.bar button{height:36px}#views{display:none}
+}
+</style>
+</head>
+<body>
+<div id="frame">
+<div id="app">
+  <aside>
+    <div class="search"><svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>Search</div>
+    <button class="file on" id="fileOn"><b>cable-clip.parts</b><span id="fileSub"></span></button>
+    <ul id="tree"></ul>
+    <button class="file other"><b>wall-hook.parts</b><span>Yesterday ~/Make</span></button>
+    <button class="file other"><b>sensor-box.parts</b><span>Dec 19 ~/Make</span></button>
+    <button class="file other"><b>bench-dog.step</b><span>Dec 12 ~/Downloads</span></button>
+    <div class="printer"><b>P1S, PETG, 0.4 mm</b>Measured Dec 12</div>
+  </aside>
+  <main>
+    <header>
+      <h1>cable-clip.parts</h1>
+      <div role="tablist" aria-label="What to look at">
+        <button role="tab" id="t-view" aria-selected="true">View</button>
+        <button role="tab" id="t-code" aria-selected="false">Code</button>
+        <button role="tab" id="t-try" aria-selected="false">Try it</button>
+        <button role="tab" id="t-build" aria-selected="false">Build it</button>
+      </div>
+    </header>
+    <div id="tb">
+      <div class="bar" id="tools">
+        <button data-t="explode" aria-pressed="false">Explode</button>
+        <button data-t="section" aria-pressed="false">Section</button>
+        <button data-t="diff" aria-pressed="false">Changes</button>
+        <button data-t="dfm" aria-pressed="false">Overhangs</button>
+      </div>
+      <div class="bar" id="views"><button data-v="iso">Corner</button><button data-v="front">Front</button><button data-v="top">Top</button></div>
+    </div>
+    <div id="stage">
+      <canvas id="gl" tabindex="0" aria-label="3D view of the cable clip. Drag or use the arrow keys to turn it."></canvas>
+      <svg id="ov" aria-hidden="true"></svg>
+      <div id="pins"></div>
+      <div id="note" hidden></div>
+      <div id="card" hidden></div>
+      <label id="cut" hidden>Cut at<input type="range" id="cutR" min="-8.8" max="8.8" step="0.1" value="0"></label>
+      <div id="pick" hidden></div>
+      <div id="ramp" hidden>0<i></i><span id="rampMax"></span></div>
+    </div>
+    <div id="panel" role="tabpanel"></div>
+    <footer><span id="status" role="status"></span><span id="mass"></span></footer>
+  </main>
+</div>
+<div id="desk"><span>Desktop theme</span></div>
+</div>
+
+<script>
+{
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- themes: the colours in Omarchy's own colors.toml ---------- */
+const THEMES={
+ gruvbox:{name:'Gruvbox',dark:1,bg:'#282828',fg:'#d4be98',accent:'#7daea3',red:'#ea6962',orange:'#e1875c',yellow:'#d8a657',green:'#a9b665'},
+ latte:{name:'Catppuccin Latte',dark:0,bg:'#eff1f5',fg:'#4c4f69',accent:'#1e66f5',red:'#d20f39',orange:'#d84e2b',yellow:'#df8e1d',green:'#40a02b'},
+ rose:{name:'Rosé Pine',dark:0,bg:'#faf4ed',fg:'#575279',accent:'#56949f',red:'#b4637a',orange:'#cf8057',yellow:'#ea9d34',green:'#286983'},
+ tokyo:{name:'Tokyo Night',dark:1,bg:'#1a1b26',fg:'#a9b1d6',accent:'#7aa2f7',red:'#f7768e',orange:'#eb927b',yellow:'#e0af68',green:'#9ece6a'}};
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const css=c=>'rgb('+c.map(v=>Math.round(v*255)).join(' ')+')';
+const lum=c=>{const l=c.map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*l[0]+.7152*l[1]+.0722*l[2]};
+const con=(a,b)=>{const x=lum(a),y=lum(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+let C={};
+const setTheme=k=>{
+  const t=THEMES[k],bg=rgb(t.bg),fg=rgb(t.fg),ac=rgb(t.accent),s=$('#frame').style;
+  const sel=mix(bg,ac,.18),end=t.dark?[1,1,1]:[0,0,0];
+  // Same rule as the Tables app: keep the hue, move only as far as it takes to be read.
+  const ink=c=>{for(let i=0;i<=20;i++){const m=mix(c,end,i/20);if(con(m,bg)>=4.6&&con(m,sel)>=4.5)return m}return fg};
+  let soft=fg;for(let i=9;i>=0;i--){const m=mix(bg,fg,.55+i*.05);if(con(m,sel)<4.55)break;soft=m}
+  C={dark:t.dark,bg,fg,accent:ac,red:rgb(t.red),orange:rgb(t.orange),yellow:rgb(t.yellow),green:ink(rgb(t.green))};
+  const set=(n,c)=>s.setProperty('--'+n,css(c));
+  for(const n of['bg','fg','accent','red','orange','yellow'])set(n,C[n]);
+  set('green',rgb(t.green));
+  for(const o of[4,8,12,18])set('o'+o,mix(bg,fg,o/100));
+  set('sel',sel);set('soft',soft);set('accentInk',ink(ac));set('redInk',ink(C.red));set('yellowInk',ink(C.yellow));set('greenInk',C.green);
+  const steel=t.dark?mix(bg,fg,.72):mix(bg,fg,.42);
+  C.part={clamp:t.dark?mix(bg,fg,.5):mix(bg,fg,.3),latch:t.dark?mix(ac,bg,.12):mix(ac,bg,.22),insert:C.yellow,screw:steel,pin:steel,
+    cableA:t.dark?mix(bg,fg,.24):mix(bg,fg,.7),cableB:mix(C.orange,bg,.15),slab:mix(mix(bg,C.orange,.3),fg,.06),coupon:t.dark?mix(ac,bg,.12):mix(ac,bg,.22)};
+  C.edge=t.dark?mix(bg,[0,0,0],.45):mix(fg,[0,0,0],.25);
+  $$('#desk button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===k));
+  $$('[data-part]').forEach(e=>e.style.background=css(C.part[e.dataset.part]));
+  draw();
+};
+
+/* ---------- a very small solid modeller: profiles, extrusions, lathes, named faces ---------- */
+const HEAD={desk:25,cable:6,wall:3,width:18,bore:4.6};
+const FILE={desk:25,cable:7,wall:4,width:18,bore:4.14};
+let P={...FILE};
+const L=38,BX=32,GAP=.3,TH=6.4,H=12,KX=4,DEN=1.27;
+const ids=new Map,idOf=n=>{if(!ids.has(n))ids.set(n,ids.size+1);return ids.get(n)};
+const nameOf=i=>[...ids].find(e=>e[1]===i)?.[0];
+const TAU=Math.PI*2;
+
+const seg=nodes=>{ // [x,y,{r,n,arc:[cx,cy,r,a0,a1]}]
+  const out=[],N=nodes.length;
+  const pt=i=>nodes[(i+N)%N];
+  const cut=i=>{const o=pt(i)[2]||{};if(!o.r)return null;
+    const [x,y]=pt(i),a=pt(i-1),b=pt(i+1),u=[a[0]-x,a[1]-y],v=[b[0]-x,b[1]-y],lu=Math.hypot(...u),lv=Math.hypot(...v);
+    u[0]/=lu;u[1]/=lu;v[0]/=lv;v[1]/=lv;const h=Math.acos(u[0]*v[0]+u[1]*v[1])/2,d=o.r/Math.tan(h);
+    const m=[u[0]+v[0],u[1]+v[1]],lm=Math.hypot(...m),k=o.r/Math.sin(h);
+    const c=[x+m[0]/lm*k,y+m[1]/lm*k],p=[x+u[0]*d,y+u[1]*d],q=[x+v[0]*d,y+v[1]*d];
+    let a0=Math.atan2(p[1]-c[1],p[0]-c[0]),a1=Math.atan2(q[1]-c[1],q[0]-c[0]);
+    while(a1-a0>Math.PI)a1-=TAU;while(a1-a0<-Math.PI)a1+=TAU;return{p,q,c,r:o.r,a0,a1}};
+  for(let i=0;i<N;i++){
+    const o=pt(i)[2]||{},n=o.n||'side',c=cut(i),d=cut(i+1);
+    if(c)out.push({arc:[...c.c,c.r,c.a0,c.a1],n:n+'.round'});
+    if(o.arc)out.push({arc:o.arc,n});
+    else out.push({a:c?c.q:pt(i).slice(0,2),b:d?d.p:pt(i+1).slice(0,2),n});
+  }return out};
+const circ=(x,y,r,n,cw)=>[{arc:[x,y,r,cw?TAU:0,cw?0:TAU],n}];
+const sample=s=>{if(s.a){const dx=s.b[0]-s.a[0],dy=s.b[1]-s.a[1],l=Math.hypot(dx,dy)||1,n=[dy/l,-dx/l];return{p:[s.a,s.b],n:[n,n]}}
+  const [x,y,r,a0,a1]=s.arc,k=Math.max(4,Math.ceil(Math.abs(a1-a0)/TAU*(r>2.5?56:36))),g=Math.sign(a1-a0),p=[],n=[];
+  for(let i=0;i<=k;i++){const a=a0+(a1-a0)*i/k,c=Math.cos(a),q=Math.sin(a);p.push([x+c*r,y+q*r]);n.push([c*g,q*g])}return{p,n,curved:1}};
+
+const area2=p=>p.reduce((s,a,i)=>{const b=p[(i+1)%p.length];return s+a[0]*b[1]-b[0]*a[1]},0)/2;
+const crs=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+const earcut=(outer,holes)=>{ // bridge each hole, then clip ears
+  let q=outer.slice();if(area2(q)<0)q.reverse();
+  for(let h of holes){h=h.slice();if(area2(h)>0)h.reverse();
+    let best=null;h.forEach((a,i)=>q.forEach((b,j)=>{const d=(a[0]-b[0])**2+(a[1]-b[1])**2;if(!best||d<best.d)best={d,i,j}}));
+    q=[...q.slice(0,best.j+1),...h.slice(best.i),...h.slice(0,best.i+1),...q.slice(best.j)]}
+  const T=[],v=q.map((_,i)=>i);let guard=0;
+  while(v.length>3&&guard++<9000){let hit=0;
+    for(let i=0;i<v.length;i++){const a=q[v[(i+v.length-1)%v.length]],b=q[v[i]],c=q[v[(i+1)%v.length]];
+      const k=crs(a,b,c);if(k<=1e-10){if(Math.abs(k)<=1e-10){v.splice(i,1);hit=1;break}continue}
+      let inside=0;for(const j of v){const p=q[j];if((p[0]===a[0]&&p[1]===a[1])||(p[0]===b[0]&&p[1]===b[1])||(p[0]===c[0]&&p[1]===c[1]))continue;
+        if(crs(a,b,p)>=0&&crs(b,c,p)>=0&&crs(c,a,p)>=0){inside=1;break}}
+      if(!inside){T.push([a,b,c]);v.splice(i,1);hit=1;break}}
+    if(!hit)v.splice(0,1)}
+  if(v.length===3)T.push(v.map(i=>q[i]));return T};
+
+const solid=name=>{
+  const S={name,t:[],e:[],face:{}};
+  const F=(n,sig,info)=>{const f=S.face[n]||=({id:idOf(name+'.'+n),area:0,sig:sig??0,...info});return f};
+  const tri=(a,b,c,na,nb,nc,f)=>{const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+    const x=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];f.area+=Math.hypot(...x)/2;
+    if(x[0]*na[0]+x[1]*na[1]+x[2]*na[2]<0){[b,c]=[c,b];[nb,nc]=[nc,nb]}
+    S.t.push([a,b,c,na,nb,nc,f.id])};
+  const quad=(a,b,c,d,n0,n1,f)=>{tri(a,b,c,n0,n1,n1,f);tri(a,c,d,n0,n1,n0,f)};
+  const edge=(a,b,n1,n2)=>S.e.push([a,b,n1||null,n2||null]);
+  // a flat rectangle at height y with a round hole in it
+  const holed=(x0,x1,z0,z1,y,ny,cx,r,f)=>{
+    const A=[];for(let i=0;i<40;i++)A.push(i/40*TAU);
+    for(const [x,z]of[[x0,z0],[x1,z0],[x1,z1],[x0,z1]])A.push((Math.atan2(z,x-cx)+TAU)%TAU);
+    A.sort((a,b)=>a-b);A.push(A[0]+TAU);
+    const out=a=>{const c=Math.cos(a),s=Math.sin(a),k=Math.min(c>1e-9?(x1-cx)/c:c<-1e-9?(x0-cx)/c:1e9,s>1e-9?z1/s:s<-1e-9?z0/s:1e9);return[cx+c*k,y,s*k]};
+    const inn=a=>[cx+Math.cos(a)*r,y,Math.sin(a)*r],n=[0,ny,0];
+    for(let i=0;i<A.length-1;i++)quad(inn(A[i]),out(A[i]),out(A[i+1]),inn(A[i+1]),n,n,f)};
+  S.extrude=(outer,holes,z0,z1,o={})=>{
+    const loops=[outer,...holes].map(l=>l.map(s=>({s,m:sample(s)}))),poly=loops.map(l=>l.flatMap(x=>x.m.p.slice(0,-1)));
+    const T=earcut(poly[0],poly.slice(1));
+    for(const [z,k,n]of[[z0,-1,o.lo||'back'],[z1,1,o.hi||'front']]){const f=F(n,z*k,{kind:'flat',nz:k,z});
+      for(const t of T)tri(...t.map(p=>[p[0],p[1],z]),[0,0,k],[0,0,k],[0,0,k],f)}
+    loops.forEach(l=>l.forEach(({s,m},i)=>{
+      const q=m.p.length,sig=s.a?m.n[0][0]*s.a[0]+m.n[0][1]*s.a[1]:s.arc[0]*7+s.arc[1]*3+s.arc[2];
+      const f=F(s.n,sig,s.a?{kind:'flat'}:{kind:'round',d:s.arc[2]*2});
+      const hole=o.hole?.[s.n];
+      if(hole)holed(Math.min(s.a[0],s.b[0]),Math.max(s.a[0],s.b[0]),z0,z1,s.a[1],m.n[0][1],BX,hole,f);
+      else for(let j=0;j<q-1;j++){const a=m.p[j],b=m.p[j+1],na=[...m.n[j],0],nb=[...m.n[j+1],0];
+        quad([...a,z0],[...b,z0],[...b,z1],[...a,z1],na,nb,f);
+        if(j)edge([...a,z0],[...a,z1],[...m.n[j-1],0].map((v,k)=>(v+na[k])/2),[...na].map((v,k)=>(v+nb[k])/2))}
+      const sk=o.skip?.[s.n]||'';
+      for(let j=0;j<q-1;j++){if(!sk.includes('0'))edge([...m.p[j],z0],[...m.p[j+1],z0]);if(!sk.includes('1'))edge([...m.p[j],z1],[...m.p[j+1],z1])}
+      const nx=l[(i+1)%l.length].m,nA=m.n[q-1],nB=nx.n[0];
+      if(nA[0]*nB[0]+nA[1]*nB[1]<.995){const p=m.p[q-1];for(const [a,b]of(o.joint?.(p[0],p[1])||[[z0,z1]]))if(b>a)edge([...p,a],[...p,b])}
+    }));return S};
+  // lathe around a vertical axis at (cx, 0). Points are [radius, height, hex?]
+  S.lathe=(cx,pts,names)=>{const N=40,hx=a=>{const q=TAU/6;return Math.cos(Math.PI/6)/Math.cos(((a%q)+q)%q-q/2)};
+    const at=(p,a)=>{const r=p[0]*(p[2]?hx(a):1);return[cx+Math.cos(a)*r,p[1],Math.sin(a)*r]};
+    for(let i=0;i<pts.length-1;i++){const p=pts[i],q=pts[i+1],dr=q[0]-p[0],dy=q[1]-p[1],l=Math.hypot(dr,dy);if(l<1e-6)continue;
+      const nr=dy/l,ny=-dr/l,f=F(names[i]||'side',p[0]*3+p[1],Math.abs(nr)>.9?{kind:'round',d:p[0]*2}:{kind:'flat'});
+      const nn=a=>[Math.cos(a)*nr,ny,Math.sin(a)*nr];
+      for(let k=0;k<N;k++){const a=k/N*TAU,b=(k+1)/N*TAU;quad(at(p,a),at(q,a),at(q,b),at(p,b),nn(a),nn(b),f);
+        if(Math.abs(nr)>.5&&!p[2])edge(at(p,a),at(q,a),nn(a-TAU/N/2),nn(a+TAU/N/2))}}
+    pts.forEach((p,i)=>{if(p[0]>.01&&!(p[3]))for(let k=0;k<N;k++)edge(at(p,k/N*TAU),at(p,(k+1)/N*TAU))});return S};
+  S.vol=()=>S.t.reduce((s,[a,b,c])=>s+(a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]))/6,0);
+  return S};
+
+const model=p=>{
+  const w=p.wall,t=p.desk,T=t+H,z=p.width/2,r=p.cable/2,br=p.bore/2,kz=z*.45,kg=kz+GAP,a=14,b=24,hy=T+GAP+TH/2;
+  const clamp=solid('clamp').extrude(seg([
+    [0,-w,{r:3,n:'jaw.under'}],[33,-w,{r:1.6,n:'jaw.tip'}],[33,0,{r:1.2,n:'jaw.grip'}],[w,0,{r:1.5,n:'spine.inside'}],[w,t,{r:1.5,n:'desk.top'}],
+    [L,t,{r:1.5,n:'nose'}],[L,T,{r:1,n:'bore.face'}],
+    [b+r,T,{n:'slot.b',arc:[b,T,r,TAU,Math.PI]}],[b-r,T,{n:'rib'}],[a+r,T,{n:'slot.a',arc:[a,T,r,TAU,Math.PI]}],[a-r,T,{n:'top'}],[0,T,{n:'spine'}]]),
+    [],-z,z,{lo:'back',hi:'front',hole:{'bore.face':br},joint:(x,y)=>x===0&&y===T?[[-z,-kz],[kz,z]]:null})
+   .lathe(BX,[[br,T],[br,T-6.8],[0,T-6.8]],['bore','bore.floor'])
+   .extrude(seg([[8,T,{n:'knuckle',arc:[KX,hy,4,0,Math.PI]}],[0,hy,{n:'spine'}],[0,T,{n:'top'}],[8,T,{n:'knuckle.heel'}]]).map(s=>s.arc?{...s}:s).flatMap((s,i)=>i===0?[{a:[8,T],b:[8,hy],n:'knuckle.heel'},s]:i===3?[]:[s]),
+    [circ(KX,hy,1.05,'hinge.hole',1)],-kz,kz,{lo:'knuckle.under',hi:'knuckle.side',joint:(x,y)=>x===0?[]:null});
+  const y0=T+GAP,y1=y0+TH,x0=9.2,X=41.5;
+  const latch=solid('latch').extrude(seg([
+    [x0,y0,{n:'under'}],[a-r,y0,{n:'slot.a',arc:[a,y0,r,Math.PI,0]}],[a+r,y0,{n:'rib'}],[b-r,y0,{n:'slot.b',arc:[b,y0,r,Math.PI,0]}],[b+r,y0,{n:'seat'}],
+    [X,y0,{r:1,n:'lip'}],[X,y1,{r:2.4,n:'top'}],[x0,y1,{n:'heel'}]]),[],-z,z,
+    {lo:'back',hi:'front',hole:{seat:1.7,top:3.1},skip:{heel:'01'},joint:(x,y)=>x===x0?[[-kg,kg]]:null})
+   .lathe(BX,[[3.1,y1],[3.1,y1-3.1],[1.7,y1-3.1],[1.7,y0]],['screw.side','screw.seat','screw.hole']);
+  const tongue=()=>seg([[KX,y0,{n:'under'}],[x0+.05,y0,{n:'heel'}],[x0+.05,y1,{n:'top'}],[KX,y1,{n:'knuckle',arc:[KX,hy,TH/2,Math.PI/2,Math.PI*1.5]}]]);
+  const J=(x)=>x>x0-.01?[]:null;
+  latch.extrude(tongue(),[circ(KX,hy,1.05,'hinge.hole',1)],kg,z,{lo:'knuckle.side',hi:'front',skip:{heel:'1'},joint:J});
+  latch.extrude(tongue(),[circ(KX,hy,1.05,'hinge.hole',1)],-z,-kg,{lo:'back',hi:'knuckle.side',skip:{heel:'0'},joint:J});
+  const pin=solid('pin').extrude(circ(KX,hy,1,'side'),[],-z,z);
+  const i0=T-5.7;
+  const insert=solid('insert').lathe(BX,[[1.25,i0],[2.0,i0],[2.3,i0+.6],[2.3,i0+2.3],[1.95,i0+2.5],[1.95,i0+3.3],[2.3,i0+3.5],[2.3,T],[1.25,T],[1.25,i0]],['end','side','side','side','groove','side','side','face','thread']);
+  const s0=y1-3.1;
+  const screw=solid('screw').lathe(BX,[[0,s0-10],[1.45,s0-10],[1.45,s0],[2.75,s0],[2.75,s0+2.7,0],[2.45,s0+3],[1.45,s0+3,1],[1.45,s0+1.4,1],[0,s0+1.4]],['end','thread','seat','head','head','head.face','socket','socket.floor']);
+  const cable=(n,x)=>solid(n).extrude(circ(x,T+GAP/2,p.cable/2-.05,'side'),[],-34,26);
+  const D=S.real??t;
+  const slab=solid('slab').extrude(seg([[w+.1,0,{n:'under'}],[74,0,{n:'end'}],[74,D,{n:'top'}],[w+.1,D,{n:'edge'}]]),[],-34,z-1.2);
+  const coupon=solid('coupon').extrude(seg([[0,0,{n:'under'}],[36,0,{r:2,n:'end'}],[36,14,{r:2,n:'top'}],[0,14,{r:2,n:'end'}]]),[circ(8,7,2,'a',1),circ(18,7,2.07,'b',1),circ(28,7,2.14,'c',1)],-4,4);
+  return{clamp,latch,insert,screw,pin,cableA:cable('cableA',a),cableB:cable('cableB',b),slab,coupon,T,hy,z,w,t}};
+
+/* ---------- state ---------- */
+const S={tab:'view',explode:0,section:false,diff:false,dfm:false,cut:0,hide:new Set,hot:0,sel:0,dim:'desk',pin:0,trial:'latch',angle:0,pull:20,real:24.6,plate:'clip',layer:90,trialWarn:0};
+let M=null,OLD=null;
+const pins=[
+ {n:1,face:'latch.lip',part:'latch',at:m=>[41.5,m.T+3.2,m.z-3.5],nrm:[1,0,0],text:'Give this a finger notch, it is hard to lift.',done:false},
+ {n:2,face:'clamp.bore',part:'clamp',at:m=>[BX+2.6,m.T,2.4],nrm:[0,1,0],text:'Will the insert hold in this?',reply:'Bore now comes from the insert, not from a number.',done:true}];
+
+/* ---------- webgl ---------- */
+const cv=$('#gl'),gl=cv.getContext('webgl',{antialias:true,stencil:true,alpha:false,preserveDrawingBuffer:true});
+const prog=(v,f)=>{const p=gl.createProgram();for(const [t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}
+  gl.linkProgram(p);const u={},a={};for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){const n=gl.getActiveUniform(p,i).name;u[n]=gl.getUniformLocation(p,n)}
+  for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_ATTRIBUTES);i++){const n=gl.getActiveAttrib(p,i).name;a[n]=gl.getAttribLocation(p,n)}return{p,u,a}};
+let PF,PE;
+if(gl){
+PF=prog(`attribute vec3 p,n;attribute float f,g;uniform mat4 VP,W;varying vec3 vw,vn,vl;varying float vf,vg;
+void main(){vec4 w=W*vec4(p,1.);vw=w.xyz;vn=mat3(W[0].xyz,W[1].xyz,W[2].xyz)*n;vl=p;vf=f;vg=g;gl_Position=VP*w;}`,
+`precision highp float;varying vec3 vw,vn,vl;varying float vf,vg;
+uniform vec3 col,eye,up,ca,cb,cc,hi,cbg;uniform vec4 clip,geo,old,st;uniform float mode,hot,sel,alpha,dark,dpr,floorY;
+void main(){if(dot(vw,clip.xyz)>clip.w)discard;
+ if(mode>8.5){gl_FragColor=vec4(col,alpha);return;}
+ if(mode>7.5){float h=mod(gl_FragCoord.x+gl_FragCoord.y,9.*dpr);gl_FragColor=vec4(mix(mix(col,cbg,.30),ca,h<1.5*dpr?.62:0.),1.);return;}
+ vec3 N=normalize(vn),V=normalize(eye-vw);if(dot(N,V)<0.)N=-N;
+ vec3 R=normalize(cross(vec3(0.,1.,0.),V)),U=cross(V,R);
+ vec3 K=normalize(-.45*R+.85*U+.65*V);
+ vec3 c=col;
+ if(mode>.5&&mode<1.5){float d=dot(normalize(vn),up);float bed=step(vw.z,floorY+.05);float a=(1.-bed)*smoothstep(-.62,-.80,d);c=mix(mix(col,ca,.10),cb,a);c=mix(c,cc,(1.-bed)*smoothstep(-.88,-.97,d));}
+ if(mode>1.5&&mode<2.5){float w=geo.x,t=geo.y,s=0.;
+  float a=st.x*abs(vl.x-w*.5)/(w*.5);float b=st.x*clamp((33.-vl.x)/(33.-w*.5),0.,1.)*abs(vl.y+w*.5)/(w*.5);
+  float u=st.z*clamp((38.-vl.x)/38.,0.,1.)*abs(vl.y-t-6.)/6.;
+  s=vl.y>t?u:vl.y<0.?b:a;if(vl.y<=t&&vl.y>t-1.5)s=mix(a,u,(vl.y-t+1.5)/1.5);if(vl.y>=0.&&vl.y<1.5&&vl.x<w+1.5)s=mix(b,a,vl.y/1.5);if(vl.x>w&&vl.y>=0.&&vl.y<=t)s=max(s,st.x*.95);
+  float k=clamp(s/st.y,0.,1.);c=k<.5?mix(mix(ca,col,.25),cb,k*2.):mix(cb,cc,k*2.-1.);}
+ if(mode>2.5&&mode<3.5){float add=vg;if(st.w>.5&&(vl.y<-old.x||(vl.x>old.x&&vl.x<geo.x+.9&&vl.y>-.1&&vl.y<geo.y+.1)))add=1.;c=mix(mix(col,cbg,.35),ca,add*.92);}
+ float d=dot(N,K)*.5+.5,h=N.y*.5+.5;
+ float l=dark>.5?mix(.50,1.16,d*d)+.06*h:mix(.70,1.10,d)+.03*h;
+ c*=l;c+=pow(max(dot(reflect(-K,N),V),0.),28.)*(dark>.5?.10:.16);
+ if(abs(vf-hot)<.5)c=mix(c,hi,dark>.5?.26:.42);if(abs(vf-sel)<.5)c=mix(c,hi,dark>.5?.40:.60);
+ gl_FragColor=vec4(c,alpha);}`);
+PE=prog(`attribute vec3 a,b,n1,n2;attribute vec3 s;uniform mat4 VP,W;uniform vec2 res;uniform vec3 eye;uniform float wd,bias;varying vec3 vw;
+void main(){vec4 A=W*vec4(a,1.),B=W*vec4(b,1.);vec4 w=mix(A,B,s.x);vw=w.xyz;A.xyz+=normalize(eye-A.xyz)*bias;B.xyz+=normalize(eye-B.xyz)*bias;vec4 ca=VP*A,cb=VP*B;vec4 c=mix(ca,cb,s.x);
+ vec2 d=(cb.xy/cb.w-ca.xy/ca.w)*res;float l=length(d);d=l>1e-5?d/l:vec2(1.,0.);
+ c.xy+=(vec2(-d.y,d.x)*s.y+d*(s.x*2.-1.)*.5)*wd/res*c.w;
+ if(s.z>.5){mat3 m=mat3(W[0].xyz,W[1].xyz,W[2].xyz);vec3 v=eye-A.xyz;if(dot(m*n1,v)*dot(m*n2,v)>0.)c=vec4(2.,2.,2.,1.);}
+ gl_Position=c;}`,
+`precision highp float;varying vec3 vw;uniform vec4 clip;uniform vec4 col;uniform vec3 fc;uniform float fr;
+void main(){if(dot(vw,clip.xyz)>clip.w+.002)discard;float a=col.a;if(fr>0.)a*=1.-smoothstep(fr*.35,fr,length(vw.xz-fc.xz));gl_FragColor=vec4(col.rgb,a);}`)}
+const buf=(d)=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(d),gl.STATIC_DRAW);return b};
+const upload=(s,old)=>{
+  if(!gl)return;if(s.vt){gl.deleteBuffer(s.vt);gl.deleteBuffer(s.ve)}
+  const chg={};if(old)for(const n in s.face){const o=old.face[n];const gone=(n.startsWith('slot')&&P.cable>HEAD.cable)||(n.startsWith('bore')&&P.bore>HEAD.bore);chg[s.face[n].id]=!gone&&(!o||Math.abs(o.sig-s.face[n].sig)>1e-3)?1:0}
+  const v=[];for(const [a,b,c,na,nb,nc,f]of s.t){const g=chg[f]||0;v.push(...a,...na,f,g,...b,...nb,f,g,...c,...nc,f,g)}
+  s.vt=buf(v);s.nt=s.t.length*3;s.ve=buf(lines(s.e));s.ne=s.e.length*6;s.chg=chg};
+const lines=e=>{const v=[];for(const [a,b,n,m]of e){const k=n?1:0,x=n||[0,0,0],y=m||[0,0,0];for(const [t,q]of[[0,-1],[1,-1],[1,1],[0,-1],[1,1],[0,1]])v.push(...a,...b,...x,...y,t,q,k)}return v};
+const attr=(pr,b,st,list)=>{gl.bindBuffer(gl.ARRAY_BUFFER,b);let o=0;for(const [n,k]of list){const l=pr.a[n];if(l>=0){gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,k,gl.FLOAT,false,st*4,o*4)}o+=k}};
+
+/* ---------- matrices and the camera ---------- */
+const mul=(a,b)=>{const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[r+4]*b[c*4+1]+a[r+8]*b[c*4+2]+a[r+12]*b[c*4+3];return o};
+const I=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],tr=(x,y,z)=>[1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1];
+const rz=a=>{const c=Math.cos(a),s=Math.sin(a);return[c,s,0,0,-s,c,0,0,0,0,1,0,0,0,0,1]};
+const rx=a=>{const c=Math.cos(a),s=Math.sin(a);return[1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1]};
+const app=(m,p,w=1)=>[0,1,2].map(i=>m[i]*p[0]+m[i+4]*p[1]+m[i+8]*p[2]+m[i+12]*w);
+const cam={sh:0,yaw:.62,pit:.36,h:30,x:20,y:20,z:0};
+let VP=I,EYE=[0,0,0],anim=null,SH=0;
+const FOV=.36;
+const camera=()=>{const W=cv.clientWidth||1,Hh=cv.clientHeight||1,d=cam.h/Math.tan(FOV/2),cy=Math.cos(cam.pit),dir=[Math.sin(cam.yaw)*cy,Math.sin(cam.pit),Math.cos(cam.yaw)*cy];
+  EYE=[cam.x+dir[0]*d,cam.y+dir[1]*d,cam.z+dir[2]*d];
+  const z=dir,x=[Math.cos(cam.yaw),0,-Math.sin(cam.yaw)],y=[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]];
+  const dt=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const V=[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dt(x,EYE),-dt(y,EYE),-dt(z,EYE),1];
+  const n=Math.max(d*.3,d-130),f=d+190,t=1/Math.tan(FOV/2),A=W/Hh;
+  SH=cam.sh;VP=mul([t/A,0,0,0,0,t,0,0,SH,0,(f+n)/(n-f),-1,0,0,2*f*n/(n-f),0],V)};
+const proj=p=>{const x=VP[0]*p[0]+VP[4]*p[1]+VP[8]*p[2]+VP[12],y=VP[1]*p[0]+VP[5]*p[1]+VP[9]*p[2]+VP[13],w=VP[3]*p[0]+VP[7]*p[1]+VP[11]*p[2]+VP[15];
+  return[(x/w*.5+.5)*cv.clientWidth,(.5-y/w*.5)*cv.clientHeight]};
+const go=(to,ms=480)=>{if(calm)ms=0;to={...anim?.to,sh:S.tab==='view'&&S.pin&&cv.clientWidth>440?.36:S.tab==='view'?.06:0,...to};const from={...cam,explode:S.explode,angle:S.angle},t0=performance.now();anim={to,from,t0,ms};
+  if(!ms){anim=null;put(to)}draw()};
+const put=v=>{for(const k in v){if(k==='explode'||k==='angle')S[k]=v[k];else cam[k]=v[k]}};
+const VIEWS={
+ iso:()=>({yaw:.62,pit:.36,h:M.t/2+17.2,x:20.5,y:(M.t+H+TH-M.w)/2-.2,z:0}),
+ front:()=>({yaw:0,pit:0,h:M.t/2+17.2,x:20.5,y:(M.t+H+TH-M.w)/2-.2,z:0}),
+ top:()=>({yaw:0,pit:1.45,h:26,x:20.5,y:M.T,z:0}),
+ explode:()=>({yaw:.62,pit:.30,h:M.t/2+32,x:22,y:M.t/2+25,z:4}),
+ code:()=>({yaw:.56,pit:.36,h:M.t/2+26,x:22,y:M.t/2+18.5,z:2,explode:.7}),
+ latch:()=>({yaw:.44,pit:.30,h:43,x:25,y:M.T+3,z:0}),pull:()=>({yaw:.30,pit:.20,h:34,x:25,y:M.t/2+8,z:0}),slab:()=>({yaw:.34,pit:.24,h:34,x:26,y:M.t/2+8,z:0}),
+ under:()=>({yaw:Math.PI-.5,pit:.26,h:M.t/2+34,x:18,y:M.t/2+25,z:-4}),
+ plate:()=>({yaw:.42,pit:.66,h:42,x:3,y:8,z:-4}),coupon:()=>({yaw:.42,pit:.42,h:18,x:0,y:6,z:0})};
+const pose=n=>{const t=S.tab,E=S.explode;
+  if(t==='build'){
+    if(S.plate==='test')return n==='coupon'?tr(-18,0,0):null;
+    const lie=mul(tr(0,M.z,0),rx(-Math.PI/2)); // layers follow the profile, so the hook bends along them
+    if(n==='clamp')return mul(tr(-44,0,M.t/2+1),lie);
+    if(n==='latch')return mul(tr(4,0,M.T+4),lie);return null}
+  if(n==='coupon')return null;
+  const ctx=n==='slab'||n==='cableA'||n==='cableB';
+  if(ctx&&t!=='try')return null;
+  if(n==='slab')return S.trial==='desk'?tr(S.slide||0,0,0):I;
+  if(n==='cableA'||n==='cableB')return S.trial==='desk'?null:I;
+  if(t==='try'){const a=S.trial==='latch'?S.angle*Math.PI/180:0;
+    if(n==='latch')return mul(mul(tr(KX,M.hy,0),rz(a)),tr(-KX,-M.hy,0));
+    if(n==='screw')return a>.02?null:I;return I}
+  if(!E)return I;
+  return{clamp:I,latch:tr(0,17*E,0),insert:tr(0,8*E,0),screw:tr(0,34*E,0),pin:tr(0,17*E,26*E)}[n]};
+const NAMES=['clamp','insert','pin','latch','screw','cableA','cableB','slab','coupon'];
+const shown=()=>NAMES.map(n=>[n,S.hide.has(n)?null:pose(n)]).filter(x=>x[1]);
+
+/* ---------- drawing ---------- */
+let queued=false;
+const draw=()=>{if(!queued){queued=true;requestAnimationFrame(frame)}};
+let floor=null,floorKey='',bed=null;
+const grid=(y,cx,cz,R,st)=>{const e=[];for(let i=-R;i<=R;i+=st){e.push([[cx+i,y,cz-R],[cx+i,y,cz+R]],[[cx-R,y,cz+i],[cx+R,y,cz+i]])}return e};
+const frame=now=>{queued=false;if(!M)return;
+  if(anim){const k=Math.min(1,(now-anim.t0)/anim.ms),e=1-(1-k)**3,o={};for(const q in anim.to){const a=anim.from[q];o[q]=a+(anim.to[q]-a)*e}put(o);if(k<1)draw();else anim=null}
+  camera();if(gl)paint();overlay()};
+const paint=()=>{
+  const dpr=Math.min(2,devicePixelRatio||1)*(devicePixelRatio>1?1:1.5),W=Math.round(cv.clientWidth*dpr),Hh=Math.round(cv.clientHeight*dpr);
+  if(cv.width!==W||cv.height!==Hh){cv.width=W;cv.height=Hh}
+  gl.viewport(0,0,W,Hh);const bg=mix(C.bg,C.fg,C.dark?.025:.0);gl.clearColor(...bg,1);gl.stencilMask(255);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  const build=S.tab==='build',sec=S.section&&S.tab==='view',layer=build&&S.layer<S.layers;
+  const none=[0,0,0,1],clip=sec?[0,0,1,S.cut]:layer?[0,1,0,S.layer*.2+.001]:none,cut=sec||layer;
+  const list=shown(),fy=build?0:-M.w-S.explode*0;
+  const faces=(m,col,mode,o={})=>{const u=PF.u;gl.useProgram(PF.p);gl.uniformMatrix4fv(u.VP,false,VP);gl.uniformMatrix4fv(u.W,false,m);gl.uniform3fv(u.col,col);gl.uniform3fv(u.eye,EYE);
+    gl.uniform3fv(u.up,[0,0,1]);gl.uniform3fv(u.ca,o.ca||C.green);gl.uniform3fv(u.cb,C.yellow);gl.uniform3fv(u.cc,C.red);gl.uniform3fv(u.hi,C.dark?[1,1,1]:C.accent);gl.uniform3fv(u.cbg,C.bg);
+    gl.uniform4fv(u.clip,o.clip||clip);gl.uniform4fv(u.geo,[M.w,M.t,0,0]);gl.uniform4fv(u.old,[HEAD.wall,0,0,0]);gl.uniform4fv(u.st,o.st||[0,1,0,0]);
+    gl.uniform1f(u.mode,mode);gl.uniform1f(u.hot,S.hot);gl.uniform1f(u.sel,S.sel);gl.uniform1f(u.alpha,o.a??1);gl.uniform1f(u.dark,C.dark);gl.uniform1f(u.dpr,dpr);gl.uniform1f(u.floorY,-M.z)};
+  const tris=s=>{attr(PF,s.vt,8,[['p',3],['n',3],['f',1],['g',1]]);gl.drawArrays(gl.TRIANGLES,0,s.nt)};
+  const edges=(m,b,n,col,a,wd,o={})=>{const u=PE.u;gl.useProgram(PE.p);gl.uniformMatrix4fv(u.VP,false,VP);gl.uniformMatrix4fv(u.W,false,m);gl.uniform2f(u.res,W,Hh);gl.uniform3fv(u.eye,EYE);
+    gl.uniform1f(u.wd,wd*dpr);gl.uniform1f(u.bias,o.bias??.12);gl.uniform4fv(u.clip,o.clip||clip);gl.uniform4f(u.col,...col,a);gl.uniform3fv(u.fc,[cam.x,0,cam.z]);gl.uniform1f(u.fr,o.fade||0);
+    attr(PE,b,15,[['a',3],['b',3],['n1',3],['n2',3],['s',3]]);gl.drawArrays(gl.TRIANGLES,0,n)};
+  // floor grid, 10 mm squares
+  const key=[fy,build].join();if(key!==floorKey){floorKey=key;if(floor)gl.deleteBuffer(floor.b);const e=grid(fy-.02,0,0,150,10);floor={b:buf(lines(e)),n:e.length*6};
+    const q=build?[[-64,-44],[64,-44],[64,44],[-64,44]]:[];const f=q.map((p,i)=>[[p[0],0,p[1]],[q[(i+1)%4][0],0,q[(i+1)%4][1]]]);bed=q.length?{b:buf(lines(f)),n:f.length*6}:null}
+  gl.enable(gl.BLEND);gl.depthMask(false);
+  edges(I,floor.b,floor.n,C.fg,C.dark?.17:.2,1,{fade:build?95:78,clip:none});
+  if(bed)edges(I,bed.b,bed.n,C.fg,.6,1.4,{clip:none});
+  // one flat shadow for everything
+  if(cam.pit>.02){const l=[.35,-1,-.30],sh=[1,0,0,0,-l[0]/l[1],0,-l[2]/l[1],0,0,0,1,0,l[0]/l[1]*fy,fy,l[2]/l[1]*fy,1];
+    gl.enable(gl.STENCIL_TEST);gl.stencilFunc(gl.EQUAL,0,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.INCR);gl.disable(gl.DEPTH_TEST);
+    for(const [n,m]of list){if(n==='slab'||n.startsWith('cable'))continue;faces(mul(sh,m),[0,0,0],9,{a:C.dark?.30:.13,clip:none});tris(M[n])}
+    gl.disable(gl.STENCIL_TEST);gl.enable(gl.DEPTH_TEST);gl.clear(gl.STENCIL_BUFFER_BIT)}
+  gl.depthMask(true);gl.disable(gl.BLEND);
+  const st=stress();
+  for(const [n,m]of list){
+    let mode=0,col=C.part[n],o={};
+    const made=n==='clamp'||n==='latch';
+    if(S.tab==='view'&&S.dfm&&made)mode=1;
+    if(S.tab==='view'&&S.diff&&made)mode=3,o.st=[0,1,0,n==='clamp'?1:0];
+    if(S.tab==='view'&&(S.diff||S.dfm)&&!made)col=mix(col,C.bg,.5);
+    if(S.tab==='try'&&S.trial==='pull'&&n==='clamp')mode=2,o.st=[st.max,PETG,st.top,0];
+    if(S.tab==='try'&&S.trial==='desk'&&S.real>P.desk&&n==='slab')col=mix(col,C.red,.55);
+    gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);faces(m,col,mode,o);tris(M[n]);gl.disable(gl.POLYGON_OFFSET_FILL)}
+  if(cut){ // fill the cut: count how deep each pixel of the plane is inside the solid
+    const R=300,q=layer?[[-R,clip[3],-R],[R,clip[3],-R],[R,clip[3],R],[-R,clip[3],R]]:[[-R,-R,clip[3]],[R,-R,clip[3]],[R,R,clip[3]],[-R,R,clip[3]]];
+    const nn=clip.slice(0,3),v=[];for(const i of[0,1,2,0,2,3])v.push(...q[i],...nn,0,0);const b=buf(v);
+    gl.enable(gl.STENCIL_TEST);
+    for(const [n,m]of list){gl.clear(gl.STENCIL_BUFFER_BIT);gl.colorMask(false,false,false,false);gl.depthMask(false);gl.disable(gl.DEPTH_TEST);
+      gl.stencilFunc(gl.ALWAYS,0,255);gl.stencilOpSeparate(gl.FRONT,gl.KEEP,gl.KEEP,gl.DECR_WRAP);gl.stencilOpSeparate(gl.BACK,gl.KEEP,gl.KEEP,gl.INCR_WRAP);
+      faces(m,C.part[n],9);tris(M[n]);
+      gl.colorMask(true,true,true,true);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.stencilFunc(gl.NOTEQUAL,0,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
+      faces(I,C.part[n],8,{clip:none,ca:C.dark?C.bg:C.fg});attr(PF,b,8,[['p',3],['n',3],['f',1],['g',1]]);gl.drawArrays(gl.TRIANGLES,0,6)}
+    gl.disable(gl.STENCIL_TEST);gl.deleteBuffer(b)}
+  gl.enable(gl.BLEND);
+  for(const [n,m]of list)edges(m,M[n].ve,M[n].ne,C.edge,1,1.25);
+  if(S.tab==='view'&&S.diff){ // what was there before, wherever nothing is now
+    gl.depthMask(false);for(const [n,m]of list){if(n!=='clamp'&&n!=='latch')continue;gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(3,6);faces(m,C.red,9,{a:.42});tris(OLD[n]);gl.disable(gl.POLYGON_OFFSET_FILL)}gl.depthMask(true)}
+  gl.disable(gl.BLEND)};
+
+/* ---------- picking ---------- */
+const ray=(o,d,max=1e9)=>{let best=null;const cutz=S.section&&S.tab==='view';
+  for(const [n,m]of shown()){const q=mul(I,m),R=[q[0],q[1],q[2],q[4],q[5],q[6],q[8],q[9],q[10]],inv=(v)=>[R[0]*v[0]+R[1]*v[1]+R[2]*v[2],R[3]*v[0]+R[4]*v[1]+R[5]*v[2],R[6]*v[0]+R[7]*v[1]+R[8]*v[2]];
+    const lo=inv([o[0]-m[12],o[1]-m[13],o[2]-m[14]]),ld=inv(d);
+    for(const t of M[n].t){const [a,b,c]=t,e1=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],e2=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+      const p=[ld[1]*e2[2]-ld[2]*e2[1],ld[2]*e2[0]-ld[0]*e2[2],ld[0]*e2[1]-ld[1]*e2[0]],det=e1[0]*p[0]+e1[1]*p[1]+e1[2]*p[2];if(Math.abs(det)<1e-9)continue;
+      const s=[lo[0]-a[0],lo[1]-a[1],lo[2]-a[2]],u=(s[0]*p[0]+s[1]*p[1]+s[2]*p[2])/det;if(u<0||u>1)continue;
+      const r=[s[1]*e1[2]-s[2]*e1[1],s[2]*e1[0]-s[0]*e1[2],s[0]*e1[1]-s[1]*e1[0]],v=(ld[0]*r[0]+ld[1]*r[1]+ld[2]*r[2])/det;if(v<0||u+v>1)continue;
+      const k=(e2[0]*r[0]+e2[1]*r[1]+e2[2]*r[2])/det;if(k<=.01||k>=max||(best&&k>=best.k))continue;
+      if(cutz&&o[2]+d[2]*k>S.cut)continue;
+      best={k,part:n,id:t[6],at:[lo[0]+ld[0]*k,lo[1]+ld[1]*k,lo[2]+ld[2]*k],nrm:t[3]}}}
+  return best};
+const hit=ev=>{const r=cv.getBoundingClientRect(),x=(ev.clientX-r.left)/r.width*2-1+SH,y=1-(ev.clientY-r.top)/r.height*2,t=Math.tan(FOV/2),A=r.width/r.height;
+  const cy=Math.cos(cam.pit),z=[Math.sin(cam.yaw)*cy,Math.sin(cam.pit),Math.cos(cam.yaw)*cy],X=[Math.cos(cam.yaw),0,-Math.sin(cam.yaw)],Y=[z[1]*X[2]-z[2]*X[1],z[2]*X[0]-z[0]*X[2],z[0]*X[1]-z[1]*X[0]];
+  let d=[0,1,2].map(i=>-z[i]+X[i]*x*t*A+Y[i]*y*t);const l=Math.hypot(...d);d=d.map(v=>v/l);return ray(EYE,d)};
+
+/* ---------- pins and dimensions over the model ---------- */
+const dims={desk:m=>[[L+5,0,m.z],[L+5,m.t,m.z],[33,0,m.z],[L,m.t,m.z]],wall:m=>[[-5,-m.w,m.z],[-5,0,m.z],[3,-m.w,m.z],[0,0,m.z]],
+  cable:m=>[[14-P.cable/2,m.T+13,m.z],[14+P.cable/2,m.T+13,m.z],[14-P.cable/2,m.T,m.z],[14+P.cable/2,m.T,m.z]],width:m=>[[L+4,m.t,-m.z],[L+4,m.t,m.z],[L,m.t,-m.z],[L,m.t,m.z]]};
+const overlay=()=>{
+  let h='';const on=S.tab==='view',ln=(a,b,c='')=>`<line class="${c}" x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}"/>`;
+  if(on&&S.dim&&S.explode<.02&&!S.diff){const [a,b,c,d]=dims[S.dim](M).map(proj),v=[b[0]-a[0],b[1]-a[1]],l=Math.hypot(...v)||1,n=[-v[1]/l*4,v[0]/l*4];
+    h+=ln(c,a)+ln(d,b)+ln(a,b);for(const p of[a,b])h+=ln([p[0]-n[0]-v[0]/l*3,p[1]-n[1]-v[1]/l*3],[p[0]+n[0]+v[0]/l*3,p[1]+n[1]+v[1]/l*3]);
+    const flat=Math.abs(v[0])>Math.abs(v[1])*1.5;h+=`<text x="${(a[0]+b[0])/2+(flat?0:S.dim==='wall'?-9:9)}" y="${(a[1]+b[1])/2+(flat?-7:4)}" text-anchor="${flat?'middle':S.dim==='wall'?'end':'start'}">${P[S.dim]} mm</text>`}
+  const box=$('#pins');
+  const ae=$('#a');if(ae&&S.tab==='try'&&+ae.value!==Math.round(S.angle)){ae.value=Math.round(S.angle);fill(ae);ae.nextElementSibling.textContent=ae.value+'°'}
+  for(const p of pins){let b=p.el;if(!b){b=p.el=document.createElement('button');b.className='pin';b.textContent=p.n;b.setAttribute('aria-label','Note '+p.n);b.onclick=()=>openPin(p.n);box.append(b)}
+    const m=S.hide.has(p.part)?null:pose(p.part);b.hidden=!on||!m||S.dfm;if(b.hidden)continue;
+    const w=app(m,p.at(M)),q=proj(w);b.style.transform=`translate(${q[0].toFixed(1)}px,${q[1].toFixed(1)}px)`;
+    const d=[EYE[0]-w[0],EYE[1]-w[1],EYE[2]-w[2]],l=Math.hypot(...d),dir=d.map(v=>v/l);
+    b.classList.toggle('behind',!!ray([w[0]+dir[0]*.4,w[1]+dir[1]*.4,w[2]+dir[2]*.4],dir));
+    b.classList.toggle('done',p.done);b.classList.toggle('on',S.pin===p.n);
+    if(S.pin===p.n&&!$('#card').hidden&&cv.clientWidth>440){const c=$('#card');h+=ln([q[0]+11,q[1]],[c.offsetLeft,c.offsetTop+20],'lead')}}
+  $('#ov').innerHTML=h};
+const openPin=n=>{S.pin=S.pin===n?0:n;const p=pins.find(x=>x.n===S.pin),c=$('#card');c.hidden=!p;if(p){closePick();
+  c.innerHTML=`<span class="soft">${esc(p.face)}</span><p>${esc(p.text)}</p>${p.reply?`<p class="ok">${esc(p.reply)}</p>`:''}<div><button class="btn main">Copy</button><button class="btn">${p.done?'Reopen':'Mark fixed'}</button></div>`;
+  const [a,b]=c.querySelectorAll('button');a.onclick=()=>copy(`cable-clip.parts#${p.face}: ${p.text}`);b.onclick=()=>{p.done=!p.done;S.pin=0;c.hidden=true;side();draw();say(p.done?'Marked fixed in cable-clip.review.toml':'Open again');go({})}}go({},260)};
+const closePick=()=>{S.sel=0;$('#pick').hidden=true;$('#cut').hidden=!(S.section&&S.tab==='view')};
+const openPick=(f)=>{const n=nameOf(f.id),i=M[f.part].face[n.slice(f.part.length+1)],b=$('#pick');S.pin=0;$('#card').hidden=true;S.sel=f.id;$('#cut').hidden=true;b.hidden=false;
+  b.innerHTML=`<b>${esc(n)}</b><span class="soft">${i.kind==='round'&&i.d?'ø '+i.d.toFixed(2)+' mm':(i.area/100).toFixed(1)+' cm²'}</span><button class="btn main">Copy name</button><button class="btn">Add note</button>`;
+  const [a,c]=b.querySelectorAll('button');a.onclick=()=>copy('cable-clip.parts#'+n);
+  c.onclick=()=>{b.innerHTML=`<label for="noteIn" class="soft">${esc(n)}</label><input id="noteIn" placeholder="What should change?"><button class="btn main">Save note</button>`;const q=b.querySelector('input');q.focus();
+    const save=()=>{const v=q.value.trim();if(!v)return q.focus();const num=Math.max(...pins.map(p=>p.n))+1,at=f.at;pins.push({n:num,face:n,part:f.part,at:()=>at,nrm:f.nrm,text:v,done:false});closePick();side();go({});say('Saved. Your agent reads it with: parts notes cable-clip.parts');draw()};
+    b.querySelector('button').onclick=save;q.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape'){closePick();draw()}}};draw()};
+let sayT;const say=t=>{$('#status').textContent=t;$('#status').style.color='var(--fg)';clearTimeout(sayT);sayT=setTimeout(rest,4200)};
+const rest=()=>{$('#status').textContent=`Follows the file. Rebuilt in ${S.ms.toFixed(0)} ms`;$('#status').style.color=''};
+const copy=t=>{const done=()=>say('Copied '+t);try{navigator.clipboard.writeText(t).then(done,()=>say(t))}catch{say(t)}};
+
+/* ---------- numbers shown to the reader, worked out from the model ---------- */
+const PETG=45;
+const stress=()=>{const F=S.pull,M1=F*(L-P.wall/2);return{max:6*M1/(P.width*P.wall**2),top:6*F*L/(P.width*H*H)}};
+const grams=n=>M[n].vol()/1000*DEN;
+const edited=()=>Object.keys(FILE).filter(k=>P[k]!==FILE[k]);
+const changes=()=>{const r=[],mm=v=>v.toFixed(v%1?2:0);
+  if(P.bore!==HEAD.bore)r.push({t:`Insert bore ${HEAD.bore.toFixed(2)} → ${P.bore.toFixed(2)} mm`,s:'Set by the insert, not typed in',f:'clamp.bore',v:{yaw:.22,pit:.16,h:14,x:27,y:M.T-.5,z:0}});
+  if(P.wall!==HEAD.wall)r.push({t:`Hook wall ${HEAD.wall} → ${P.wall} mm`,s:`Holds ${(((P.wall/HEAD.wall)**2-1)*100).toFixed(0)}% more pull`.replace(/(-\d+)% more/,(_,n)=>-n+'% less'),f:'clamp.jaw.under',v:{yaw:.4,pit:-.28,h:26,x:16,y:8,z:0}});
+  if(P.cable!==HEAD.cable)r.push({t:`Cable slots ${HEAD.cable} → ${P.cable} mm`,s:'Both halves',f:'clamp.slot.a',v:{yaw:.2,pit:.16,h:17,x:20,y:M.T,z:0}});
+  if(P.desk!==HEAD.desk)r.push({t:`Desk gap ${HEAD.desk} → ${P.desk} mm`,s:'Everything above it moves',f:'clamp.desk.top',v:VIEWS.iso()});
+  if(P.width!==HEAD.width)r.push({t:`Width ${HEAD.width} → ${P.width} mm`,s:'Not saved yet',f:'clamp.front',v:VIEWS.iso()});return r};
+const checks=()=>{const web=BX-P.bore/2-(24+P.cable/2),st=6*20*(L-P.wall/2)/(P.width*P.wall**2),sf=PETG/st,over=8;
+  return[
+   {k:web>=1.8?'ok':'bad',t:web>=1.8?'Insert will hold':'#FIT! Insert splits the wall',s:`${web.toFixed(2)} mm beside it, needs 1.80`,f:'clamp.bore',v:{yaw:.22,pit:.16,h:14,x:27,y:M.T-.5,z:0}},
+   {k:sf>=2?'ok':'bad',t:sf>=2?'Holds a 20 N pull':'Too weak for a 20 N pull',s:`${sf.toFixed(1)}× spare, wants 2×. Estimate`,f:'clamp.spine.inside',v:{yaw:.7,pit:.1,h:26,x:12,y:M.t/2,z:0}},
+   {k:'warn',t:'Hinge needs support',s:`${over} mm wide, nothing below it`,f:'clamp.knuckle.under',v:{yaw:Math.PI-.55,pit:.34,h:20,x:9,y:M.T+11,z:-2},dfm:1}]};
+const IC={ok:'<svg class="i ok" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3.2L13 4.8" stroke-width="2"/></svg>',warn:'<svg class="i warn" viewBox="0 0 16 16"><path d="M8 2.5 14.2 13.5H1.8Z M8 6.6v3.2M8 11.2v.9"/></svg>',bad:'<svg class="i bad" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" stroke-width="2"/></svg>',add:'<svg class="i warn" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" stroke-width="2"/></svg>'};
+
+/* ---------- panels ---------- */
+const slider=(id,label,min,max,step,val,unit,mod)=>`<div class="sl${mod?' mod':''}"><label for="${id}">${label}</label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}" style="--p:${(val-min)/(max-min)*100}%"><output for="${id}">${val}${unit}</output></div>`;
+const fill=e=>e.style.setProperty('--p',(e.value-e.min)/(e.max-e.min)*100+'%');
+const PAR=[['desk','Desk',16,32,.5],['cable','Cable',4,9,.5],['wall','Wall',2,6,.5],['width','Width',12,28,1]];
+const panels={
+ view(){$('#panel').innerHTML=`<div class="two"><section><h2><span>Sizes</span><span id="keep"></span></h2>${PAR.map(([k,l,a,b,s])=>slider('p-'+k,l,a,b,s,P[k],' mm',P[k]!==FILE[k])).join('')}</section><section id="right"></section></div>`;
+  PAR.forEach(([k])=>{const e=$('#p-'+k),show=()=>{if(S.dim!==k){S.dim=k;draw()}};e.onpointerenter=show;e.onfocus=show;
+   e.oninput=()=>{P[k]=+e.value;fill(e);e.nextElementSibling.textContent=P[k]+' mm';e.parentNode.classList.toggle('mod',P[k]!==FILE[k]);show();rebuild();right();keep()}});right();keep()},
+ code(){$('#panel').innerHTML='<div id="code" tabindex="0" aria-label="Source, read only"></div>';
+  $('#code').innerHTML=source().map((l,i)=>`<div class="${l.c||''}" data-f="${l.f||''}"><u></u><i>${i+1}</i><span>${paintLine(l.t)}</span></div>`).join('');
+  $$('#code div').forEach(d=>{d.onpointerenter=()=>{S.hot=d.dataset.f?idOf(d.dataset.f):0;draw()};d.onpointerleave=()=>{S.hot=0;draw()}})},
+ try(){const st=stress(),sf=PETG/st.max,gap=P.desk-S.real;
+  const T=[['latch','Open the latch','ok','Clear all the way to 110°'],['pull','Pull on the cable',sf>=2?'ok':sf>=1?'warn':'bad',sf>=2?`${sf.toFixed(1)}× spare`:sf>=1?`Only ${sf.toFixed(1)}× spare, wants 2×`:'Breaks at the spine'],['desk','Push it onto the desk',gap>=0&&gap<=1?'ok':gap<0?'bad':'warn',gap<0?`${(-gap).toFixed(1)} mm too tight`:gap>1?`Loose by ${gap.toFixed(1)} mm`:`Goes on with ${gap.toFixed(1)} mm to spare`]];
+  $('#panel').innerHTML=`<div class="two"><section><h2>Trials</h2>${T.map(([k,t,c,s])=>`<button class="row${S.trial===k?' on':''}" data-k="${k}">${IC[c]}<b>${t}</b><small>${s}</small></button>`).join('')}</section><section id="ctl"></section></div>`;
+  $$('#panel [data-k]').forEach(b=>b.onclick=()=>trial(b.dataset.k));ctl()},
+ build(){const plate=S.plate==='clip',g=plate?(grams('clamp')+grams('latch'))*.68:M.coupon.vol()/1000*DEN*.8,mins=Math.round((g*4.2+7)/5)*5;
+  $('#panel').innerHTML=`<div class="two"><section><h2>Parts list</h2>${[['clamp','Clamp','print '+(grams('clamp')*.68).toFixed(0)+' g'],['latch','Latch','print '+(grams('latch')*.68).toFixed(0)+' g'],['insert','Insert M3 × 5.7','have 34'],['screw','Screw M3 × 10','have 12'],['pin',`Steel pin 2 × ${P.width}`,'to buy']].map(([k,n,v])=>`<div class="bom"><i data-part="${k}" style="background:${css(C.part[k])}"></i><span>${n}</span><em class="${v==='to buy'?'warn':''}">${v}</em></div>`).join('')}
+   <div class="acts"><button class="btn" data-x="step">Save STEP</button><button class="btn" data-x="3mf">Save 3MF</button></div></section>
+   <section><h2><span>${plate?'Then print the clip':'Print this first'}</span></h2><div id="big">${g.toFixed(0)} g, about ${mins<60?mins+' min':(mins/60).toFixed(1).replace('.0','')+' h'}</div>
+   <div class="soft" style="font-size:12px;min-height:35px">${plate?'On its side, so a pull runs along the layers and not across them.':'Three bores, 0.07 mm apart. Tell Parts which one the insert sat in best.'}</div>
+   ${slider('layer','Layer',1,S.layers,1,S.layer,'')}
+   <div class="acts" style="margin-top:4px"><button class="btn${plate?'':' main'}" data-pl="test">1 Fit test</button><button class="btn${plate?' main':''}" data-pl="clip">2 The clip</button></div></section></div>`;
+  $$('[data-x]').forEach(b=>b.onclick=()=>say(`parts export cable-clip.parts -o cable-clip.${b.dataset.x}`));
+  $$('[data-pl]').forEach(b=>b.onclick=()=>{S.plate=b.dataset.pl;plateLayers();panels.build();stageUI();go(VIEWS[S.plate==='clip'?'plate':'coupon']())});
+  const e=$('#layer');e.oninput=()=>{S.layer=+e.value;fill(e);e.nextElementSibling.textContent=e.value;draw()}}};
+const plateLayers=()=>{S.layers=Math.round((S.plate==='clip'?P.width:14)/.2);S.layer=S.layers};
+const keep=()=>{const k=$('#keep');if(!k)return;const n=edited().length;k.innerHTML=n?'<button>Keep</button><button>Undo</button>':'';if(n){const [a,b]=k.children;
+  a.onclick=()=>{const m=edited().length;Object.assign(FILE,P);panels.view();side();say(`Changed ${m} number${m>1?'s':''} in cable-clip.parts`)};b.onclick=()=>{P={...FILE};rebuild();panels.view();rest()}}};
+const right=()=>{const el=$('#right');if(!el)return;const list=S.diff?changes().map(c=>({...c,k:'add'})):checks();
+  el.innerHTML=`<h2>${S.diff?'Since your last commit':'Checks'}</h2>`+list.map((c,i)=>`<button class="row" data-i="${i}">${IC[c.k]}<b class="${c.k==='bad'?'bad':''}">${c.t}</b><small>${c.s}</small></button>`).join('');
+  el.querySelectorAll('button').forEach(b=>{const c=list[b.dataset.i],id=idOf(c.f);b.onpointerenter=()=>{S.hot=id;draw()};b.onpointerleave=()=>{S.hot=0;draw()};
+   b.onclick=()=>{if(c.dfm&&!S.dfm)tool('dfm',true);S.dim=null;go({...c.v,explode:c.dfm?1:0});S.section=c.f==='clamp.bore';if(S.section){S.cut=0;$('#cutR').value=0;fill($('#cutR'))}$('#cut').hidden=!S.section;S.pin=0;$('#card').hidden=true;S.xp=!!c.dfm;syncTools()}})};
+const trial=k=>{S.trial=k;S.angle=0;panels.try();stageUI();if(k==='latch')go({...VIEWS.latch(),angle:62},700);else{if(k==='desk'&&!calm){S.slide=0}go(VIEWS[k==='pull'?'pull':'slab']())}rebuild()};
+const ctl=()=>{const c=$('#ctl'),st=stress();
+  if(S.trial==='latch'){c.innerHTML=`<h2>Turn it yourself</h2>${slider('a','Angle',0,110,1,Math.round(S.angle),'°')}<div class="soft" style="font-size:12px;margin-top:6px">The screw is out while it turns. The closest the two halves come is ${GAP} mm, at the hinge.</div>`;
+   const e=$('#a');e.oninput=()=>{anim=null;S.angle=+e.value;fill(e);e.nextElementSibling.textContent=e.value+'°';draw()}}
+  if(S.trial==='pull'){c.innerHTML=`<h2>Pull harder</h2>${slider('f','Pull',0,80,1,S.pull,' N')}<div id="big">${st.max.toFixed(1)} MPa</div><div class="soft" style="font-size:12px">At the spine. PETG gives way near ${PETG} along the layers. Beam formula, not a full simulation.</div>`;
+   const e=$('#f');e.oninput=()=>{S.pull=+e.value;keepFocus('f',panels.try);stageUI();draw()}}
+  if(S.trial==='desk'){c.innerHTML=`<h2>Measure your desk</h2>${slider('d','Desk',22,28,.1,S.real,' mm')}<div class="soft" style="font-size:12px;margin-top:6px">The clip is made for ${P.desk} mm. Under 1 mm to spare grips without tools.</div>`;
+   const e=$('#d');e.oninput=()=>{S.real=+e.value;rebuild();keepFocus('d',panels.try);draw()}}};
+// a range input must survive while it is dragged, so only the left column is redrawn
+const keepFocus=(id,fn)=>{const old=$('#ctl'),inp=$('#'+id);fn();const neu=$('#ctl');const html=[...neu.children].slice(2).map(x=>x.innerHTML);neu.replaceWith(old);[...old.children].slice(2).forEach((x,i)=>x.innerHTML=html[i]);fill(inp);inp.nextElementSibling.textContent=inp.value+(id==='f'?' N':' mm')};
+
+const source=()=>{const v=(k,u=' mm')=>P[k]+u,ch=k=>P[k]!==HEAD[k]?'chg':'';return[
+ {t:'# Desk cable clip'},{t:'printer p1s-petg'},{t:''},
+ {t:`desk  = ${v('desk')} in 16..32`,c:ch('desk'),f:'clamp.spine.inside'},{t:`cable = ${v('cable')} in 4..9`,c:ch('cable'),f:'clamp.slot.a'},{t:`wall  = ${v('wall')} in 2..6`,c:ch('wall'),f:'clamp.jaw.under'},{t:`width = ${v('width')} in 12..28`,c:ch('width'),f:'clamp.front'},{t:''},
+ {t:'buy insert = "ruthex RX-M3x5.7"',c:'add',f:'insert.side'},{t:'buy screw  = "ISO 4762 M3x10"',f:'screw.head'},{t:''},
+ {t:'part clamp petg {'},
+ {t:'  hook  = channel(gap: desk, wall: wall, reach: 33 mm)',f:'clamp.jaw.grip'},
+ {t:'  deck  = slab(38 x 12 mm) on hook.top',f:'clamp.nose'},
+ {t:'  body  = extrude(hook + deck, width)',f:'clamp.front'},
+ {t:'  slot  = cut circle(cable) at deck.top, x: [14, 24] mm',f:'clamp.slot.b'},
+ {t:'  bore  = seat insert in deck.top, x: 32 mm',c:'chg',f:'clamp.bore.face'},
+ {t:'  round hook.inside 1.5 mm',f:'clamp.spine.inside.round'},{t:'}'},{t:''},
+ {t:'part latch petg {'},{t:'  lid   = slab(32 x 6.4 mm) above clamp.deck, gap: 0.3 mm',f:'latch.top'},{t:'  slot  = mirror clamp.slot',f:'latch.slot.a'},{t:'  hole  = clear screw through lid, head: flush',f:'latch.screw.seat'},{t:'}'},{t:''},
+ {t:'hinge = clamp.knuckle ~ latch.knuckle, 0..110 deg',f:'latch.knuckle'},{t:''},
+ {t:'must seat insert in clamp.bore',c:'add',f:'clamp.bore'},{t:'must clear hinge by 0.25 mm',f:'clamp.knuckle'},{t:'must hold 20 N at latch.lip, spare: 2',f:'latch.lip'}]};
+const paintLine=t=>esc(t).replace(/(#.*$)|(&quot;.*?&quot;)|\b(part|buy|must|printer|in|at|on|by|above|through|extrude|cut|seat|clear|hold|round|mirror|channel|slab|circle)\b(?!:)|(\b\d+(?:\.\d+)?(?:\.\.\d+)?(?:\s?(?:mm|deg|N)\b)?)/g,(m,c,s,k,n)=>c?`<span class="c">${c}</span>`:s?`<span class="s">${s}</span>`:k?`<span class="k">${k}</span>`:n?`<span class="n">${n}</span>`:m);
+
+/* ---------- putting it together ---------- */
+const rebuild=()=>{const t=performance.now(),prev=M;M=model(P);if(!OLD){OLD=model(HEAD);for(const n of['clamp','latch'])upload(OLD[n])}
+  for(const n of NAMES)upload(M[n],OLD[n]);if(prev&&gl)for(const n of NAMES){gl.deleteBuffer(prev[n].vt);gl.deleteBuffer(prev[n].ve)}
+  S.ms=Math.max(1,performance.now()-t);$('#mass').textContent=`${(grams('clamp')+grams('latch')).toFixed(1)} g solid`;
+  $('[data-t=diff]').textContent='Changes '+changes().length;side();rest();draw()};
+const side=()=>{const n=pins.filter(p=>!p.done).length,c=changes().length;$('#fileSub').textContent=`${c} change${c===1?'':'s'}, ${n} note${n===1?'':'s'}`};
+const LABEL={clamp:'clamp',latch:'latch',insert:'insert',screw:'screw',pin:'pin'};
+$('#tree').innerHTML=Object.keys(LABEL).map(k=>`<li><button aria-pressed="true" data-p="${k}" title="Show or hide"><i data-part="${k}"></i>${LABEL[k]}<em>${k==='clamp'||k==='latch'?'print':'buy'}</em></button></li>`).join('');
+$$('#tree button').forEach(b=>b.onclick=()=>{const k=b.dataset.p,off=!S.hide.has(k);off?S.hide.add(k):S.hide.delete(k);b.setAttribute('aria-pressed',!off);draw()});
+$$('.other').forEach(b=>b.onclick=()=>say('Only the cable clip is in this mockup'));$('#fileOn').onclick=()=>tab('view');
+const stageUI=()=>{const v=S.tab==='view',n=$('#note');$('#tb').hidden=!v;$('#cut').hidden=!(v&&S.section);$('#ramp').hidden=!(S.tab==='try'&&S.trial==='pull');$('#rampMax').textContent=PETG+' MPa';
+  const T={try:{latch:['Open the latch','must clear hinge by 0.25 mm'],pull:['Pull on the cable','must hold 20 N at latch.lip, spare: 2'],desk:['Push it onto the desk','desk = '+P.desk+' mm']}[S.trial],build:S.plate==='clip'?['Plate 2 of 2','Each square is 10 mm']:['Plate 1 of 2','A fit test for the insert']}[S.tab];
+  n.hidden=!T;if(T)n.innerHTML=`<b>${T[0]}</b>${T[1]}`;$('#stage').style.height={view:356,code:206,try:392,build:372}[S.tab]+'px'};
+const tab=t=>{S.tab=t;S.hot=0;S.pin=0;$('#card').hidden=true;closePick();$$('[role=tab]').forEach(b=>{const on=b.id==='t-'+t;b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1});
+  if(t!=='view')S.explode=0;if(t==='build')plateLayers();rebuild();panels[t]();stageUI();
+  if(t==='try')trial(S.trial);else go(t==='build'?VIEWS[S.plate==='clip'?'plate':'coupon']():t==='code'?VIEWS.code():VIEWS.iso(),t==='view'?480:0);
+  if(t==='view')syncTools()};
+$$('[role=tab]').forEach((b,i,a)=>{b.onclick=()=>tab(b.id.slice(2));b.onkeydown=e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(d){const n=a[(i+d+4)%4];n.focus();n.click()}}});
+const syncTools=()=>$$('#tools button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t==='explode'?S.xp:S[b.dataset.t]));
+S.xp=false;
+const tool=(k,on)=>{if(on){S.pin=0;$('#card').hidden=true;go({})}
+  if(k==='explode'){S.xp=on;go(on?{...VIEWS.explode(),explode:1}:{...VIEWS.iso(),explode:0},620)}
+  else{S[k]=on;if(on&&k==='diff')S.dfm=false;if(on&&k==='dfm'){S.diff=false;S.dim=null;S.xp=true;go({...VIEWS.under(),explode:1})}
+   if(!on&&k==='dfm'){S.xp=false;go({...VIEWS.iso(),explode:0})}if(k==='section'){if(on)go({yaw:.36,pit:.22,explode:S.explode});closePick()}right()}
+  syncTools();draw()};
+$$('#tools button').forEach(b=>b.onclick=()=>tool(b.dataset.t,b.getAttribute('aria-pressed')!=='true'));
+$$('#views button').forEach(b=>b.onclick=()=>{S.xp=false;syncTools();go({...VIEWS[b.dataset.v](),explode:0})});
+$('#cutR').oninput=e=>{S.cut=+e.target.value;fill(e.target);draw()};
+let dn=null;
+cv.onpointerdown=e=>{dn={x:e.clientX,y:e.clientY,yaw:cam.yaw,pit:cam.pit,m:0};cv.setPointerCapture(e.pointerId);cv.classList.add('drag')};
+cv.onpointermove=e=>{if(dn){const dx=e.clientX-dn.x,dy=e.clientY-dn.y;if(Math.hypot(dx,dy)>3)dn.m=1;if(dn.m){if(anim){put({explode:anim.to.explode??S.explode,angle:anim.to.angle??S.angle});anim=null}cam.yaw=dn.yaw-dx*.009;cam.pit=Math.max(-1.45,Math.min(1.45,dn.pit+dy*.009));draw()}}
+  else if(S.tab==='view'&&!anim){const h=hit(e),id=h?h.id:0;cv.style.cursor=h?'pointer':'';if(id!==S.hot){S.hot=id;draw()}}};
+cv.onpointerup=e=>{cv.classList.remove('drag');const d=dn;dn=null;if(d&&!d.m&&S.tab==='view'){const h=hit(e);if(h)openPick(h);else{closePick();draw()}}};
+cv.onpointercancel=()=>{dn=null;cv.classList.remove('drag')};
+cv.onpointerleave=()=>{if(S.hot){S.hot=0;draw()}};
+cv.addEventListener('wheel',e=>{if(!e.ctrlKey&&document.activeElement!==cv)return;e.preventDefault();cam.h=Math.max(8,Math.min(90,cam.h*Math.exp(e.deltaY*.001)));draw()},{passive:false});
+cv.onkeydown=e=>{const k={ArrowLeft:['yaw',-.12],ArrowRight:['yaw',.12],ArrowUp:['pit',.1],ArrowDown:['pit',-.1],'+':['h',-3],'-':['h',3]}[e.key];if(k){e.preventDefault();cam[k[0]]+=k[1];cam.pit=Math.max(-1.45,Math.min(1.45,cam.pit));cam.h=Math.max(8,Math.min(90,cam.h));draw()}if(e.key==='Escape'){closePick();draw()}};
+$('#desk').insertAdjacentHTML('beforeend',Object.entries(THEMES).map(([k,t])=>`<button data-k="${k}" aria-pressed="false"><i style="background:${t.accent};border-color:${t.bg}"></i>${t.name}</button>`).join(''));
+$$('#desk button').forEach(b=>b.onclick=()=>setTheme(b.dataset.k));
+fill($('#cutR'));
+M=model(P);setTheme('gruvbox');rebuild();panels.view();stageUI();put(VIEWS.iso());openPin(1);
+if(!gl)say('This view needs WebGL, which is off in this browser');
+new ResizeObserver(draw).observe(cv);
+if(!calm){S.explode=.55;go({...VIEWS.iso(),explode:0},900)}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Parts — Vertically Integrated Agent-First CAD Studio Master Overview &amp; Feature Map</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--foreground, #e6edf3);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .wrap {
+    width: 100%;
+    max-width: 728px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Top nav bar */
+  .nav-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--card, #161b22);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: var(--radius, 10px);
+    padding: 10px 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--primary, #f97316);
+    color: var(--primary-foreground, #111);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 13px;
+  }
+  .brand-title {
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+  }
+  .brand-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .tab-btn {
+    appearance: none;
+    border: 1px solid var(--border, #2b323c);
+    background: var(--secondary, #1f2630);
+    color: var(--muted-foreground, #9da7b3);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .tab-btn:hover { color: var(--foreground, #fff); }
+  .tab-btn.active {
+    background: var(--primary, #f97316);
+    color: var(--primary-foreground, #111);
+    border-color: var(--primary, #f97316);
+  }
+
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+
+  .card {
+    background: var(--card, #161b22);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: var(--radius, 10px);
+    padding: 14px 16px;
+  }
+  .card-hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .card-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--foreground, #e6edf3);
+  }
+  .card-meta {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+
+  /* KPI Strip */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi {
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  .kpi-val {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--primary, #f97316);
+  }
+  .kpi-lbl {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+    margin-top: 2px;
+  }
+
+  /* Vertical Stack Layers */
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .layer {
+    display: grid;
+    grid-template-columns: 112px 1fr 136px;
+    gap: 10px;
+    align-items: center;
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-left: 3px solid var(--chart-1, #f97316);
+    border-radius: 7px;
+    padding: 8px 10px;
+  }
+  .layer.own { border-left-color: var(--success, #22c55e); }
+  .layer.shadow { border-left-color: var(--warning, #eab308); }
+  .layer.bridge { border-left-color: var(--info, #3b82f6); }
+  .layer-name {
+    font-weight: 700;
+    font-size: 12px;
+  }
+  .layer-crate {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    color: var(--muted-foreground, #8b949e);
+  }
+  .layer-desc {
+    font-size: 11.5px;
+    color: var(--foreground, #d0d7de);
+  }
+  .pill {
+    display: inline-block;
+    text-align: center;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 99px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    white-space: nowrap;
+  }
+  .pill-own { background: rgba(34, 197, 94, 0.16); color: var(--success, #4ade80); border: 1px solid rgba(34, 197, 94, 0.35); }
+  .pill-shadow { background: rgba(234, 179, 8, 0.16); color: var(--warning, #facc15); border: 1px solid rgba(234, 179, 8, 0.35); }
+  .pill-bridge { background: rgba(59, 130, 246, 0.16); color: var(--info, #60a5fa); border: 1px solid rgba(59, 130, 246, 0.35); }
+
+  /* Loop diagram */
+  .loop-flow {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .loop-step {
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: 8px;
+    padding: 8px;
+    position: relative;
+  }
+  .loop-num {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--primary, #f97316);
+  }
+  .loop-hd { font-weight: 700; font-size: 11.5px; margin: 2px 0; }
+  .loop-body { font-size: 10.5px; color: var(--muted-foreground, #9da7b3); }
+
+  /* Feature Map Grid */
+  .feat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .feat-box {
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: 8px;
+    padding: 11px 12px;
+  }
+  .feat-box-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .feat-box-title {
+    font-weight: 700;
+    font-size: 12.5px;
+    color: var(--primary, #f97316);
+  }
+  .feat-tag {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    color: var(--muted-foreground, #8b949e);
+  }
+  .feat-list {
+    margin: 0;
+    padding-left: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11.5px;
+  }
+  .feat-list li strong { color: var(--foreground, #f0f6fc); }
+
+  /* Diagnostics Grid */
+  .diag-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .diag {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  .diag-code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--destructive, #f87171);
+    background: rgba(248, 113, 113, 0.14);
+    padding: 1px 6px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .diag-code.warn {
+    color: var(--warning, #facc15);
+    background: rgba(250, 204, 21, 0.14);
+  }
+  .diag-txt { font-size: 11px; color: var(--muted-foreground, #c9d1d9); }
+
+  /* Tables */
+  .tbl-wrap { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border, #2b323c);
+    vertical-align: top;
+  }
+  th {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground, #8b949e);
+    background: var(--secondary, #1c222b);
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    background: var(--code-background, rgba(110, 118, 129, 0.2));
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  /* Roadmap */
+  .phases {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .phase {
+    display: grid;
+    grid-template-columns: 96px 1fr 175px;
+    gap: 10px;
+    background: var(--secondary, #1c222b);
+    border: 1px solid var(--border, #2b323c);
+    border-radius: 8px;
+    padding: 9px 11px;
+    align-items: start;
+  }
+  .phase-id {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 800;
+    font-size: 11.5px;
+    color: var(--primary, #f97316);
+  }
+  .phase-time {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #8b949e);
+    margin-top: 2px;
+  }
+  .phase-gate {
+    font-size: 11px;
+    background: rgba(34, 197, 94, 0.1);
+    border: 1px solid rgba(34, 197, 94, 0.28);
+    color: var(--success, #86efac);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  .phase-gate b { display: block; font-size: 10px; text-transform: uppercase; opacity: 0.85; margin-bottom: 2px; }
+
+  @media (max-width: 600px) {
+    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    .layer, .phase { grid-template-columns: 1fr; }
+    .loop-flow, .feat-grid, .diag-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-bar">
+    <div class="brand">
+      <div class="brand-mark">P</div>
+      <div>
+        <div class="brand-title">parts — Vertically Integrated Agent-First CAD Studio</div>
+        <div class="brand-sub">Unified Blueprint: Neon + Opus 5.6 + GPT-6.3 Astra · Rust + Rune + Omarchy · MIT/Apache-2.0</div>
+      </div>
+    </div>
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="stack">Vertical Stack</button>
+      <button class="tab-btn" data-tab="features">Feature Map</button>
+      <button class="tab-btn" data-tab="council">3-Model Council</button>
+      <button class="tab-btn" data-tab="roadmap">Build Phases</button>
+    </div>
+  </div>
+
+  <!-- TAB 1: VERTICAL STACK -->
+  <section class="panel active" id="tab-stack">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-val">5 crates</div>
+        <div class="kpi-lbl">Pure Rust workspace, 1 binary</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">0 AI lock-in</div>
+        <div class="kpi-lbl">BYO harness: CLI + skill + MCP</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">1 renderer</div>
+        <div class="kpi-lbl">Shared Rune wgpu desktop + PNG</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val">MIT / Apache</div>
+        <div class="kpi-lbl">Clean-room (zero GPL/Tables fork)</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">7-Layer Vertical Integration Architecture</div>
+        <div class="card-meta">Own every seam day 1 · replace bridges in shadow</div>
+      </div>
+      <div class="stack">
+        <div class="layer own">
+          <div><div class="layer-name">7. Studio UI</div><div class="layer-crate">parts (Rune)</div></div>
+          <div class="layer-desc">Calm review desk (View / Code / Try It / Build It), shared <code>wgpu</code> <code>Compositor</code> + <code>El::effect</code>, Omarchy live theme, live file watch, sliders, 3D pins, spatial diffs.</div>
+          <span class="pill pill-own">OWN DAY 1</span>
+        </div>
+        <div class="layer own">
+          <div><div class="layer-name">6. Agent Surface</div><div class="layer-crate">parts cli / mcp</div></div>
+          <div class="layer-desc"><code>check</code>, <code>diff</code>, <code>render --changes</code>, <code>notes</code>, <code>inspect</code>, <code>calibrate</code>, <code>try</code>, <code>build</code>, <code>skill --install</code>, optional <code>mcp</code>. Exit 1 on errors.</div>
+          <span class="pill pill-own">OWN DAY 1</span>
+        </div>
+        <div class="layer own">
+          <div><div class="layer-name">5. DSL &amp; Sidecars</div><div class="layer-crate">parts-lang</div></div>
+          <div class="layer-desc">Typed declarative <code>.parts</code> DSL (units, named faces <code>clamp.bore</code>, <code>buy</code> SKU refs, inline <code>must</code> assertions) + TOML sidecars (<code>.view.toml</code>, <code>.build.toml</code>, <code>.parts.toml</code>).</div>
+          <span class="pill pill-own">OWN DAY 1</span>
+        </div>
+        <div class="layer own">
+          <div><div class="layer-name">4. Proof &amp; Fit</div><div class="layer-crate">parts-check</div></div>
+          <div class="layer-desc">Calibrated <code>#FIT!</code> (drawn vs printed currency), <code>Vertical/Horizontal/Angled</code> bore metrology, BVH <code>#CLASH!</code>, walls, overhangs, layer contours, insertion retention.</div>
+          <span class="pill pill-own">OWN DAY 1</span>
+        </div>
+        <div class="layer shadow">
+          <div><div class="layer-name">3. B-Rep Kernel</div><div class="layer-crate">parts-geom</div></div>
+          <div class="layer-desc">Own narrow analytic kernel (planes, cylinders, cones, spheres, tori + 2D axis booleans + constant fillets + face lineage) running in <b>shadow</b> beside <code>springrep</code> until parity.</div>
+          <span class="pill pill-shadow">SHADOW → OWN</span>
+        </div>
+        <div class="layer shadow">
+          <div><div class="layer-name">2. Try It Physics</div><div class="layer-crate">parts-sim</div></div>
+          <div class="layer-desc">Closed-form joint sweeps, insertion paths, tipping &amp; XPBD first; layer-aligned H8 voxel linear-elastic FEM later. Optional MuJoCo/CalculiX cross-checks.</div>
+          <span class="pill pill-shadow">NARROW → OWN</span>
+        </div>
+        <div class="layer bridge">
+          <div><div class="layer-name">1. Build &amp; Slice</div><div class="layer-crate">parts-build</div></div>
+          <div class="layer-desc">Own 3MF writer, STEP AP214/242 exporter, plate layout, BOM &amp; step guide day 1. Hand 3MF to headless <b>OrcaSlicer</b> for G-code (don't rebuild slicing early).</div>
+          <span class="pill pill-bridge">OWN 3MF · BRIDGE</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">Closed BYO-Harness Review Loop</div>
+        <div class="card-meta">Claude Code · OpenCode · Codex · T3 Code</div>
+      </div>
+      <div class="loop-flow">
+        <div class="loop-step">
+          <div class="loop-num">01 · EDIT</div>
+          <div class="loop-hd">Agent writes</div>
+          <div class="loop-body">Edits <code>clip.parts</code> in place. Last good solid stays rendered if syntax breaks.</div>
+        </div>
+        <div class="loop-step">
+          <div class="loop-num">02 · PROVE</div>
+          <div class="loop-hd"><code>parts check</code></div>
+          <div class="loop-body">Deterministic <code>#FIT!</code>, <code>#CLASH!</code>, wall &amp; <code>must</code> gates. Exit 1 on fail.</div>
+        </div>
+        <div class="loop-step">
+          <div class="loop-num">03 · SEE</div>
+          <div class="loop-hd"><code>render --changes</code></div>
+          <div class="loop-body">Headless Rune GPU renders annotated quad + green/red 3D diff PNG.</div>
+        </div>
+        <div class="loop-step">
+          <div class="loop-num">04 · PIN</div>
+          <div class="loop-hd">Human reviews</div>
+          <div class="loop-body">Scrubs diff, tries sliders, pins notes to named faces (<code>clamp.bore</code>).</div>
+        </div>
+        <div class="loop-step">
+          <div class="loop-num">05 · SHIP</div>
+          <div class="loop-hd"><code>parts build</code></div>
+          <div class="loop-body">Exports verified 3MF/STEP + BOM + OrcaSlicer plates + optional Abundance kit.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: FEATURE MAP -->
+  <section class="panel" id="tab-features">
+    <div class="feat-grid">
+      <div class="feat-box">
+        <div class="feat-box-hd">
+          <div class="feat-box-title">1. View Tab (Review Desk)</div>
+          <div class="feat-tag">Key: 1</div>
+        </div>
+        <ul class="feat-list">
+          <li><strong>Native <code>wgpu</code> viewport:</strong> PBR + analytic CAD edge lines + depth-buffered face picking (no WebGL/Three.js).</li>
+          <li><strong>Spatial PR diff:</strong> Green added / red removed / amber shifted bores + plain-English delta summary.</li>
+          <li><strong>Named-face pins:</strong> Click face → pin note to <code>clamp.bore</code> (survives rebuilds); copy face name in 1 click.</li>
+          <li><strong>Sliders try, Keep writes:</strong> Instant ephemeral preview via <code>rune-knobs</code>; <code>Keep</code> edits 1 number in source.</li>
+          <li><strong>Last-good fallback:</strong> Broken agent edit shows inline error banner without blanking the 3D solid.</li>
+          <li><strong>Metrology tools:</strong> Hatched section plane, explode slider, bore/wall caliper, red overlap highlight.</li>
+        </ul>
+      </div>
+
+      <div class="feat-box">
+        <div class="feat-box-hd">
+          <div class="feat-box-title">2. Code Tab (Read-Only + Diff)</div>
+          <div class="feat-tag">Key: 2</div>
+        </div>
+        <ul class="feat-list">
+          <li><strong>Read-only by default:</strong> Zero IDE bloat; single <code>Open in $EDITOR</code> escape hatch.</li>
+          <li><strong>Code ↔ 3D highlight:</strong> Hovering any feature or diff hunk lights its exact faces in the viewport.</li>
+          <li><strong>Inline <code>must</code> proofs:</strong> Requirements live in source so an agent cannot silently delete a spec.</li>
+          <li><strong>Git hunk scrubber:</strong> Step through every agent commit/iteration with pass/fail badge.</li>
+          <li><strong>Multi-frontend intake:</strong> Native <code>.parts</code> DSL + Partdown 2 importer + raw STEP/3MF viewer mode.</li>
+        </ul>
+      </div>
+
+      <div class="feat-box">
+        <div class="feat-box-hd">
+          <div class="feat-box-title">3. Try It Tab (Proof Bench)</div>
+          <div class="feat-tag">Key: 3</div>
+        </div>
+        <ul class="feat-list">
+          <li><strong>Calibrated bore metrology:</strong> Printer × nozzle × material × bore axis (<code>Vertical</code> / <code>Horizontal</code> / <code>Angled</code>).</li>
+          <li><strong><code>parts calibrate</code> coupon:</strong> Prints a 5-min test strip and records real shop offsets.</li>
+          <li><strong>DFM heatmap:</strong> Per-face overhangs &gt;45°, thin walls, bridges, bed contact, layer-contour islands.</li>
+          <li><strong>Kinematic motion:</strong> Hinge/latch sweeps, insertion path clearance, tipping stability checks.</li>
+          <li><strong>Honest stress sanity:</strong> Beam / layer-aligned H8 voxel FEM with explicit FDM Z-delamination warning.</li>
+        </ul>
+      </div>
+
+      <div class="feat-box">
+        <div class="feat-box-hd">
+          <div class="feat-box-title">4. Build It Tab (Fabricate)</div>
+          <div class="feat-tag">Key: 4</div>
+        </div>
+        <ul class="feat-list">
+          <li><strong>Multi-plate bed layout:</strong> Part orientation, exclusion zones, layer scrubber, OrcaSlicer grams &amp; time.</li>
+          <li><strong>Open Hardware Pack BOM:</strong> Versioned SKU cutouts, tolerances, and mating frames (offline-first).</li>
+          <li><strong>Animated step guide:</strong> Markdown steps tied to camera keyframes + highlighted fasteners.</li>
+          <li><strong>1-click exports:</strong> Validated STEP AP214/242, multi-plate 3MF, STL, DXF, 1:1 PDF templates.</li>
+          <li><strong>Optional DIYMapper / Abundance hook:</strong> Live global SKU stock/prices &amp; 1-click verified kit fulfillment.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">Hard Physical Diagnostics ("Unknown Never Becomes Pass")</div>
+        <div class="card-meta">CAD equivalents of Tables' #CUR!</div>
+      </div>
+      <div class="diag-grid">
+        <div class="diag"><span class="diag-code">#FIT!</span><div class="diag-txt">Drawn size ≠ printed size; bore/shaft gap outside calibrated interval.</div></div>
+        <div class="diag"><span class="diag-code">#CAL!</span><div class="diag-txt">Missing calibration coupon for printer + material + bore axis.</div></div>
+        <div class="diag"><span class="diag-code">#UNIT!</span><div class="diag-txt">Incompatible physical units (mm vs in, N vs MPa, radial vs diametral).</div></div>
+        <div class="diag"><span class="diag-code">#REF!</span><div class="diag-txt">Missing or ambiguous semantic face reference after upstream edit.</div></div>
+        <div class="diag"><span class="diag-code">#CLASH!</span><div class="diag-txt">Unintended solid-to-solid interference volume (mm³) or swept collision.</div></div>
+        <div class="diag"><span class="diag-code">#WALL!</span><div class="diag-txt">Wall thickness below 2× nozzle width or minimum process rule.</div></div>
+        <div class="diag"><span class="diag-code warn">#RETAIN!</span><div class="diag-txt">Hardware insertion path blocked or part retention unproven.</div></div>
+        <div class="diag"><span class="diag-code warn">#APPROX!</span><div class="diag-txt">Exact B-rep requested where geometry exceeded analytic kernel subset.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 3-MODEL COUNCIL -->
+  <section class="panel" id="tab-council">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">Independent Review Matrix: Opus 5.6 vs. GPT-6.3 Astra vs. Neon</div>
+        <div class="card-meta">Strong alignment on architecture · crisp calls on tradeoffs</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Decision</th>
+              <th>Claude Opus 5.6</th>
+              <th>GPT-6.3 Astra</th>
+              <th>Unified Call</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Name &amp; License</b></td>
+              <td><code>parts</code> (crate <code>parts-cli</code>, free today); <b>MIT OR Apache-2.0</b></td>
+              <td><code>partmill</code>; <b>Apache-2.0</b></td>
+              <td><b><code>parts</code></b> (matches <code>tables</code>), <b>MIT OR Apache-2.0</b></td>
+            </tr>
+            <tr>
+              <td><b>Fork <code>tables</code>?</b></td>
+              <td><b>NO</b> — upstream has no license; reuse only your own <code>omarchy.rs</code>, <code>palette.rs</code>, <code>cli/render.rs</code></td>
+              <td>Mirror Omarchy pattern with independently written code</td>
+              <td><b>Clean-room repo from scratch</b> (zero license taint)</td>
+            </tr>
+            <tr>
+              <td><b>Vertical Kernel</b></td>
+              <td>Start on <code>springrep</code>, run narrow analytic kernel (5 quadrics + 2D axis booleans) in <b>shadow</b> until 0 disagreements</td>
+              <td>Build restricted analytic solid kernel day 1, delegate unsupported ops to <code>springrep</code> behind versioned trait</td>
+              <td><b>Own <code>parts-geom</code> trait day 1</b>: ship fast on <code>springrep</code>, run own analytic kernel in shadow &amp; flip class-by-class</td>
+            </tr>
+            <tr>
+              <td><b>Language / Input</b></td>
+              <td>Own <code>.parts</code> DSL (&lt;2k token grammar) + inline <code>must</code> + Partdown 2; STEP view/check for <code>build123d</code> (no embedded Python)</td>
+              <td>Own typed declarative <code>.mill</code> DSL + content-hashed feature graph + optional <code>PartUp</code> importer</td>
+              <td><b>Own small <code>.parts</code> DSL</b> + Partdown 2 + raw STEP/3MF review mode; <b>keep Phase 1 kill-gate vs <code>build123d</code></b></td>
+            </tr>
+            <tr>
+              <td><b>Signature Invariant</b></td>
+              <td><code>#FIT!</code> — drawn vs printed size as two currencies, calibration as dated exchange rate</td>
+              <td>10 diagnostics (<code>#UNIT!</code>, <code>#FIT!</code>, <code>#CAL!</code>, <code>#CLASH!</code>, <code>#WALL!</code>, <code>#RETAIN!</code>, <code>#APPROX!</code>) — "unknown ≠ pass"</td>
+              <td><b>Adopt Astra's full diagnostic codes</b> framed around Opus's <code>#FIT!</code> currency mental model</td>
+            </tr>
+            <tr>
+              <td><b>Try It &amp; Slicing</b></td>
+              <td>Closed-form motion + layer-aligned FEA later; <b>don't build G-code</b> (hand 3MF to OrcaSlicer)</td>
+              <td>Kinematic sweeps + XPBD + H8 voxel FEM; own 3MF/contours day 1, bridge OrcaSlicer until validated</td>
+              <td><b>Own 3MF + layer analysis + narrow motion early</b>; bridge OrcaSlicer for G-code indefinitely</td>
+            </tr>
+            <tr>
+              <td><b>Rune GPU Seam</b></td>
+              <td>Flagged risk: <code>rune-gpu</code> has depth formats, but no Rune example uses depth yet → prove in Phase 0</td>
+              <td>Verified in pinned local Rune checkout: <code>Gpu::try_from_wgpu</code>, <code>App::with_gpu</code>, <code>Compositor</code> enable zero-copy shared device</td>
+              <td><b>Phase 0 = 2-week Rune depth-buffered 3D viewport + headless PNG spike</b> on ThinkPad first</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: BUILD PHASES -->
+  <section class="panel" id="tab-roadmap">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">Object-Driven Vertical Delivery Plan (No Multi-Year Kernel Stall)</div>
+        <div class="card-meta">Every phase proves itself on a real printed object</div>
+      </div>
+      <div class="phases">
+        <div class="phase">
+          <div><div class="phase-id">PHASE 0</div><div class="phase-time">Weeks 1–2</div></div>
+          <div><b>Rune 3D Viewport Spike:</b> Embed depth-buffered <code>wgpu</code> solid pass via <code>App::with_gpu</code> + <code>Compositor</code> + <code>El::effect</code>, load STEP/3MF, face picking, Omarchy live theme, headless PNG via <code>rune::render::Offscreen</code>.</div>
+          <div class="phase-gate"><b>Exit Gate</b>60/120 fps on ThinkPad + identical desktop &amp; headless PNG</div>
+        </div>
+        <div class="phase">
+          <div><div class="phase-id">PHASE 1 · v0.1</div><div class="phase-time">Weeks 3–8</div></div>
+          <div><b>Bearing Block + Review Desk:</b> Own <code>.parts</code> DSL (backed by <code>springrep</code>), named faces, <code>View</code> &amp; <code>Code</code> tabs, 3D spatial diff, named-face pins (<code>parts notes</code>), sliders + Keep, <code>parts check</code>, <code>render --changes</code>, <code>skill --install</code>, STEP/3MF export.</div>
+          <div class="phase-gate"><b>Kill Gate</b>Agents beat <code>build123d</code> on ~50 create-and-edit tasks (else drop DSL, keep STEP/Partdown reviewer)</div>
+        </div>
+        <div class="phase">
+          <div><div class="phase-id">PHASE 2 · v0.2</div><div class="phase-time">Months 2–4</div></div>
+          <div><b>Enclosure + Physical Proof:</b> <code>parts calibrate</code> coupon, full <code>#FIT!</code>/<code>#CAL!</code>/<code>#CLASH!</code>/<code>#WALL!</code> diagnostics, layer contour &amp; overhang analysis, <code>Try It</code> kinematic sweeps &amp; tipping, <code>Build It</code> 3MF plates + OrcaSlicer + open Hardware Pack BOM (DIYMapper hook).</div>
+          <div class="phase-gate"><b>Physical Gate</b>20 real printed parts with bought hardware fit first try</div>
+        </div>
+        <div class="phase">
+          <div><div class="phase-id">PHASE 3 · v0.5</div><div class="phase-time">Months 5–9</div></div>
+          <div><b>Articulated Mechanism + Shadow Kernel:</b> Build own analytic B-rep core (5 quadrics + 2D axis booleans + constant fillets) running in <b>shadow</b> beside <code>springrep</code>; add XPBD + layer-aligned H8 voxel FEM calibrated against real break tests.</div>
+          <div class="phase-gate"><b>Shadow Gate</b>Zero geometric/STEP disagreements vs <code>springrep</code> + OCCT reimport across corpus</div>
+        </div>
+        <div class="phase">
+          <div><div class="phase-id">PHASE 4 · v1.0</div><div class="phase-time">Months 10–18</div></div>
+          <div><b>Full Vertical Ownership:</b> Flip own pure-Rust kernel to default (<code>springrep</code> optional fallback), expand STEP AP242, add CNC 3-axis accessibility &amp; sheet-metal flat patterns, optional Abundance verified kit checkout bridge.</div>
+          <div class="phase-gate"><b>Vertical Gate</b>Zero borrowed geometry on default printed-parts path</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">File &amp; Crate Contract</div>
+        <div class="card-meta">Clean 5-crate Cargo workspace</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Workspace / On-Disk File</th><th>Owns</th></tr></thead>
+          <tbody>
+            <tr><td><code>crates/parts-geom</code></td><td>Stable face-lineage B-rep trait, own analytic solid kernel + shadow verifier against <code>springrep</code>, STEP/3MF/STL I/O</td></tr>
+            <tr><td><code>crates/parts-lang</code></td><td>Typed <code>.parts</code> parser/compiler (&lt;2k-token grammar), <code>must</code> proofs, incremental content-hashed feature graph, Partdown 2 front-end</td></tr>
+            <tr><td><code>crates/parts-check</code></td><td><code>#FIT!</code>/<code>#CAL!</code>/<code>#CLASH!</code>/<code>#WALL!</code>/<code>#RETAIN!</code> diagnostics, layer contours, BVH interference, kinematic sweeps &amp; H8 voxel FEM</td></tr>
+            <tr><td><code>crates/parts-view</code></td><td>Shared <code>wgpu</code> PBR + analytic-edge + spatial-diff + DFM-heatmap renderer for both Rune <code>Compositor</code> and headless PNG</td></tr>
+            <tr><td><code>crates/parts</code></td><td>Single binary: Rune 4-tab desktop app, Omarchy live theme, <code>toml_edit</code> sidecars, CLI, <code>skill --install</code>, optional <code>mcp</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  const btns = document.querySelectorAll('.tab-btn');
+  const panels = document.querySelectorAll('.panel');
+  btns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      btns.forEach(b => b.classList.remove('active'));
+      panels.forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+</script>
+</body>
+</html>
