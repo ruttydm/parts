@@ -25,6 +25,7 @@ pub enum ModelKind {
     CableClip,
     ElectronicsEnclosure,
     GearedLatch,
+    ServoBracket,
     Declarative,
     External(PathBuf),
 }
@@ -234,6 +235,48 @@ build geared_latch {
 }
 "#;
 
+const SAMPLE_SERVO_BRACKET: &str = r#"parts 1
+
+# Precision CNC 6061-T6 + 5052-H32 Sheet-Metal + Trimmed-NURBS Servo Bracket (v1.0 Flagship)
+name     = "Precision CNC Servo Bracket"
+model    = "servo_bracket"
+printer  = "3-Axis CNC + Press Brake + PA12-CF"
+material = "6061-T6 Aluminum"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric engineering dimensions (live sliders; Keep surgically rewrites one token)
+param base_length    = 84.0 mm in 72.0..120.0 step 1.0  "Base length"
+param base_width     = 56.0 mm in 48.0..80.0  step 1.0  "Base width"
+param base_thickness = 14.0 mm in 10.0..24.0  step 1.0  "Base thickness"
+param bore_d         = 20.0 mm in 16.0..26.0  step 0.05 "H7/g6 bearing bore Ø"
+param pocket_depth   = 6.0 mm  in 3.0..10.0   step 0.5  "CNC pocket depth"
+param pocket_r       = 4.0 mm  in 2.0..5.5    step 0.5  "Pocket corner R"
+param sheet_t        = 2.0 mm  in 1.2..3.5    step 0.2  "5052-H32 sheet thickness"
+param bend_r         = 2.5 mm  in 1.5..5.0    step 0.5  "Inside bend radius"
+param rib_r_start    = 1.5 mm  in 1.0..3.5    step 0.25 "Rib fillet start R"
+param rib_r_end      = 4.0 mm  in 1.5..5.0    step 0.25 "Rib fillet end R"
+param port_d         = 10.0 mm in 6.0..16.0   step 0.5  "NURBS cable port Ø"
+
+# Off-the-shelf hardware (exact solids + BOM costing)
+buy bearing = "skf/608-2rs"  x 1 @ 3.80 "Precision Sealed Servo Bearing (Ø20 g6)"
+buy bolts   = "din912/m4x12" x 4 @ 0.18 "M4×12 12.9 Socket Head Cap Screw"
+
+# Inline physical & manufacturing proofs (checked by `parts check` & exported as AP242 PMI)
+must watertight(cnc_base, sheet_gusset, nurbs_shroud)
+must no_clash(cnc_base, sheet_gusset, nurbs_shroud, bearing, bolts)
+must fit(bearing in cnc_base.bearing_bore, gap: 0.00..0.04 mm)
+must wall >= 2.0 mm
+must hold 120 N radial on cnc_base.bearing_bore, safety_factor: 2.5
+
+build servo_bracket {
+  step "Ream Ø20 H7 bearing bore"  machine cnc_base.bearing_bore   tool: "Ø20 H7 carbide reamer"
+  step "Bend 5052-H32 L-gusset"    bend    sheet_gusset.bend_line  tool: "R2.5 V-die press brake"
+  step "Press servo bearing"       install bearing into cnc_base.bearing_bore tool: "arbor press"
+  step "Fasten gusset & base"      fasten  bolts   into sheet_gusset.flange_top tool: "3 mm hex key"
+}
+"#;
+
 pub fn sample_bearing_block_source() -> &'static str {
     SAMPLE_BEARING_BLOCK
 }
@@ -281,6 +324,14 @@ pub(crate) fn parse_parts_inner(
                 ModelKind::ElectronicsEnclosure
             }
             Some(ref m) if m == "geared_latch" || m == "geared-latch" => ModelKind::GearedLatch,
+            Some(ref m)
+                if m == "servo_bracket"
+                    || m == "servo-bracket"
+                    || m == "cnc-bracket"
+                    || m == "cnc_bracket" =>
+            {
+                ModelKind::ServoBracket
+            }
             Some(other) => {
                 let p = other.strip_prefix("external:").unwrap_or(&other);
                 let pb = PathBuf::from(p);
@@ -294,7 +345,9 @@ pub(crate) fn parse_parts_inner(
             }
             None => {
                 let lower_t = title.to_ascii_lowercase();
-                if lower_t.contains("geared") || lower_t.contains("latch") {
+                if lower_t.contains("servo") || lower_t.contains("cnc") {
+                    ModelKind::ServoBracket
+                } else if lower_t.contains("geared") || lower_t.contains("latch") {
                     ModelKind::GearedLatch
                 } else if lower_t.contains("enclosure") || lower_t.contains("esp32") {
                     ModelKind::ElectronicsEnclosure
@@ -330,6 +383,9 @@ pub(crate) fn parse_parts_inner(
         }
         ModelKind::GearedLatch => {
             populate_geared_latch_source_lines(&prog, &mut face_source_lines);
+        }
+        ModelKind::ServoBracket => {
+            populate_servo_bracket_source_lines(&prog, &mut face_source_lines);
         }
         ModelKind::External(_) => {}
     }
@@ -531,6 +587,67 @@ fn populate_geared_latch_source_lines(
         map.insert("screw_r".into(), l);
         map.insert("screw_r.head".into(), l);
         map.insert("screw_r.shank".into(), l);
+    }
+}
+
+fn populate_servo_bracket_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "base_length") {
+        map.insert("cnc_base".into(), l);
+        map.insert("cnc_base.outer".into(), l);
+    }
+    if let Some(l) = param_line(prog, "base_thickness").or_else(|| param_line(prog, "base_width")) {
+        map.insert("cnc_base.top".into(), l);
+        map.insert("cnc_base.bottom".into(), l);
+    }
+    if let Some(l) = param_line(prog, "bore_d") {
+        map.insert("cnc_base.bearing_bore".into(), l);
+        map.insert("cnc_base.bearing_chamfer".into(), l);
+    }
+    if let Some(l) = param_line(prog, "pocket_depth").or_else(|| param_line(prog, "pocket_r")) {
+        map.insert("cnc_base.pocket_left".into(), l);
+        map.insert("cnc_base.pocket_right".into(), l);
+    }
+    if let Some(l) = param_line(prog, "rib_r_start").or_else(|| param_line(prog, "rib_r_end")) {
+        map.insert("cnc_base.rib_fillet".into(), l);
+        map.insert("cnc_base.rib".into(), l);
+    }
+    if let Some(l) = param_line(prog, "sheet_t") {
+        map.insert("sheet_gusset".into(), l);
+        map.insert("sheet_gusset.flange_top".into(), l);
+        map.insert("sheet_gusset.flange_bottom".into(), l);
+        map.insert("sheet_gusset.wall_front".into(), l);
+        map.insert("sheet_gusset.wall_back".into(), l);
+        map.insert("sheet_gusset.hole".into(), l);
+        map.insert("sheet_gusset.edge".into(), l);
+    }
+    if let Some(l) = param_line(prog, "bend_r").or_else(|| param_line(prog, "sheet_t")) {
+        map.insert("sheet_gusset.bend_line".into(), l);
+        map.insert("sheet_gusset.bend_outer".into(), l);
+    }
+    if let Some(l) = param_line(prog, "port_d") {
+        map.insert("nurbs_shroud".into(), l);
+        map.insert("nurbs_shroud.skin".into(), l);
+        map.insert("nurbs_shroud.inner_skin".into(), l);
+        map.insert("nurbs_shroud.rim".into(), l);
+        map.insert("nurbs_shroud.port".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "bearing") {
+        map.insert("bearing".into(), l);
+        map.insert("bearing.outer_race".into(), l);
+        map.insert("bearing.inner_race".into(), l);
+        map.insert("bearing.seal_top".into(), l);
+        map.insert("bearing.seal_bottom".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "bolts") {
+        for tag in ["fl", "fr", "rl", "rr"] {
+            map.insert(format!("cnc_base.mount_{tag}"), l);
+            map.insert(format!("bolt_{tag}"), l);
+            map.insert(format!("bolt_{tag}.head"), l);
+            map.insert(format!("bolt_{tag}.shank"), l);
+        }
     }
 }
 
@@ -747,6 +864,35 @@ fn default_pins_for(model_path: &Path) -> SidecarView {
                 },
             ],
         }
+    } else if lower.contains("servo") || lower.contains("cnc-bracket") {
+        SidecarView {
+            camera_yaw: Some(0.72),
+            camera_pitch: Some(0.42),
+            camera_distance: Some(142.0),
+            pins: vec![
+                ReviewPin {
+                    id: "pin-1".into(),
+                    face: "cnc_base.bearing_bore".into(),
+                    author: "Rutger".into(),
+                    text: "Verify Ø20.00 H7/g6 bearing bore (+0.021 / 0.000 mm, Ra 0.8 um, perpendicularity 0.02 mm to Datum A).".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-2".into(),
+                    face: "sheet_gusset.bend_line".into(),
+                    author: "Rutger".into(),
+                    text: "Confirm 2.0 mm 5052-H32 90 deg bend (R2.5 inside radius, K=0.40) clears rear M4 SHCS heads with relief notches.".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-3".into(),
+                    face: "nurbs_shroud.port".into(),
+                    author: "Rutger".into(),
+                    text: "Check trimmed-NURBS lofted cable shroud Ø10 mm pass-through cutout clears servo harness smoothly.".into(),
+                    resolved: false,
+                },
+            ],
+        }
     } else {
         SidecarView::default()
     }
@@ -878,6 +1024,10 @@ pub fn build_scene_for_doc(
             latch_deg,
             Some(&baseline),
         )),
+        ModelKind::ServoBracket => {
+            let sp = servo_bracket_params_from_map(&merged);
+            Ok(parts_geom::build_servo_bracket(&sp))
+        }
         ModelKind::Declarative => {
             let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
             let prog = ast::parse_program(&doc.source, is_pd)?;
@@ -888,8 +1038,52 @@ pub fn build_scene_for_doc(
     }
 }
 
+pub fn servo_bracket_params_from_map(
+    params: &BTreeMap<String, f32>,
+) -> parts_geom::ServoBracketParams {
+    let d = parts_geom::ServoBracketParams::default();
+    let get = |k: &str, fallback: f32| params.get(k).copied().unwrap_or(fallback);
+    parts_geom::ServoBracketParams {
+        base_length_mm: get("base_length", d.base_length_mm).clamp(72.0, 120.0),
+        base_width_mm: get("base_width", d.base_width_mm).clamp(48.0, 80.0),
+        base_thickness_mm: get("base_thickness", d.base_thickness_mm).clamp(10.0, 24.0),
+        bore_diameter_mm: get("bore_d", d.bore_diameter_mm).clamp(16.0, 26.0),
+        pocket_depth_mm: get("pocket_depth", d.pocket_depth_mm).clamp(3.0, 10.0),
+        pocket_corner_r_mm: get("pocket_r", d.pocket_corner_r_mm).clamp(2.0, 5.5),
+        sheet_thickness_mm: get("sheet_t", d.sheet_thickness_mm).clamp(1.2, 3.5),
+        bend_radius_mm: get("bend_r", d.bend_radius_mm).clamp(1.5, 5.0),
+        rib_fillet_r_start_mm: get("rib_r_start", d.rib_fillet_r_start_mm).clamp(1.0, 3.5),
+        rib_fillet_r_end_mm: get("rib_r_end", d.rib_fillet_r_end_mm).clamp(1.5, 5.0),
+        shroud_port_d_mm: get("port_d", d.shroud_port_d_mm).clamp(6.0, 16.0),
+    }
+}
+
 pub fn sample_geared_latch_source() -> &'static str {
     SAMPLE_GEARED_LATCH
+}
+
+pub fn sample_servo_bracket_source() -> &'static str {
+    SAMPLE_SERVO_BRACKET
+}
+
+/// Built-in sample lookup by name or alias (e.g. `"servo-bracket"`, `"cnc-bracket"`).
+pub fn builtin_sample_source(name: &str) -> Option<&'static str> {
+    let key = name
+        .trim()
+        .to_ascii_lowercase()
+        .strip_suffix(".parts")
+        .unwrap_or(&name.trim().to_ascii_lowercase())
+        .to_string();
+    match key.as_str() {
+        "bearing-block" | "bearing_block" => Some(SAMPLE_BEARING_BLOCK),
+        "cable-clip" | "cable_clip" => Some(SAMPLE_CABLE_CLIP),
+        "electronics-enclosure" | "electronics_enclosure" => Some(SAMPLE_ELECTRONICS_ENCLOSURE),
+        "geared-latch" | "geared_latch" => Some(SAMPLE_GEARED_LATCH),
+        "servo-bracket" | "servo_bracket" | "cnc-bracket" | "cnc_bracket" => {
+            Some(SAMPLE_SERVO_BRACKET)
+        }
+        _ => None,
+    }
 }
 
 fn toml_f32(item: &Item) -> Option<f32> {
@@ -1421,6 +1615,30 @@ must wall >= 1.6 mm
         assert_eq!(g_default.pins.len(), 2);
         assert_eq!(g_default.pins[0].face, "cam.hook");
         assert_eq!(g_default.pins[1].face, "body.pawl");
+
+        let s_path = samples_dir.join("servo-bracket.parts");
+        let s_src = fs::read_to_string(&s_path).expect("read servo-bracket.parts");
+        assert_eq!(s_src.trim_end(), sample_servo_bracket_source().trim_end());
+        let s_doc = parse_parts(&s_src, Some(&s_path)).expect("parse servo-bracket.parts");
+        assert_eq!(s_doc.model_kind, ModelKind::ServoBracket);
+        assert_eq!(s_doc.params.len(), 11);
+        assert_eq!(s_doc.bought.len(), 2);
+        assert_eq!(s_doc.must_rules.len(), 5);
+        assert!(s_doc.unit_errors.is_empty());
+        assert_eq!(
+            builtin_sample_source("servo-bracket"),
+            Some(sample_servo_bracket_source())
+        );
+        assert_eq!(
+            builtin_sample_source("cnc-bracket"),
+            Some(sample_servo_bracket_source())
+        );
+        let s_mesh = build_scene_for_doc(&s_doc, &BTreeMap::new(), 0.0).expect("build servo");
+        assert!(s_mesh.watertight);
+        assert_eq!(s_mesh.parts.len(), 8);
+        let s_sidecar = load_sidecar(&s_path);
+        assert_eq!(s_sidecar.pins.len(), 3);
+        assert_eq!(s_sidecar.pins[0].face, "cnc_base.bearing_bore");
     }
 
     #[test]

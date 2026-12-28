@@ -2,6 +2,7 @@
 
 pub mod bom;
 pub mod dispatch;
+pub mod dxf;
 pub mod gcode;
 pub mod guide;
 pub mod infill;
@@ -10,14 +11,22 @@ pub mod orient;
 pub mod plate;
 pub mod provider;
 pub mod purge;
+pub mod sheet_metal;
 pub mod slicer;
 pub mod toolpath;
 pub mod tree_support;
+pub mod urdf;
 
 pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
 pub use dispatch::{
     DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
     dispatch_gcode,
+};
+pub use dxf::{
+    A4_LONG_MM, A4_MARGIN_MM, A4_PRINTABLE_LONG_MM, A4_PRINTABLE_SHORT_MM, A4_SHORT_MM,
+    DxfVerification, PT_PER_MM, PdfOrientation, PdfTileLayout, compute_pdf_tile_layout,
+    export_cut_template_pdf, export_flat_pattern_dxf, parse_and_verify_dxf,
+    write_cut_template_pdf, write_flat_pattern_dxf,
 };
 pub use gcode::{
     PrinterFlavor, SeamStyle, SliceOptions, SlicedBuild, SupportStyle, slice_layer_preview,
@@ -43,12 +52,23 @@ pub use purge::{
     FLUSH_WASTE_PER_SWAP_G, PURGE_TOWER_SIZE_MM, PurgeReport, assign_part_tools,
     detect_tool_count, place_purge_tower,
 };
+pub use sheet_metal::{
+    BendDirection, DfmSeverity, FlangeEdge, FlatBendLine, FlatHole, SheetDfmFinding, SheetFlange,
+    SheetHole, SheetMaterial, SheetPartSpec, SheetUnfoldReport, bend_allowance_mm,
+    bend_deduction_mm, default_sheet_spec_for_scene, neutral_axis_radius_mm, outside_setback_mm,
+    unfold_sheet_metal,
+};
 pub use slicer::{AnalyticArcCircle, SlicedLoop, SlicedPartLayer, SlicedSegment};
 pub use toolpath::{
     LayerToolpath, SeamMarker, ToolpathKind, ToolpathMove, face_matches_protected,
     parse_seam_directives,
 };
 pub use tree_support::{TreeBranchNode, TreeSupportPlan, generate_tree_supports};
+pub use urdf::{
+    RigidInertia, UrdfBundleReport, UrdfJointLimit, UrdfJointSpec, UrdfJointType, UrdfLinkMesh,
+    UrdfPackage, UrdfValidationReport, compute_mesh_inertia_kg_m2, export_urdf, infer_urdf_joints,
+    material_density_kg_m3, part_density_kg_m3, validate_urdf, write_urdf_bundle,
+};
 
 use parts_geom::{Aabb, PartKind, SceneMesh, Vec3};
 use parts_lang::PartDoc;
@@ -117,23 +137,63 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
     let mut printed_bounds = Aabb::EMPTY;
     let mut printed_vol_mm3 = 0.0_f32;
     let mut print_mass_g = 0.0_f32;
+    let mut fab_metal_cost_eur = 0.0_f32;
     let mut bom = Vec::new();
 
     for p in &mesh.parts {
         if slice_all || printed_part_ids.contains(&p.part_id) {
             printed_bounds.include_aabb(p.bounds);
-            printed_vol_mm3 += p.volume_mm3;
-            let eff_mass = p.mass_g * EFFECTIVE_INFILL_FACTOR;
-            print_mass_g += eff_mass;
-            let part_cost = (eff_mass / 1000.0) * PETG_EUR_PER_KG;
-            bom.push(BomRow {
-                part_name: p.label.clone(),
-                kind: "Printed".into(),
-                spec: format!("{} · {:.2} mm", p.material, layer_h),
-                qty: 1,
-                mass_g: eff_mass,
-                est_cost_eur: part_cost,
-            });
+            let mat_l = p.material.to_ascii_lowercase();
+            let name_l = p.name.to_ascii_lowercase();
+            let is_sheet = name_l.starts_with("sheet_")
+                || mat_l.contains("sheet")
+                || mat_l.contains("5052");
+            let is_cnc = !is_sheet
+                && (name_l.starts_with("cnc_")
+                    || mat_l.contains("6061")
+                    || mat_l.contains("7075")
+                    || mat_l.contains("aluminum")
+                    || mat_l.contains("steel")
+                    || mat_l.contains("brass"));
+
+            if is_cnc {
+                let solid_mass = p.mass_g;
+                let part_cost = 14.0 + solid_mass * 0.04;
+                fab_metal_cost_eur += part_cost;
+                bom.push(BomRow {
+                    part_name: p.label.clone(),
+                    kind: "CNC".into(),
+                    spec: p.material.clone(),
+                    qty: 1,
+                    mass_g: solid_mass,
+                    est_cost_eur: part_cost,
+                });
+            } else if is_sheet {
+                let solid_mass = p.mass_g;
+                let part_cost = 4.5 + solid_mass * 0.03;
+                fab_metal_cost_eur += part_cost;
+                bom.push(BomRow {
+                    part_name: p.label.clone(),
+                    kind: "Sheet".into(),
+                    spec: p.material.clone(),
+                    qty: 1,
+                    mass_g: solid_mass,
+                    est_cost_eur: part_cost,
+                });
+            } else {
+                printed_vol_mm3 += p.volume_mm3;
+                let eff_mass = p.mass_g * EFFECTIVE_INFILL_FACTOR;
+                print_mass_g += eff_mass;
+                let part_cost = (eff_mass / 1000.0) * PETG_EUR_PER_KG;
+                bom.push(BomRow {
+                    part_name: p.label.clone(),
+                    kind: "Printed".into(),
+                    spec: format!("{} · {:.2} mm", p.material, layer_h),
+                    qty: 1,
+                    mass_g: eff_mass,
+                    est_cost_eur: part_cost,
+                });
+            }
         }
     }
 
@@ -210,7 +270,7 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
         });
     }
 
-    let total_cost_eur = filament_cost_eur + bought_cost_eur;
+    let total_cost_eur = filament_cost_eur + fab_metal_cost_eur + bought_cost_eur;
 
     FabReport {
         plate_mm: PLATE_XY_MM,

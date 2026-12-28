@@ -1,0 +1,304 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Nightly heavy oracle & conformance run (03:00 UTC)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      full_oracle:
+        description: "Run heavy nightly oracles (5k STEP corpus, MARB, CalculiX FEA, 50-task benchmark)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Fast PR Tier 1: Formatting, Clippy, Licensing, Unsafe Audit & Packaging Lint
+  # ---------------------------------------------------------------------------
+  lint-and-hygiene:
+    name: Lint, License & Packaging Hygiene
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run pre-publish hygiene, license & installer checks
+        run: bash scripts/release-check.sh --skip-fmt --skip-clippy --skip-tests
+
+  # ---------------------------------------------------------------------------
+  # Fast PR Tier 2: Full Workspace Tests, 50-Case STEP Oracle & Lavapipe UI Parity
+  # ---------------------------------------------------------------------------
+  test-workspace:
+    name: Workspace Tests, STEP-50 & Lavapipe Visual Oracles
+    runs-on: ubuntu-24.04
+    env:
+      WGPU_BACKEND: vulkan
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Mesa Lavapipe headless Vulkan & Python 3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            vulkan-tools \
+            python3
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
+          echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full workspace unit & integration tests
+        run: cargo test --workspace --locked
+
+      - name: 50-case OCCT STEP AP214/AP242 smoke oracle
+        run: cargo test -p parts-geom --test step_corpus_50 --locked -- --nocapture
+
+      - name: Pure-Rust G-code, DXF, URDF, CNC & ISO 286 tests
+        run: cargo test -p parts-fab -p parts-proof --locked
+
+      - name: rune-headless Lavapipe visual & picking parity oracles
+        run: |
+          cargo test -p parts-cli \
+            --test phase0_oracle \
+            --test phase1_oracle \
+            --test phase2_oracle \
+            --test phase3_mechanism_gate \
+            --locked
+
+  # ---------------------------------------------------------------------------
+  # Heavy Nightly / Manual / `full-oracle` Label Tier
+  # ---------------------------------------------------------------------------
+  heavy-oracles:
+    name: Heavy Nightly Oracles (5k STEP, MARB, CalculiX, 50-Task Benchmark)
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.full_oracle) ||
+      contains(github.event.pull_request.labels.*.name, 'full-oracle')
+    env:
+      WGPU_BACKEND: vulkan
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Mesa Lavapipe, Python 3 & CalculiX (ccx)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            python3 \
+            calculix-ccx || true
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
+          echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: 5,000-case parametric STEP conformance corpus
+        run: cargo test -p parts-geom --test step_corpus_5k --release --locked -- --nocapture
+
+      - name: 101-part MARB assembly oracle
+        run: cargo test -p parts-proof --test marb_oracle --release --locked -- --nocapture
+
+      - name: 20-part CalculiX FEA differential oracle
+        run: cargo test -p parts-sim --test fea_oracle --release --locked -- --nocapture
+
+      - name: 50-task agent create-and-edit benchmark
+        run: cargo test -p parts-cli --test benchmark_50 --release --locked -- --nocapture
+
+      - name: 20-part direct B-rep fabrication gate
+        run: cargo test -p parts-cli --test fab_gate_20 --release --locked -- --nocapture
+
+  # ---------------------------------------------------------------------------
+  # Release Tag (`v*`) Cross-Platform Artifact Matrix
+  # ---------------------------------------------------------------------------
+  release-linux:
+    name: Release Linux (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint-and-hygiene, test-workspace]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin parts --target ${{ matrix.target }}
+
+      - name: Package tarball & SHA-256 checksum
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="parts-${TAG}-${{ matrix.target }}"
+          STAGE="dist/${PKG}"
+          mkdir -p "${STAGE}"
+          install -m 755 "target/${{ matrix.target }}/release/parts" "${STAGE}/parts"
+          install -m 644 packaging/parts.desktop "${STAGE}/parts.desktop"
+          install -m 644 packaging/parts.svg "${STAGE}/parts.svg"
+          install -m 644 packaging/PKGBUILD "${STAGE}/PKGBUILD"
+          install -m 644 LICENSE-MIT "${STAGE}/LICENSE-MIT"
+          install -m 644 LICENSE-APACHE "${STAGE}/LICENSE-APACHE"
+          install -m 644 README.md "${STAGE}/README.md"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/parts-*.tar.gz
+            dist/parts-*.tar.gz.sha256
+
+  release-macos:
+    name: Release macOS Universal (.app)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint-and-hygiene, test-workspace]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with universal macOS targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-universal
+
+      - name: Install librsvg for crisp icon rasterization
+        run: brew install librsvg || true
+
+      - name: Build universal Parts.app bundle & archive
+        run: |
+          bash scripts/mac-app.sh \
+            --universal \
+            --version "${GITHUB_REF_NAME}" \
+            --sign - \
+            --zip \
+            --out dist
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
+          path: |
+            dist/Parts-*.zip
+            dist/Parts-*.zip.sha256
+
+  release-windows:
+    name: Release Windows (.msi)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint-and-hygiene, test-workspace]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x64
+
+      - name: Install WiX Toolset v4
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 4.*
+          wix --version
+
+      - name: Build Windows MSI installer
+        shell: pwsh
+        run: |
+          pwsh -File scripts/windows-msi.ps1 -Version "${{ github.ref_name }}" -OutDir dist
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/parts-*.msi
+            dist/parts-*.msi.sha256
+
+  release-publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-linux, release-macos, release-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build combined SHA256SUMS.txt
+        run: |
+          cd release-assets
+          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/*.msi
+            release-assets/SHA256SUMS.txt

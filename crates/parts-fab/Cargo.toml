@@ -1,8 +1,15 @@
 [package]
 name = "parts-fab"
+description = "Direct B-rep G-code slicer, sheet-metal K-factor unfolder, DXF R12, 1:1 printable PDF cut templates, and URDF exporter."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 parts-geom = { workspace = true }

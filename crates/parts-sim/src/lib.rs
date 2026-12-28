@@ -29,6 +29,8 @@ use std::f32::consts::PI;
 const PETG_YIELD_XY_MPA: f32 = 48.0;
 const PETG_YIELD_Z_MPA: f32 = 26.0; // anisotropic Z-layer interlayer tensile strength
 const PETG_MODULUS_MPA: f32 = 2100.0;
+const AL6061_YIELD_MPA: f32 = 276.0; // isotropic 6061-T6 aluminum yield strength
+const AL6061_MODULUS_MPA: f32 = 69_000.0; // isotropic 6061-T6 aluminum Young's modulus
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SimInputs {
@@ -62,6 +64,67 @@ pub struct SimReport {
     pub passed: bool,
 }
 
+/// Structural safety verdict for a declared `must hold <F> N ..., safety_factor: <SF>` rule,
+/// evaluated strictly at the rule's declared force (decoupled from any interactive Try-It slider).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DeclaredLoadVerdict {
+    pub force_n: f32,
+    pub required_sf: f32,
+    pub sf_xy: f32,
+    pub sf_z: f32,
+    pub min_sf: f32,
+    pub passed: bool,
+    pub warn: bool,
+}
+
+/// Evaluate a declared `must hold <force_n> N ..., safety_factor: <required_sf>` rule at its
+/// exact declared force using the document's current parameters.
+pub fn evaluate_declared_load(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    force_n: f32,
+    required_sf: f32,
+    latch_deg: f32,
+) -> DeclaredLoadVerdict {
+    let params = doc.current_params();
+    evaluate_declared_load_with_params(doc, mesh, &params, force_n, required_sf, latch_deg)
+}
+
+/// Evaluate a declared `must hold` rule at `force_n` with explicit parameter overrides.
+pub fn evaluate_declared_load_with_params(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    force_n: f32,
+    required_sf: f32,
+    latch_deg: f32,
+) -> DeclaredLoadVerdict {
+    let load = force_n.max(0.01);
+    let target_sf = required_sf.max(1.0);
+    let inputs = SimInputs {
+        load_n: load,
+        latch_angle_deg: latch_deg,
+        snap_force_n: load,
+    };
+    let rep = simulate(doc, mesh, params, &inputs);
+    let sf_xy = rep.safety_factor_xy;
+    let sf_z = rep.safety_factor_z;
+    let min_sf = sf_xy.min(sf_z);
+
+    let passed = !rep.swept_collision && rep.passed && min_sf >= target_sf;
+    let warn = !passed && !rep.swept_collision && rep.passed && min_sf < target_sf;
+
+    DeclaredLoadVerdict {
+        force_n: load,
+        required_sf: target_sf,
+        sf_xy,
+        sf_z,
+        min_sf,
+        passed,
+        warn,
+    }
+}
+
 fn param_val(doc: &PartDoc, params: &BTreeMap<String, f32>, key: &str, fallback: f32) -> f32 {
     if let Some(&v) = params.get(key) {
         return v;
@@ -84,6 +147,7 @@ pub fn simulate(
         ModelKind::CableClip => simulate_cable_clip(doc, params, inputs),
         ModelKind::ElectronicsEnclosure => simulate_electronics_enclosure(doc, params, inputs),
         ModelKind::GearedLatch => simulate_geared_latch(doc, params, inputs),
+        ModelKind::ServoBracket => simulate_servo_bracket(doc, params, inputs),
         ModelKind::Declarative => simulate_declarative(doc, mesh, params, inputs),
         ModelKind::External(_) => simulate_external(mesh, inputs),
     }
@@ -330,6 +394,55 @@ fn simulate_geared_latch(
         swept_note,
         summary: format!(
             "Articulated geared latch ({teeth:.0}T m={module_mm:.1}, {load_n:.0} N hook load): peak {peak_stress_mpa:.1} MPa on {critical_face} (XY SF {safety_factor_xy:.2}, Z-layer SF {safety_factor_z:.2}, δ {defl_mm:.3} mm)."
+        ),
+        passed,
+    }
+}
+
+fn simulate_servo_bracket(
+    doc: &PartDoc,
+    params: &BTreeMap<String, f32>,
+    inputs: &SimInputs,
+) -> SimReport {
+    let base_l = param_val(doc, params, "base_length", 84.0).clamp(72.0, 120.0);
+    let base_w = param_val(doc, params, "base_width", 56.0).clamp(48.0, 80.0);
+    let base_h = param_val(doc, params, "base_thickness", 14.0).clamp(10.0, 24.0);
+    let bore_d = param_val(doc, params, "bore_d", 20.0).clamp(16.0, 26.0);
+    let pocket_depth = param_val(doc, params, "pocket_depth", 6.0).clamp(3.0, base_h - 4.0);
+
+    let load_n = inputs.load_n.max(0.1);
+    let eff_h = (base_h - 0.35 * pocket_depth).max(4.0);
+    let ligament_w = ((base_w - bore_d) * 0.5).max(5.0);
+    let span_mm = (base_l * 0.5 - 5.5).max(16.0);
+
+    // 6061-T6 CNC base plate bearing-bore radial load:
+    // bearing contact + bore stress concentration (K_t = 2.5) + web bending between M4 mounts
+    let a_net = (2.0 * 5.0 * eff_h).max(20.0);
+    let sigma_bore = 2.5 * load_n / a_net;
+    let z_web = (ligament_w * eff_h * eff_h) / 6.0;
+    let i_web = (ligament_w * eff_h.powi(3)) / 12.0;
+    let sigma_bend = 1.35 * (0.5 * load_n * span_mm * 0.5) / z_web.max(1.0);
+    let tau_shear = load_n / (2.0 * ligament_w * eff_h).max(1.0);
+    let peak_stress_mpa =
+        ((sigma_bore + sigma_bend).powi(2) + 3.0 * tau_shear * tau_shear).sqrt();
+    let deflection_mm =
+        (load_n * (span_mm * 0.5).powi(3)) / (12.0 * AL6061_MODULUS_MPA * i_web.max(1.0));
+
+    let sf_iso = (AL6061_YIELD_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let passed = sf_iso >= 2.5;
+
+    SimReport {
+        peak_stress_mpa,
+        yield_xy_mpa: AL6061_YIELD_MPA,
+        yield_z_mpa: AL6061_YIELD_MPA,
+        safety_factor_xy: sf_iso,
+        safety_factor_z: sf_iso,
+        deflection_mm,
+        critical_face: "cnc_base.bearing_bore".into(),
+        swept_collision: false,
+        swept_note: "Static 6061-T6 CNC base + 5052-H32 gusset + PA12-CF shroud".into(),
+        summary: format!(
+            "Isotropic 6061-T6 CNC bearing-bore radial check at {load_n:.0} N (E=69 GPa, σ_y=276 MPa): peak {peak_stress_mpa:.2} MPa on cnc_base.bearing_bore (SF {sf_iso:.2}×, δ {deflection_mm:.4} mm)."
         ),
         passed,
     }

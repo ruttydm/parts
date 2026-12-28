@@ -1,8 +1,15 @@
 [package]
 name = "parts-lang"
+description = "Declarative unit-safe .parts and Partdown 2 CAD language parser, incremental feature-graph DAG, and hardware pack catalog."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 parts-geom = { workspace = true }

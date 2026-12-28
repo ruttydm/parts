@@ -752,6 +752,92 @@ pub fn run_try_it_suite(
             finalize_try_it(doc.title.clone(), assertions, tipping, snap_fit, traj)
         }
 
+        ModelKind::ServoBracket => {
+            let clashes = check_part_interference(mesh);
+            assertions.push(TryItAssertion {
+                name: "expect_sweep_clear".into(),
+                passed: clashes.is_empty(),
+                measured: format!("{} clash(es)", clashes.len()),
+                expected: "0 volumetric clashes".into(),
+            });
+
+            let sim_rep = crate::simulate(doc, mesh, params, inputs);
+            assertions.push(TryItAssertion {
+                name: "expect_bearing_load_safe".into(),
+                passed: sim_rep.passed,
+                measured: format!(
+                    "SF {:.1}× ({:.1} MPa / 276 MPa 6061-T6)",
+                    sim_rep.safety_factor_xy, sim_rep.peak_stress_mpa
+                ),
+                expected: "SF >= 2.5× (6061-T6)".into(),
+            });
+
+            // 120 Hz seated servo bearing dynamic shaft spin-free check inside CNC base
+            world.damping = 0.0005;
+            let _base_id = world.add_body(XpbdBody {
+                id: 0,
+                name: "cnc_base".into(),
+                inv_mass: 0.0,
+                inv_inertia: 0.0,
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                angle_rad: 0.0,
+                omega: 0.0,
+                is_static: true,
+                friction: 0.0,
+                restitution: 0.0,
+            });
+            let race_id = world.add_body(XpbdBody {
+                id: 1,
+                name: "servo_bearing".into(),
+                inv_mass: 1.0 / 0.024,
+                inv_inertia: 1.0 / 0.00035,
+                pos: Vec3::new(0.0, 0.0, 7.0),
+                vel: Vec3::ZERO,
+                angle_rad: 0.0,
+                omega: 0.0,
+                is_static: false,
+                friction: 0.01,
+                restitution: 0.0,
+            });
+            let shaft_id = world.add_body(XpbdBody {
+                id: 2,
+                name: "servo_shaft".into(),
+                inv_mass: 1.0 / 0.030,
+                inv_inertia: 1.0 / 0.00050,
+                pos: Vec3::new(0.0, 0.0, 7.0),
+                vel: Vec3::ZERO,
+                angle_rad: 0.0,
+                omega: 0.0,
+                is_static: false,
+                friction: 0.01,
+                restitution: 0.0,
+            });
+            world.add_constraint(XpbdConstraint::GearRatio {
+                body_a: race_id,
+                body_b: shaft_id,
+                ratio: 1.0,
+                compliance: 1e-7,
+            });
+            world.set_external_torque(race_id, 0.018);
+
+            let traj = world.simulate_frames(FRAMES);
+            let final_frame = traj.last().cloned().unwrap();
+            let race_deg = final_frame
+                .angles_deg
+                .get("servo_bearing")
+                .copied()
+                .unwrap_or(0.0);
+            assertions.push(TryItAssertion {
+                name: "expect_servo_bearing_turns_freely".into(),
+                passed: race_deg.abs() >= 180.0,
+                measured: format!("rotated {:.1}° in 1.0 s", race_deg),
+                expected: ">= 180.0° continuous rotation".into(),
+            });
+
+            finalize_try_it(doc.title.clone(), assertions, tipping, snap_fit, traj)
+        }
+
         ModelKind::GearedLatch | ModelKind::Declarative | ModelKind::External(_) => {
             let lower = format!("{} {}", doc.title, doc.source).to_ascii_lowercase();
             let clashes = check_part_interference(mesh);

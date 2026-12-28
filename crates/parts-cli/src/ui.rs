@@ -12,10 +12,10 @@
 use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, Tab};
 use crate::theme::{Palette, ToolpathInks, blend};
 use parts_fab::{
-    BedExclusionZone, InfillPattern, LayerToolpath, OrientationRecommendation, PlatePlacement,
-    SeamStyle, SliceSegment, SupportStyle, ToolpathKind, ToolpathMove,
+    BedExclusionZone, BomRow, InfillPattern, LayerToolpath, OrientationRecommendation,
+    PlatePlacement, SeamStyle, SliceSegment, SupportStyle, ToolpathKind, ToolpathMove,
 };
-use parts_geom::{Aabb, DiffTag, FaceMeta, PartKind, SurfaceKind};
+use parts_geom::{Aabb, DiffTag, FaceMeta, PartInstance, PartKind, SurfaceKind};
 use parts_lang::ModelKind;
 use parts_proof::{CheckItem, DiagnosticCode, Severity};
 use parts_sim::PrintOrientation;
@@ -464,9 +464,9 @@ fn sidebar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
         .px(8.0)
-        .pt(6.0)
-        .pb(8.0)
-        .gap(9.0)
+        .pt(4.0)
+        .pb(6.0)
+        .gap(6.0)
         .child(models_section(s, p))
         .child(parts_section(s, p))
         .child(checks_section(s, p, frame))
@@ -500,6 +500,10 @@ fn models_section(s: &AppState, p: &Palette) -> El {
             "Geared Compliant Latch".to_string(),
             "geared-latch.parts".to_string(),
         ),
+        (
+            "Precision CNC Servo Bracket".to_string(),
+            "servo-bracket.parts".to_string(),
+        ),
     ];
     if let Some(ext) = &s.external_path {
         let name = ext
@@ -521,7 +525,7 @@ fn models_section(s: &AppState, p: &Palette) -> El {
                 .truncate_middle(),
         );
         let mut line = list_row(format!("model_pick_{idx}"), active, p)
-            .min_h(22.0)
+            .min_h(if active { 22.0 } else { 19.0 })
             .on_press(move |st: &mut AppState| st.switch_model(idx));
         if active {
             lines = lines.child(text(file).font(META).color(p.text_dim).truncate_middle());
@@ -545,10 +549,10 @@ fn parts_section(s: &AppState, p: &Palette) -> El {
     for members in part_rows(s) {
         let first = &s.mesh.parts[members[0]];
         let hidden = members.iter().all(|&i| s.is_part_hidden(i));
-        let kind = match (&first.kind, hidden) {
-            (_, true) => "Hidden",
-            (PartKind::Printed, _) => "Print",
-            (PartKind::Bought { .. }, _) => "Buy",
+        let kind = if hidden {
+            "Hidden"
+        } else {
+            Process::of_part(first).label()
         };
         let ink = if hidden { p.text_dim } else { p.text };
         let count = members.len();
@@ -594,6 +598,69 @@ fn parts_section(s: &AppState, p: &Palette) -> El {
         );
     }
     sec
+}
+
+/// How a part comes to exist, in the word the lists use for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Process {
+    Cnc,
+    Sheet,
+    Print,
+    Buy,
+}
+
+impl Process {
+    fn of_part(part: &PartInstance) -> Self {
+        match part.kind {
+            PartKind::Bought { .. } => Self::Buy,
+            PartKind::Printed => Self::of_made(&part.material, &[&part.name, &part.label]),
+        }
+    }
+
+    /// The engine calls everything it does not buy "printed"; the material says how it is made.
+    fn of_made(material: &str, names: &[&str]) -> Self {
+        const METALS: [&str; 8] = [
+            "aluminum",
+            "aluminium",
+            "steel",
+            "brass",
+            "copper",
+            "titanium",
+            "6061",
+            "7075",
+        ];
+        // Metal-filled filaments are still printed.
+        const POLYMERS: [&str; 9] = [
+            "pla", "petg", "abs", "asa", "tpu", "nylon", "pa12", "pa6", "pc",
+        ];
+        let words = |raw: &str| -> Vec<String> {
+            raw.split(|c: char| !c.is_alphanumeric())
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let made_of = words(material);
+        let named: Vec<String> = names.iter().flat_map(|name| words(name)).collect();
+        let any = |set: &[&str]| made_of.iter().any(|w| set.contains(&w.as_str()));
+        let says = |word: &str| made_of.iter().chain(&named).any(|w| w == word);
+        if any(&POLYMERS) {
+            Self::Print
+        } else if any(&["5052"]) || (any(&METALS) && says("sheet")) {
+            Self::Sheet
+        } else if any(&METALS) || says("cnc") {
+            Self::Cnc
+        } else {
+            Self::Print
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cnc => "CNC",
+            Self::Sheet => "Sheet",
+            Self::Print => "Print",
+            Self::Buy => "Buy",
+        }
+    }
 }
 
 /// Part indices, one entry per sidebar row: identical bought hardware shares a row, because four
@@ -1407,28 +1474,69 @@ fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
     floating(sheet, p)
 }
 
-fn params_rail(s: &AppState, p: &Palette, frame: Frame) -> El {
-    const CELL_MIN: f32 = 128.0;
-    const CELL_H: f32 = 38.0;
-    const GAP: f32 = 26.0;
+/// How the parameters are laid out for one width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RailPlan {
+    per_row: usize,
+    cell_w: f32,
+    gap: f32,
+    rows: usize,
+    /// `Keep` and `Reset` take the last slot of the grid instead of a column of their own.
+    actions_in_grid: bool,
+}
+
+impl RailPlan {
+    const ROWS: usize = 2;
+    const PAD: f32 = 20.0;
     const ACTIONS_W: f32 = 132.0;
-    const MAX_ROWS: usize = 3;
+    const ACTIONS_GAP: f32 = 26.0;
+
+    /// At most two rows are ever on screen, so the model keeps its height. A long list first
+    /// tightens up, then scrolls.
+    fn new(count: usize, content_w: f32) -> Self {
+        let whole = content_w - Self::PAD * 2.0;
+        let beside = whole - Self::ACTIONS_GAP - Self::ACTIONS_W;
+        let fit = |room: f32, least: f32, gap: f32, slots: usize, actions_in_grid: bool| {
+            let per_row = (((room + gap) / (least + gap)).floor() as usize).clamp(1, slots.max(1));
+            Self {
+                per_row,
+                cell_w: (room - gap * (per_row - 1) as f32) / per_row as f32,
+                gap,
+                rows: slots.div_ceil(per_row).max(1),
+                actions_in_grid,
+            }
+        };
+        let roomy = fit(beside, 128.0, 26.0, count, false);
+        if roomy.rows <= Self::ROWS {
+            return roomy;
+        }
+        let shared = fit(whole, 146.0, 20.0, count + 1, true);
+        if shared.rows <= Self::ROWS {
+            return shared;
+        }
+        fit(beside, 146.0, 20.0, count, false)
+    }
+
+    fn scrolls(self) -> bool {
+        self.rows > Self::ROWS
+    }
+}
+
+fn params_rail(s: &AppState, p: &Palette, frame: Frame) -> El {
+    const CELL_H: f32 = 38.0;
+    const ROW_GAP: f32 = 10.0;
+    /// How much of a third row shows, so a list that scrolls looks like one.
+    const PEEK: f32 = 14.0;
 
     let params = &s.doc.params;
-    // Every parameter keeps its label and value readable: when they stop fitting side by side
-    // the rail grows a second row instead of clipping the last one.
-    let room = frame.content_w() - 40.0 - GAP - ACTIONS_W;
-    let per_row =
-        (((room + GAP) / (CELL_MIN + GAP)).floor() as usize).clamp(1, params.len().max(1));
-    let rows = params.len().div_ceil(per_row).max(1);
-    let shown = rows.min(MAX_ROWS);
+    let plan = RailPlan::new(params.len(), frame.content_w());
 
     let mut cells = col()
         .key("param_cells")
         .grow(1.0)
         .w(0.0)
         .min_w(0.0)
-        .gap(10.0);
+        .gap(ROW_GAP);
     if params.is_empty() {
         cells = cells.child(
             text("This file declares no bounded parameters.")
@@ -1436,51 +1544,72 @@ fn params_rail(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .color(p.text_dim),
         );
     }
-    for start in (0..params.len()).step_by(per_row) {
-        let mut line = row().w_full().h(CELL_H).gap(GAP);
-        for idx in start..start + per_row {
+    let slots = params.len() + usize::from(plan.actions_in_grid);
+    let last = plan.rows * plan.per_row - 1;
+    for start in (0..slots).step_by(plan.per_row) {
+        let mut line = row().w_full().h(CELL_H).gap(plan.gap);
+        for idx in start..start + plan.per_row {
             line = line.child(if idx < params.len() {
-                param_cell(s, idx, p)
+                param_cell(s, idx, plan.cell_w, p)
+            } else if plan.actions_in_grid && idx == last {
+                row()
+                    .w(0.0)
+                    .grow(1.0)
+                    .h_full()
+                    .items_center()
+                    .child(el().grow(1.0))
+                    .child(param_actions(s, p))
             } else {
                 el().w(0.0).grow(1.0)
             });
         }
         cells = cells.child(line);
     }
-    let cells_h = shown as f32 * CELL_H + (shown - 1) as f32 * 10.0;
-    if rows > MAX_ROWS {
+    let shown = plan.rows.min(RailPlan::ROWS);
+    let mut cells_h = shown as f32 * CELL_H + (shown - 1) as f32 * ROW_GAP;
+    let mut below = 12.0;
+    if plan.scrolls() {
+        cells_h += ROW_GAP + PEEK;
+        below = 0.0;
         cells = cells
             .h(cells_h)
+            .pb(12.0)
             .scroll(ScrollSpec::default())
-            .scroll_edge_fade(12.0);
+            .scroll_edge_fade(PEEK);
     }
 
-    row()
+    let mut rail = row()
         .key("params_dock")
         .w_full()
-        .h(cells_h + 24.0)
-        .px(20.0)
-        .gap(GAP)
+        .h(12.0 + cells_h + below)
+        .px(RailPlan::PAD)
+        .pt(12.0)
+        .pb(below)
+        .gap(RailPlan::ACTIONS_GAP)
         .items_center()
         .fill(p.sidebar)
-        .child(cells)
-        .child(param_actions(s, p))
+        .child(cells);
+    if !plan.actions_in_grid {
+        rail = rail.child(param_actions(s, p));
+    }
+    rail
 }
 
-fn param_cell(s: &AppState, idx: usize, p: &Palette) -> El {
+fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
+    const PAD: f32 = 3.0;
+    const GAP: f32 = 8.0;
+
     let spec = &s.doc.params[idx];
     let val = s.param_value(&spec.name);
     let modified = s.is_param_modified(&spec.name);
     let (min_v, max_v) = (spec.min, spec.max);
     let span = (max_v - min_v).max(1e-4);
-    let decimals = if spec.step < 0.1 {
-        2
-    } else if spec.step < 1.0 {
-        1
-    } else {
-        0
-    };
+    let decimals = step_decimals(spec.step);
     let (dec, inc, drag) = (spec.name.clone(), spec.name.clone(), spec.name.clone());
+
+    let value = format!("{val:.decimals$} {}", spec.unit);
+    let value_w = value.chars().count() as f32 * MONO.size * MONO_ADVANCE;
+    let label = fit_label(&spec.label, META.size, cell_w - PAD * 2.0 - GAP - value_w);
 
     col()
         .key(format!("param_card_{idx}"))
@@ -1489,26 +1618,25 @@ fn param_cell(s: &AppState, idx: usize, p: &Palette) -> El {
         .min_w(0.0)
         .gap(4.0)
         .help(format!(
-            "{}: {min_v:.decimals$} to {max_v:.decimals$} {}",
-            spec.name, spec.unit
+            "{} ({}): {min_v:.decimals$} to {max_v:.decimals$} {}",
+            spec.label, spec.name, spec.unit
         ))
         .child(
             row()
                 .w_full()
-                .px(3.0)
+                .px(PAD)
                 .items_baseline()
                 .justify_between()
-                .gap(6.0)
-                .child(text(&spec.label).font(META).color(if modified {
-                    p.text
-                } else {
-                    p.text_muted
-                }))
+                .gap(GAP)
                 .child(
-                    text(format!("{val:.decimals$} {}", spec.unit))
-                        .font(MONO)
-                        .color(p.text),
-                ),
+                    text(label)
+                        .font(META)
+                        .color(if modified { p.text } else { p.text_muted })
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(text(value).font(MONO).color(p.text)),
         )
         .child(
             row()
@@ -1538,6 +1666,45 @@ fn param_cell(s: &AppState, idx: usize, p: &Palette) -> El {
                     move |st| st.step_param(&inc, 1.0),
                 )),
         )
+}
+
+/// Decimals that show every step of a parameter exactly: a 0.25 step never reads as 0.3.
+fn step_decimals(step: f32) -> usize {
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    if whole(step) {
+        0
+    } else if whole(step * 10.0) {
+        1
+    } else {
+        2
+    }
+}
+
+/// A label that fits `budget` points. Its last words name the thing and the first ones qualify
+/// it, so qualifiers go first: `5052-H32 sheet thickness` → `Sheet thickness`.
+fn fit_label(label: &str, size: f32, budget: f32) -> String {
+    if sans_width(label, size) <= budget {
+        return label.to_string();
+    }
+    let words: Vec<&str> = label.split_whitespace().collect();
+    // Two words stay: `Ø` or `radius` alone names nothing.
+    (1..words.len().saturating_sub(1))
+        .map(|skip| capitalised(&words[skip..].join(" ")))
+        .find(|short| sans_width(short, size) <= budget)
+        .unwrap_or_else(|| label.to_string())
+}
+
+/// Width of a short run of UI text, before layout. Closer than [`SANS_ADVANCE`] for single words.
+fn sans_width(shown: &str, size: f32) -> f32 {
+    let advance = |c: char| match c {
+        'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | '\'' | ' ' => 0.29,
+        'f' | 'r' | 't' | '(' | ')' | '/' | '-' => 0.40,
+        'm' | 'w' | 'M' | 'W' => 0.90,
+        c if c.is_uppercase() => 0.72,
+        c if c.is_ascii_digit() => 0.65,
+        _ => 0.58,
+    };
+    shown.chars().map(advance).sum::<f32>() * size
 }
 
 /// `Keep` is the one accent-filled control in the app, and it exists only while there is
@@ -2160,6 +2327,36 @@ fn must_result(line: &str, s: &AppState) -> MustResult {
         .iter()
         .any(|w| lower.contains(w))
     {
+        let trimmed = line.trim();
+        let matched = s
+            .declared_hold_verdicts
+            .iter()
+            .find(|(raw, _)| raw.trim() == trimmed)
+            .or_else(|| {
+                parts_proof::parse_must_hold_rule(trimmed).and_then(|spec| {
+                    s.declared_hold_verdicts
+                        .iter()
+                        .find(|(_, v)| (v.force_n - spec.force_n).abs() < 0.05)
+                })
+            });
+        if let Some((_, verdict)) = matched {
+            let severity = if verdict.passed {
+                Severity::Pass
+            } else if verdict.warn {
+                Severity::Warn
+            } else {
+                Severity::Fail
+            };
+            let evidence = if (verdict.sf_xy - verdict.sf_z).abs() < 0.05 {
+                format!("{:.1}× at {:.0} N", verdict.min_sf, verdict.force_n)
+            } else {
+                format!("{:.1}× in Z at {:.0} N", verdict.min_sf, verdict.force_n)
+            };
+            return MustResult {
+                severity: Some(severity),
+                evidence,
+            };
+        }
         let target = parse_safety_factor(line).unwrap_or(s.sim_target());
         return MustResult {
             severity: Some(sim_severity(s, target)),
@@ -2408,7 +2605,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
             label: "Load",
             value: s.sim_inputs.load_n,
             unit: "N",
-            range: [10.0, 120.0],
+            range: [10.0, s.max_load_n()],
             step: 5.0,
         },
         p,
@@ -2818,6 +3015,12 @@ fn safety_gauge(
         (factor / scale).clamp(0.0, 1.0),
         (target / scale).clamp(0.0, 1.0),
     );
+    // The engine stops counting at 99.9, so that figure is a floor and not a measurement.
+    let shown = if factor > 99.85 {
+        "≥ 99.9".to_string()
+    } else {
+        format!("{factor:.1}")
+    };
     let (track, tick, gap) = (p.surface_hover, p.text, p.sidebar);
     let rounding = p.rounded(0.5).min(3.0);
 
@@ -2841,7 +3044,7 @@ fn safety_gauge(
                                 .color(p.text_dim),
                         ),
                 )
-                .child(measure(&format!("{factor:.1}"), "×", STAT, p)),
+                .child(measure(&shown, "×", STAT, p)),
         )
         .child(
             canvas_with(move |[w, _h], _scale| {
@@ -2882,7 +3085,6 @@ fn safety_scale(target: f32, scale: f32, p: &Palette) -> El {
 }
 
 fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
-    const FACE_W: f32 = 132.0;
     const LIMIT_W: f32 = 156.0;
     const EVIDENCE_W: f32 = 64.0;
     const CODE_W: f32 = 74.0;
@@ -2894,10 +3096,20 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         _ => 168.0,
     };
     let row_h = if wide { 30.0 } else { 27.0 };
+    // A face path is there to be read and copied, so its column follows the longest one.
+    let longest_face = s
+        .proof
+        .checks
+        .iter()
+        .filter_map(|c| c.face.as_deref())
+        .map(|path| face_title(path, s).chars().count())
+        .max()
+        .unwrap_or(0);
+    let face_w = (longest_face as f32 * MONO_SMALL.size * MONO_ADVANCE + 4.0).clamp(116.0, 176.0);
     // Full titles where the longest one fits; otherwise every row uses its short name, so the
     // column never mixes the two or cuts one off.
     let wide_only = if wide {
-        FACE_W + EVIDENCE_W + 32.0
+        face_w + EVIDENCE_W + 32.0
     } else {
         0.0
     };
@@ -2916,7 +3128,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(el().w(13.0))
         .child(head("Check").grow(1.0));
     if wide {
-        header = header.child(head("Face").w(FACE_W));
+        header = header.child(head("Face").w(face_w));
     }
     header = header
         .child(head("Measured").w(measured_w))
@@ -2931,6 +3143,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         .min_h(0.0)
         .shrink()
         .scroll(ScrollSpec::default())
+        .scroll_edge_fade(22.0)
         .px(12.0)
         .pb(12.0);
     if s.proof.checks.is_empty() {
@@ -2993,8 +3206,8 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
                 );
         if wide {
             line = line.child(match named {
-                Some(name) => face_path(name, p).w(FACE_W),
-                None => text("Whole model").font(META).color(p.text_dim).w(FACE_W),
+                Some(name) => face_path(name, p).w(face_w),
+                None => text("Whole model").font(META).color(p.text_dim).w(face_w),
             });
         }
         line = line
@@ -4164,25 +4377,31 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .child(cell("Total", euros(fab.total_cost_eur))),
         );
 
-    let export = |key: &'static str, label: &'static str, help: &'static str, fmt: &'static str| {
+    // One grid of five for every format, so both rows share their edges. The last button is two
+    // cells wide because its name is.
+    const EXPORT_GAP: f32 = 6.0;
+    let room = frame.content_w() - frame.plate_w() - frame.summary_pad() * 2.0;
+    let export_w = (room - EXPORT_GAP * 4.0) / 5.0;
+    let format = |key: &'static str, label: &'static str, help: &'static str| {
         soft_button(key, p)
-            .w(0.0)
-            .grow(1.0)
-            .h(30.0)
+            .w(export_w)
+            .h(28.0)
             .help(help)
-            .on_press(move |st: &mut AppState| {
-                if let Err(err) = st.export_artifact(fmt) {
-                    st.status_toast = Some(format!("{label} export failed: {err}"));
-                }
-            })
             .child(text(label).font(LABEL).color(p.text))
+    };
+    let export = |key: &'static str, label: &'static str, help: &'static str, fmt: &'static str| {
+        format(key, label, help).on_press(move |st: &mut AppState| {
+            if let Err(err) = st.export_artifact(fmt) {
+                st.status_toast = Some(format!("{label} export failed: {err}"));
+            }
+        })
     };
 
     let primary = soft_button("export_gcode_btn", p)
         .fill(p.text)
         .hover_brightness(1.08)
         .w_full()
-        .h(34.0)
+        .h(32.0)
         .help("Slice every layer and export Bambu or Klipper G-code")
         .on_press(|st: &mut AppState| {
             if let Err(err) = st.export_gcode() {
@@ -4190,15 +4409,22 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
             }
         })
         .child(text("Export G-code").font(LABEL).color(p.bg));
-    let formats = row()
-        .key("export_formats")
+    // The whole model first, then what goes to the shop floor.
+    let models = row()
+        .key("export_model_formats")
         .w_full()
-        .gap(6.0)
+        .gap(EXPORT_GAP)
         .child(export(
             "export_step_btn",
             "STEP",
             "Exact solid for other CAD tools",
             "step",
+        ))
+        .child(export(
+            "export_ap242_btn",
+            "AP242",
+            "STEP AP242 with NURBS, PMI and colours",
+            "ap242",
         ))
         .child(export(
             "export_3mf_btn",
@@ -4212,31 +4438,49 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
             "Plain triangle mesh",
             "stl",
         ))
+        .child(export(
+            "export_urdf_btn",
+            "URDF",
+            "Robot description for ROS, Isaac Sim or MuJoCo",
+            "urdf",
+        ));
+    let sheets = row()
+        .key("export_shop_formats")
+        .w_full()
+        .gap(EXPORT_GAP)
+        .child(export(
+            "export_dxf_btn",
+            "DXF",
+            "Flat pattern for laser cutting, AutoCAD R12",
+            "dxf",
+        ))
+        .child(export(
+            "export_cut_pdf_btn",
+            "1:1 PDF",
+            "Sheet-metal cut template at true size, on A4",
+            "cut-pdf",
+        ))
         .child(
-            soft_button("export_bom_btn", p)
-                .w(0.0)
-                .grow(1.0)
-                .h(30.0)
-                .help("Bill of materials as TOML")
-                .on_press(|st: &mut AppState| {
+            format("export_bom_btn", "BOM", "Bill of materials as TOML").on_press(
+                |st: &mut AppState| {
                     if let Err(err) = st.export_bom_file("toml") {
                         st.status_toast = Some(format!("BOM export failed: {err}"));
                     }
-                })
-                .child(text("BOM").font(LABEL).color(p.text)),
+                },
+            ),
         )
         .child(
-            soft_button("export_guide_pdf_btn", p)
-                .w(0.0)
-                .grow(1.6)
-                .h(30.0)
-                .help("Assembly guide as a printable A4 PDF")
-                .on_press(|st: &mut AppState| {
-                    if let Err(err) = st.export_guide_pdf() {
-                        st.status_toast = Some(format!("Guide PDF failed: {err}"));
-                    }
-                })
-                .child(text("Guide PDF").font(LABEL).color(p.text)),
+            format(
+                "export_guide_pdf_btn",
+                "Guide PDF",
+                "Assembly guide as a printable A4 PDF",
+            )
+            .w(export_w * 2.0 + EXPORT_GAP)
+            .on_press(|st: &mut AppState| {
+                if let Err(err) = st.export_guide_pdf() {
+                    st.status_toast = Some(format!("Guide PDF failed: {err}"));
+                }
+            }),
         );
 
     col()
@@ -4264,12 +4508,12 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .child(text(fits.1).font(META).color(p.text_muted)),
                 ),
         )
-        .child(metrics.mt(4.0))
+        .child(metrics.mt(2.0))
         .child(
             row()
                 .w_full()
-                .h(44.0)
-                .mt(14.0)
+                .h(40.0)
+                .mt(10.0)
                 .gap(12.0)
                 .items_center()
                 .justify_between()
@@ -4282,9 +4526,67 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .as_ref()
                 .map(|rec| orientation_note(rec, s.fea_result.is_some(), p).mt(9.0)),
         )
-        .child(primary.mt(14.0))
-        .child(formats.mt(6.0))
-        .child(bill_of_materials(s, p, frame).mt(24.0))
+        .child(primary.mt(12.0))
+        .child(models.mt(EXPORT_GAP))
+        .child(sheets.mt(EXPORT_GAP))
+        .children(shop_summary(s, p).map(|facts| facts.mt(12.0)))
+        .child(bill_of_materials(s, p, frame).mt(18.0))
+}
+
+/// What the machine shop needs to know, for models with something to machine or to bend. A model
+/// that is only printed has neither, and says nothing here.
+fn shop_summary(s: &AppState, p: &Palette) -> Option<El> {
+    let made = |process: Process| {
+        s.mesh
+            .parts
+            .iter()
+            .any(|part| Process::of_part(part) == process)
+    };
+    let cnc = made(Process::Cnc).then(|| {
+        let severity = if s.cnc_dfm.passed {
+            Severity::Pass
+        } else {
+            Severity::Warn
+        };
+        fact(
+            "CNC 3+2 DFM",
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(severity_glyph(severity, 12.0, p))
+                .child(
+                    text(format!(
+                        "{:.0}% access · min wall {:.1} mm",
+                        s.cnc_dfm.accessible_face_pct, s.cnc_dfm.min_wall_mm
+                    ))
+                    .font(MONO_SMALL)
+                    .color(p.text),
+                ),
+            p,
+        )
+    });
+    let sheet = made(Process::Sheet).then(|| {
+        fact(
+            "Sheet unfold",
+            text(format!(
+                "{:.1} × {:.1} mm · K {:.2}",
+                s.sheet_unfold.flat_width_mm,
+                s.sheet_unfold.flat_length_mm,
+                s.sheet_unfold.k_factor
+            ))
+            .font(MONO_SMALL)
+            .color(p.text),
+            p,
+        )
+    });
+    (cnc.is_some() || sheet.is_some()).then(|| {
+        col()
+            .key("shop_summary")
+            .w_full()
+            .gap(4.0)
+            .children(cnc)
+            .children(sheet)
+    })
 }
 
 /// How the G-code is made: one labelled row per decision, then the two on/off settings.
@@ -4495,11 +4797,30 @@ fn gcode_verdict(s: &AppState, p: &Palette) -> El {
         )
 }
 
+/// How a row is made and from what. Only a printed part has a layer height.
+fn bom_spec(item: &BomRow) -> String {
+    let (material, _) = item.spec.split_once(" · ").unwrap_or((&item.spec, ""));
+    let process = match item.kind.as_str() {
+        "CNC" => Process::Cnc,
+        "Sheet" => Process::Sheet,
+        "Printed" => Process::of_made(material, &[&item.part_name]),
+        _ => Process::Buy,
+    };
+    let spec = match process {
+        Process::Cnc => material,
+        // "Sheet · 5052-H32 Aluminum Sheet" would say it twice.
+        Process::Sheet => material.trim_end_matches(" Sheet"),
+        Process::Print | Process::Buy => &item.spec,
+    };
+    format!("{} · {spec}", process.label())
+}
+
 fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
+    const GAP: f32 = 8.0;
     let [qty_w, mass_w, cost_w] = if frame.compact {
-        [24.0, 46.0, 42.0]
+        [20.0, 46.0, 46.0]
     } else {
-        [34.0, 56.0, 56.0]
+        [20.0, 49.0, 49.0]
     };
     let num = |value: String, w: f32, ink: Color| {
         text(value)
@@ -4520,7 +4841,7 @@ fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
         row()
             .w_full()
             .pb(8.0)
-            .gap(10.0)
+            .gap(GAP)
             .items_baseline()
             .child(
                 text("Bill of materials")
@@ -4539,8 +4860,8 @@ fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
             row()
                 .key(format!("bom_row_{idx}"))
                 .w_full()
-                .py(8.0)
-                .gap(10.0)
+                .py(7.0)
+                .gap(GAP)
                 .items_center()
                 .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
                 .child(
@@ -4550,20 +4871,7 @@ fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .min_w(0.0)
                         .gap(2.0)
                         .child(text(&item.part_name).font(BODY).color(p.text).wrap())
-                        .child(
-                            text(format!(
-                                "{} · {}",
-                                if item.kind == "Printed" {
-                                    "Print"
-                                } else {
-                                    "Buy"
-                                },
-                                item.spec
-                            ))
-                            .font(META)
-                            .color(p.text_dim)
-                            .wrap(),
-                        ),
+                        .child(text(bom_spec(item)).font(META).color(p.text_dim).wrap()),
                 )
                 .child(num(item.qty.to_string(), qty_w, p.text_muted))
                 .child(num(format!("{:.1} g", item.mass_g), mass_w, p.text_muted))
@@ -4574,7 +4882,7 @@ fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
         row()
             .w_full()
             .pt(10.0)
-            .gap(10.0)
+            .gap(GAP)
             .items_baseline()
             .border_sides([1.0, 0.0, 0.0, 0.0], p.border_strong)
             .child(text("Total").font(LABEL).color(p.text).grow(1.0))
@@ -5077,14 +5385,45 @@ fn check_name(code: DiagnosticCode) -> &'static str {
     }
 }
 
+/// The short name of a check. Machining checks share a diagnostic code with assembly retention
+/// (and their walls and fits with printed ones), so those go by what their title says they measure.
+fn check_kind(chk: &CheckItem) -> &'static str {
+    let Some(rest) = chk.title.strip_prefix("CNC ") else {
+        return check_name(chk.code);
+    };
+    let about = |word: &str| rest.contains(word);
+    if about("accessib") {
+        if chk.calibration.starts_with("3+2") {
+            "CNC 3+2 access"
+        } else {
+            "CNC tool access"
+        }
+    } else if about("pocket") {
+        "CNC pocket L/D"
+    } else if about("corner") {
+        "CNC corner radius"
+    } else if about("wall") {
+        "CNC wall"
+    } else if about("solid") {
+        "CNC solid"
+    } else {
+        check_name(chk.code)
+    }
+}
+
 /// Short name for a check, qualified by its face when the same kind of check appears twice.
 fn check_label(chk: &CheckItem, all: &[CheckItem]) -> String {
-    let name = check_name(chk.code);
-    let repeated = all.iter().filter(|c| c.code == chk.code).count() > 1;
+    let name = check_kind(chk);
+    let repeated = all.iter().filter(|c| check_kind(c) == name).count() > 1;
     match (&chk.face, repeated) {
         (Some(face), true) => {
             let leaf = face.rsplit('.').next().unwrap_or(face).replace('_', " ");
-            format!("{} {}", capitalised(&leaf), name.to_lowercase())
+            let kind = if name.starts_with("CNC ") {
+                name.to_string()
+            } else {
+                name.to_lowercase()
+            };
+            format!("{} {kind}", capitalised(&leaf))
         }
         _ => name.to_string(),
     }
@@ -5178,6 +5517,17 @@ impl Reading {
             return whole();
         };
         let note = note.trim_end_matches(" gap").trim_end_matches(" mm");
+        // ISO 286 fits are quoted in whole microns: `[+7, +41 µm]`.
+        if let Some((low, high)) = note
+            .strip_prefix('[')
+            .and_then(|note| note.strip_suffix(" µm]"))
+            .and_then(|bounds| bounds.split_once(", "))
+        {
+            return Self {
+                figure: typographic(&format!("{figure} mm")),
+                gap: Some(typographic(&format!("{low} to {high} µm"))),
+            };
+        }
         let bounds = note.trim_matches(['[', ']']).split(", ");
         let Ok(bounds) = bounds.map(str::parse::<f64>).collect::<Result<Vec<_>, _>>() else {
             return whole();
@@ -5264,7 +5614,7 @@ fn leading_quantity(measured: &str) -> String {
 /// The fullest form of a measurement that fits `budget` points, dropping whole trailing facts
 /// rather than cutting a number in half.
 fn fit_measure(raw: &str, size: f32, budget: f32) -> String {
-    let full = typographic(raw);
+    let full = typographic(raw).replace("([", "(").replace("])", ")");
     let fits = |s: &str| s.chars().count() as f32 * size * MONO_ADVANCE <= budget;
     let before_note = full.split(" (").next().unwrap_or(&full).to_string();
     let first_fact = before_note
@@ -5883,7 +6233,11 @@ mod tests {
     #[test]
     fn the_bench_verdict_follows_the_numbers_beside_it() {
         let verdict = |rt: &Runtime<AppState>| ink(rt, "bench_status")[0].0.clone();
-        let rt = latch_bench((1280.0, 800.0), |_| {});
+        // FlatOnSideY aligns print layers with cam.hook bending so adaptive H8 FEA passes at 35 N
+        // while the orientation-blind beam estimate still flags overload.
+        let rt = latch_bench((1280.0, 800.0), |st| {
+            st.set_fea_orientation(PrintOrientation::FlatOnSideY);
+        });
         let fea = rt.state.fea_result.as_ref().expect("a stress field");
         assert!(fea.passed && fea.safety_factor_z > rt.state.sim_target());
         assert!(!rt.state.sim.passed, "the beam estimate disagrees here");
@@ -6166,5 +6520,208 @@ mod tests {
         assert_eq!(change_figures(&state), "Matches the kept file");
         state.set_param("pitch", 62.0);
         assert_eq!(change_figures(&state), "IoU 93.7% · 2 bores shifted");
+    }
+
+    /// Windows the servo bracket is checked at: the default, a small desktop, the smallest.
+    const BRACKET_DESKS: [(f32, f32); 3] = [(1280.0, 800.0), (1100.0, 720.0), (960.0, 640.0)];
+
+    #[test]
+    fn eleven_parameters_never_touch() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        assert_eq!(state.doc.params.len(), 11);
+        for edited in [false, true] {
+            if edited {
+                // The widest values, and `Keep` and `Reset` on screen.
+                for spec in state.doc.params.clone() {
+                    state.overrides.insert(spec.name, spec.max);
+                }
+            }
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("edited {edited}, {size:?}");
+                assert_no_overlap(&rt, "params_dock", &context);
+
+                let mut boxes = Vec::new();
+                for idx in 0..11 {
+                    // Label and value keep a clear gap inside the tile, and stay inside it.
+                    let card = format!("param_card_{idx}");
+                    let ([x, y, w, h], _) = rt.presented(&card).expect("a tile");
+                    let mut words = ink(&rt, "params_dock");
+                    words.retain(|(_, [tx, ty, _, _])| {
+                        (x..x + w).contains(tx) && (y..y + h).contains(ty)
+                    });
+                    let [(label, [lx, _, lw, _]), (value, [vx, _, vw, _])] = &words[..] else {
+                        panic!("{card} shows a label and a value: {words:?}");
+                    };
+                    assert!(!label.contains('…'), "{label:?} is cut, {context}");
+                    assert!(
+                        vx - (lx + lw) >= 6.0,
+                        "{label:?} meets {value:?}, {context}"
+                    );
+                    assert!(*lx >= x && vx + vw <= x + w + 0.5, "{card}, {context}");
+                    boxes.push([x, y, w, h]);
+                }
+                for pair in boxes.windows(2) {
+                    let ([ax, ay, aw, _], [bx, by, _, _]) = (pair[0], pair[1]);
+                    assert!((ay - by).abs() > 1.0 || bx - (ax + aw) >= 16.0, "{context}");
+                }
+
+                // Two rows at most, so the model keeps its height.
+                let ([_, _, _, tall], _) = rt.presented("params_dock").expect("the rail");
+                assert!(tall <= 124.0, "the rail takes {tall}, {context}");
+                if size.0 >= 1280.0 {
+                    assert!(
+                        inside(&rt, "param_card_10", "params_dock"),
+                        "a default window shows every parameter at once"
+                    );
+                }
+                let actions = if edited {
+                    "param_actions"
+                } else {
+                    "param_synced"
+                };
+                assert!(inside(&rt, actions, "params_dock"), "{context}");
+                state = rt.state;
+            }
+        }
+    }
+
+    #[test]
+    fn long_parameter_labels_drop_their_qualifiers_first() {
+        let size = META.size;
+        assert_eq!(
+            fit_label("5052-H32 sheet thickness", size, 95.0),
+            "Sheet thickness"
+        );
+        assert_eq!(
+            fit_label("H7/g6 bearing bore Ø", size, 90.0),
+            "Bearing bore Ø"
+        );
+        assert_eq!(fit_label("Base length", size, 200.0), "Base length");
+        assert_eq!(fit_label("wall", size, 1.0), "wall");
+        assert_eq!(
+            [0.05, 0.25, 0.2, 0.5, 1.0].map(step_decimals),
+            [2, 2, 1, 1, 0]
+        );
+    }
+
+    #[test]
+    fn hybrid_parts_say_how_they_are_made() {
+        let process = |material, name| Process::of_made(material, &[name]);
+        assert_eq!(process("6061-T6 Aluminum", "cnc_base"), Process::Cnc);
+        assert_eq!(process("5052-H32 Aluminum Sheet", "gusset"), Process::Sheet);
+        assert_eq!(process("304 Stainless Steel", "plate"), Process::Cnc);
+        assert_eq!(process("PETG", "sheet_holder"), Process::Print);
+        assert_eq!(process("Steel-filled PLA", "knob"), Process::Print);
+
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        for size in BRACKET_DESKS {
+            let rt = window(state, size);
+            let made: Vec<String> = part_rows(&rt.state)
+                .iter()
+                .map(|members| ink(&rt, &format!("part_row_{}", members[0])))
+                .map(|words| words[words.len() - 2].0.clone())
+                .collect();
+            assert_eq!(made, ["CNC", "Sheet", "Buy", "Buy", "Print"], "{size:?}");
+            for label in ["CNC 3+2 access", "CNC pocket L/D", "Retention"] {
+                assert!(says(&rt, "sidebar_scroll", label), "{label}, {size:?}");
+            }
+            assert_no_overlap(&rt, "sidebar_scroll", &format!("{size:?}"));
+            state = rt.state;
+        }
+    }
+
+    #[test]
+    fn the_servo_bench_opens_at_its_declared_load() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        assert_eq!(state.sim_inputs.load_n, 120.0);
+        assert_eq!(state.max_load_n(), 300.0);
+        state.set_tab(Tab::TryIt);
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                assert!(says(&rt, "bench_load", "120"), "{context}");
+                assert_no_overlap(&rt, "try_bench_pane", &context);
+                assert_no_overlap(&rt, "proof_audit_table", &context);
+                // The table gives the short name, or the full title where all of them fit.
+                for (label, title) in [
+                    ("CNC 3+2 access", "CNC tool accessibility"),
+                    ("CNC pocket L/D", "CNC pocket depth aspect ratio (L/D)"),
+                ] {
+                    let named = |name| says(&rt, "proof_audit_table", name);
+                    assert!(named(label) || named(title), "{label}, {context}");
+                }
+                if size.0 >= 1160.0 {
+                    // The face reads in full: nothing is taken out of its middle.
+                    for path in ["cnc_base.bearing_bore", "cnc_base.pocket_left"] {
+                        assert!(says(&rt, "proof_audit_table", path), "{path}, {context}");
+                    }
+                }
+                state = rt.state;
+            }
+        }
+        // Lighter rules keep the default push, and a model never inherits the last one's load.
+        for sample in 0..4 {
+            state.switch_model(sample);
+            assert_eq!(state.sim_inputs.load_n, 35.0, "sample {sample}");
+            assert_eq!(state.max_load_n(), 120.0, "sample {sample}");
+        }
+        state.switch_model(4);
+        assert_eq!(state.sim_inputs.load_n, 120.0);
+    }
+
+    #[test]
+    fn the_servo_build_summary_is_never_clipped() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        state.set_tab(Tab::BuildIt);
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                assert_no_overlap(&rt, "build_summary_pane", &context);
+                let ([x, _, w, _], _) = rt.presented("build_summary_pane").expect("summary");
+                for (word, [at, _, wide, _]) in ink(&rt, "build_summary_pane") {
+                    assert!(
+                        at >= x && at + wide <= x + w - 17.5,
+                        "{word:?} leaves its column: {context}"
+                    );
+                }
+                for format in [
+                    "STEP",
+                    "AP242",
+                    "3MF",
+                    "STL",
+                    "DXF",
+                    "1:1 PDF",
+                    "URDF",
+                    "BOM",
+                    "Guide PDF",
+                ] {
+                    assert!(
+                        says(&rt, "build_summary_pane", format),
+                        "{format}: {context}"
+                    );
+                }
+                for spec in [
+                    "CNC · 6061-T6 Aluminum",
+                    "Sheet · 5052-H32 Aluminum",
+                    "Print · PA12-CF · 0.20 mm",
+                ] {
+                    assert!(says(&rt, "bom_table", spec), "{spec}: {context}");
+                }
+                assert!(inside(&rt, "export_guide_pdf_btn", "build_summary_pane"));
+                if size.1 >= 800.0 {
+                    // Every line of the bill is on screen without a scroll.
+                    assert!(inside(&rt, "bom_row_4", "build_summary_pane"), "{context}");
+                }
+                state = rt.state;
+            }
+        }
+        // A model that is only printed has no shop facts to show.
+        let rt = desk(0, (1280.0, 800.0), |st| st.set_tab(Tab::BuildIt));
+        assert!(rt.presented("shop_summary").is_none());
     }
 }

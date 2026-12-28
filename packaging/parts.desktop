@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=parts
+GenericName=CAD Review Studio
+Comment=Calm native 3D CAD studio, physical proof engine, and direct B-rep slicer
+Exec=parts %F
+TryExec=parts
+Icon=parts
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;Development;
+Keywords=cad;3d;step;stp;3mf;stl;brep;slicer;cnc;engineering;parts;
+MimeType=text/x-parts;application/x-parts;model/step;application/step;model/3mf;model/stl;application/sla;
+StartupNotify=true
+StartupWMClass=parts

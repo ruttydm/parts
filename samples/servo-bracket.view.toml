@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.72
+pitch = 0.42
+distance = 142.0
+
+[[pins]]
+id = "pin-1"
+face = "cnc_base.bearing_bore"
+author = "Rutger"
+text = "Verify Ø20.00 H7/g6 bearing bore (+0.021 / 0.000 mm, Ra 0.8 um, perpendicularity 0.02 mm to Datum A)."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "sheet_gusset.bend_line"
+author = "Rutger"
+text = "Confirm 2.0 mm 5052-H32 90 deg bend (R2.5 inside radius, K=0.40) clears rear M4 SHCS heads with relief notches."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "nurbs_shroud.port"
+author = "Rutger"
+text = "Check trimmed-NURBS lofted cable shroud Ø10 mm pass-through cutout clears servo harness smoothly."
+resolved = false

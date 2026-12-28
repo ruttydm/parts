@@ -11,9 +11,15 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+authors = ["Ginger Media"]
+repository = "https://github.com/ruttydm/parts"
+homepage = "https://github.com/ruttydm/parts#readme"
+readme = "README.md"
+keywords = ["cad", "brep", "fea", "slicer", "3d-printing"]
+categories = ["graphics", "science", "command-line-utilities"]
 
 [workspace.dependencies]
 parts-geom = { path = "crates/parts-geom" }

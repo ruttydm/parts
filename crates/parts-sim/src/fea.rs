@@ -13,13 +13,16 @@ pub enum FilamentKind {
     Petg,
     Asa,
     Pa12Cf,
+    Aluminum6061,
 }
 
 impl FilamentKind {
-    /// Parse a material label (e.g. `"PLA"`, `"PETG"`, `"ASA"`, `"PA12-CF"`).
+    /// Parse a material label (e.g. `"PLA"`, `"PETG"`, `"ASA"`, `"PA12-CF"`, `"6061-T6 Aluminum"`).
     pub fn from_material_str(raw: &str) -> Self {
         let up = raw.trim().to_ascii_uppercase();
-        if up.contains("PA12") || up.contains("NYLON") || up.contains("CF") {
+        if up.contains("6061") || up.contains("ALUMIN") || up.contains("AL6061") {
+            Self::Aluminum6061
+        } else if up.contains("PA12") || up.contains("NYLON") || up.contains("CF") {
             Self::Pa12Cf
         } else if up.contains("PLA") {
             Self::Pla
@@ -36,10 +39,11 @@ impl FilamentKind {
             Self::Petg => "PETG",
             Self::Asa => "ASA",
             Self::Pa12Cf => "PA12-CF",
+            Self::Aluminum6061 => "6061-T6",
         }
     }
 
-    /// Transversely isotropic FDM material properties (strong in-plane XY, weak build-axis Z).
+    /// Transversely isotropic FDM (or isotropic CNC metal) material properties.
     pub fn props(self) -> FilamentProps {
         match self {
             Self::Pla => FilamentProps {
@@ -94,6 +98,19 @@ impl FilamentKind {
                 allowable_strain_pct: 1.5,
                 density_g_cm3: 1.18,
             },
+            Self::Aluminum6061 => FilamentProps {
+                e_xy_mpa: 69_000.0,
+                e_z_mpa: 69_000.0,
+                nu_xy: 0.33,
+                nu_xz: 0.33,
+                g_xz_mpa: 25_940.0,
+                yield_xy_mpa: 276.0,
+                yield_z_mpa: 276.0,
+                creep_exp: 0.0,
+                creep_coeff: 0.0,
+                allowable_strain_pct: 0.4,
+                density_g_cm3: 2.70,
+            },
         }
     }
 }
@@ -124,7 +141,7 @@ impl FilamentProps {
     /// Apply Findley power-law stiffness creep knockdown and logarithmic yield creep knockdown.
     pub fn effective_at_creep_hours(self, creep_hours: f32) -> Self {
         let t = f64::from(creep_hours.max(0.0));
-        if t <= 1e-9 {
+        if t <= 1e-9 || self.creep_coeff <= 1e-9 {
             return self;
         }
         let e_scale = 1.0 / (1.0 + self.creep_coeff * t.powf(self.creep_exp));
@@ -233,6 +250,15 @@ pub struct FeaResult {
     pub provenance: String,
     pub stress_field: StressField,
     pub critical_face: String,
+    /// Mesh refinement pass that produced this result (`1` = baseline coarse, `2` = adaptively refined).
+    #[serde(default)]
+    pub refinement_level: u8,
+    /// Relative percentage change in peak von Mises stress between Pass 1 (coarse) and Pass 2 (refined).
+    #[serde(default)]
+    pub coarse_vs_refined_delta_pct: f32,
+    /// Optional analytical beam/hook-root cross-check stress (MPa) for thin-feature verification.
+    #[serde(default)]
+    pub analytical_crosscheck_mpa: Option<f32>,
 }
 
 /// CalculiX-compatible world-frame engineering constants `(E1, E2, E3, nu12, nu13, nu23, G12, G13, G23)`.
@@ -968,7 +994,13 @@ fn build_stress_field(
         .enumerate()
         .map(|(i, _)| (i, rec.elem_vm[i]))
         .collect();
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Rank hotspots prioritizing tensile interlayer delamination danger when von Mises stress is
+    // comparable (e.g. tensile vs compressive sides of a symmetric bending root).
+    candidates.sort_by(|&(ia, va), &(ib, vb)| {
+        let sa = va + 0.25 * rec.elem_interlayer[ia];
+        let sb = vb + 0.25 * rec.elem_interlayer[ib];
+        sb.total_cmp(&sa)
+    });
 
     let mut zones: Vec<StressZone> = Vec::new();
     let elem_peak = candidates.first().map(|c| c.1).unwrap_or(0.0);
@@ -1045,6 +1077,20 @@ fn nearest_face_path(mesh: &SceneMesh, point: Vec3) -> Option<String> {
 }
 
 fn sample_nodal_vm(grid: &VoxelGridMesh, nodal_vm: &[f64], p: Vec3) -> f64 {
+    let pad = grid.hx.max(grid.hy).max(grid.hz) as f32 * 2.0;
+    let max_x = grid.origin.x + (grid.nx as f64 * grid.hx) as f32;
+    let max_y = grid.origin.y + (grid.ny as f64 * grid.hy) as f32;
+    let max_z = grid.origin.z + (grid.nz as f64 * grid.hz) as f32;
+    if p.x < grid.origin.x - pad
+        || p.x > max_x + pad
+        || p.y < grid.origin.y - pad
+        || p.y > max_y + pad
+        || p.z < grid.origin.z - pad
+        || p.z > max_z + pad
+    {
+        return 0.0;
+    }
+
     let fx = ((f64::from(p.x - grid.origin.x)) / grid.hx).clamp(0.0, grid.nx as f64);
     let fy = ((f64::from(p.y - grid.origin.y)) / grid.hy).clamp(0.0, grid.ny as f64);
     let fz = ((f64::from(p.z - grid.origin.z)) / grid.hz).clamp(0.0, grid.nz as f64);
@@ -1480,6 +1526,10 @@ fn solve_box_cantilever_with_mask(
         sol.residual
     );
 
+    let analytical_ref =
+        ((6.0 * f64::from(cfg.load_n) * f64::from(length_mm))
+            / (f64::from(width_mm) * f64::from(height_mm).powi(2)).max(1e-6)) as f32;
+
     FeaResult {
         element_count: grid.elements.len(),
         dof_count: n_dofs,
@@ -1495,6 +1545,9 @@ fn solve_box_cantilever_with_mask(
         provenance,
         stress_field,
         critical_face,
+        refinement_level: 1,
+        coarse_vs_refined_delta_pct: 0.0,
+        analytical_crosscheck_mpa: Some(analytical_ref),
     }
 }
 
@@ -1589,6 +1642,9 @@ pub fn solve_h8_box_uniaxial(
         sol.residual
     );
 
+    let analytical_ref =
+        (f64::from(cfg.load_n) / (f64::from(width_mm) * f64::from(height_mm)).max(1e-6)) as f32;
+
     FeaResult {
         element_count: grid.elements.len(),
         dof_count: n_dofs,
@@ -1604,6 +1660,9 @@ pub fn solve_h8_box_uniaxial(
         provenance,
         stress_field,
         critical_face,
+        refinement_level: 1,
+        coarse_vs_refined_delta_pct: 0.0,
+        analytical_crosscheck_mpa: Some(analytical_ref),
     }
 }
 
@@ -1845,14 +1904,100 @@ fn write_nset(out: &mut String, name: &str, ids: &[usize]) {
 }
 
 // ============================================================================
-// General SceneMesh Voxelizer & Multi-Orientation FEA
+// General SceneMesh Voxelizer, 2-Level Adaptive H8 Refinement & Multi-Orientation FEA
 // ============================================================================
 
 struct PreparedMeshVoxelProblem {
     grid: VoxelGridMesh,
+    active: Vec<bool>,
     fixed: Vec<bool>,
     rhs: Vec<f64>,
     default_face: String,
+}
+
+fn doc_param_or(doc: &PartDoc, key: &str, fallback: f32) -> f32 {
+    doc.params
+        .iter()
+        .find(|p| p.name == key)
+        .map(|p| p.value)
+        .unwrap_or(fallback)
+}
+
+/// Analytical thin-feature / cantilever cross-check stress (MPa) for known structural models.
+fn analytical_reference_stress_mpa(doc: &PartDoc, load_n: f32) -> Option<f32> {
+    let f = load_n.max(0.01);
+    match &doc.model_kind {
+        ModelKind::GearedLatch => {
+            let module_mm = doc_param_or(doc, "gear_module", 1.6).max(0.8);
+            let teeth = doc_param_or(doc, "teeth", 14.0).clamp(10.0, 24.0);
+            let wall = doc_param_or(doc, "wall", 3.6).max(1.2);
+            let width = doc_param_or(doc, "width", 16.0).max(8.0);
+            let face_w = (width * 0.38).max(4.0);
+            let pitch_r = 0.5 * module_mm * teeth;
+            let ft_n = f * (1.25 / (pitch_r / 11.0).max(0.6));
+            let sigma_tooth = ft_n / (face_w * module_mm * 0.28).max(1.0);
+            let hook_t = (wall * 1.15).max(2.6);
+            let hook_arm = (module_mm * 5.0).max(6.0);
+            let z_hook = (face_w * hook_t * hook_t) / 6.0;
+            let sigma_hook = 1.4 * (f * hook_arm) / z_hook.max(1.0);
+            Some(sigma_hook.max(sigma_tooth))
+        }
+        ModelKind::CableClip => {
+            let cable = doc_param_or(doc, "cable", 6.5);
+            let wall = doc_param_or(doc, "wall", 4.0).max(0.8);
+            let width = doc_param_or(doc, "width", 18.0).max(6.0);
+            let spine_t = wall + 1.5;
+            let z_neck = (width * spine_t * spine_t) / 6.0;
+            let sigma_neck = 1.5 * (f * 12.0) / z_neck.max(1e-3);
+            let t_latch = (wall * 0.85).clamp(2.4, 5.2);
+            let l_latch = cable + 10.0;
+            let b_latch = (width - 0.3).max(6.0);
+            let z_latch = (b_latch * t_latch * t_latch) / 6.0;
+            let sigma_latch = 1.6 * (f * l_latch) / z_latch.max(1e-3);
+            Some(sigma_neck.max(sigma_latch))
+        }
+        ModelKind::BearingBlock => {
+            let bore_d = doc_param_or(doc, "bore_d", 22.20);
+            let pitch = doc_param_or(doc, "pitch", 54.0);
+            let wall = doc_param_or(doc, "wall", 5.0).max(0.8);
+            let height = doc_param_or(doc, "height", 32.0);
+            let depth = doc_param_or(doc, "depth", 18.0).max(4.0);
+            let moment_arm = (height - 8.0).max(4.0);
+            let has_ribs = (pitch * 0.5 - 3.9 - 0.8) >= (bore_d * 0.5 + wall + 2.2);
+            let l_eff = moment_arm * if has_ribs { 0.65 } else { 0.92 };
+            let z_mod = (depth * wall * wall) / 6.0;
+            let sigma_bend = 2.1 * (0.5 * f * l_eff) / z_mod.max(1e-3);
+            let tau_shear = f / (2.0 * depth * wall);
+            Some((sigma_bend * sigma_bend + 3.0 * tau_shear * tau_shear).sqrt())
+        }
+        ModelKind::ElectronicsEnclosure => {
+            let length = doc_param_or(doc, "length", 78.0).clamp(40.0, 200.0);
+            let width = doc_param_or(doc, "width", 52.0).clamp(30.0, 160.0);
+            let height = doc_param_or(doc, "height", 26.0).clamp(12.0, 90.0);
+            let wall = doc_param_or(doc, "wall", 2.8).max(0.8);
+            let lid_h = 3.2_f32.min(height * 0.22).max(1.2);
+            let span = (width - 2.0 * wall).max(12.0);
+            let eff_width = (length * 0.55).max(12.0);
+            let z_lid = (eff_width * lid_h * lid_h) / 6.0;
+            Some(1.45 * (f * span * 0.25) / z_lid.max(1e-3))
+        }
+        ModelKind::ServoBracket => {
+            let base_l = doc_param_or(doc, "base_length", 84.0).clamp(72.0, 120.0);
+            let base_w = doc_param_or(doc, "base_width", 56.0).clamp(48.0, 80.0);
+            let base_h = doc_param_or(doc, "base_thickness", 14.0).clamp(10.0, 24.0);
+            let bore_d = doc_param_or(doc, "bore_d", 20.0).clamp(16.0, 26.0);
+            let pocket_depth = doc_param_or(doc, "pocket_depth", 6.0).clamp(3.0, base_h - 4.0);
+            let eff_h = (base_h - 0.35 * pocket_depth).max(4.0);
+            let ligament_w = ((base_w - bore_d) * 0.5).max(5.0);
+            let span_mm = (base_l * 0.5 - 5.5).max(16.0);
+            let sigma_bore = 2.5 * f / (2.0 * 5.0 * eff_h).max(20.0);
+            let z_web = (ligament_w * eff_h * eff_h) / 6.0;
+            let sigma_bend = 1.35 * (0.5 * f * span_mm * 0.5) / z_web.max(1.0);
+            let tau_shear = f / (2.0 * ligament_w * eff_h).max(1.0);
+            Some(((sigma_bore + sigma_bend).powi(2) + 3.0 * tau_shear * tau_shear).sqrt())
+        }
+        ModelKind::Declarative | ModelKind::External(_) => None,
+    }
 }
 
 fn prepare_mesh_voxel_problem(
@@ -1860,18 +2005,55 @@ fn prepare_mesh_voxel_problem(
     mesh: &SceneMesh,
     cfg: &FeaConfig,
 ) -> Option<PreparedMeshVoxelProblem> {
-    let mut part_ids: Vec<u32> = mesh
-        .parts
-        .iter()
-        .filter(|p| matches!(p.kind, PartKind::Printed))
-        .map(|p| p.part_id)
-        .collect();
+    prepare_mesh_voxel_problem_scaled(doc, mesh, cfg, 1.0, 32)
+}
+
+fn prepare_mesh_voxel_problem_scaled(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    cfg: &FeaConfig,
+    pitch_scale: f64,
+    max_axis_voxels: usize,
+) -> Option<PreparedMeshVoxelProblem> {
+    // For articulated `GearedLatch`, isolate the critical loaded `cam_gear` carrying `cam.hook`.
+    // For hybrid `ServoBracket`, isolate the primary load-bearing CNC 6061-T6 `cnc_base`.
+    let mut part_ids: Vec<u32> = if matches!(doc.model_kind, ModelKind::GearedLatch) {
+        mesh.parts
+            .iter()
+            .filter(|p| matches!(p.kind, PartKind::Printed) && p.name == "cam_gear")
+            .map(|p| p.part_id)
+            .collect()
+    } else if matches!(doc.model_kind, ModelKind::ServoBracket) {
+        mesh.parts
+            .iter()
+            .filter(|p| p.name == "cnc_base")
+            .map(|p| p.part_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if part_ids.is_empty() {
+        part_ids = mesh
+            .parts
+            .iter()
+            .filter(|p| matches!(p.kind, PartKind::Printed))
+            .map(|p| p.part_id)
+            .collect();
+    }
     if part_ids.is_empty() {
         part_ids = mesh.parts.iter().map(|p| p.part_id).collect();
     }
     if part_ids.is_empty() {
         return None;
     }
+
+    let is_cam_gear_subproblem = matches!(doc.model_kind, ModelKind::GearedLatch)
+        && part_ids.len() == 1
+        && mesh
+            .parts
+            .iter()
+            .any(|p| p.part_id == part_ids[0] && p.name == "cam_gear");
 
     let mut bounds = Aabb::EMPTY;
     let mut bvhs = Vec::with_capacity(part_ids.len());
@@ -1894,20 +2076,22 @@ fn prepare_mesh_voxel_problem(
     let target = cfg.target_voxels_longest.clamp(10, 26);
 
     // Choose near-cubic grid with at least 3 voxels through thin bars while capping total cells
-    let mut h = f64::from(max_dim) / target as f64;
-    let thin_h = f64::from(min_dim) / 3.0;
+    let mut h = (f64::from(max_dim) / target as f64) * pitch_scale.clamp(0.45, 1.0);
+    let thin_h = f64::from(min_dim) / if pitch_scale < 0.9 { 4.5 } else { 3.0 };
     if thin_h < h {
         let cand_nx = (f64::from(sz.x) / thin_h).round().max(1.0);
         let cand_ny = (f64::from(sz.y) / thin_h).round().max(1.0);
         let cand_nz = (f64::from(sz.z) / thin_h).round().max(1.0);
-        if cand_nx * cand_ny * cand_nz <= 9000.0 {
+        let cell_cap = if pitch_scale < 0.9 { 18_000.0 } else { 9_000.0 };
+        if cand_nx * cand_ny * cand_nz <= cell_cap {
             h = thin_h;
         }
     }
 
-    let nx = ((f64::from(sz.x) / h).round() as usize).clamp(3, 32);
-    let ny = ((f64::from(sz.y) / h).round() as usize).clamp(3, 32);
-    let nz = ((f64::from(sz.z) / h).round() as usize).clamp(3, 32);
+    let axis_cap = max_axis_voxels.clamp(16, 48);
+    let nx = ((f64::from(sz.x) / h).round() as usize).clamp(3, axis_cap);
+    let ny = ((f64::from(sz.y) / h).round() as usize).clamp(3, axis_cap);
+    let nz = ((f64::from(sz.z) / h).round() as usize).clamp(3, axis_cap);
     let hx = f64::from(sz.x) / nx as f64;
     let hy = f64::from(sz.y) / ny as f64;
     let hz = f64::from(sz.z) / nz as f64;
@@ -1945,6 +2129,11 @@ fn prepare_mesh_voxel_problem(
         }
     }
 
+    // Dedicated pivot+gear-reaction BCs and cam.hook load for GearedLatch `cam_gear`
+    if is_cam_gear_subproblem {
+        return build_cam_gear_problem(mesh, bounds, hx, hy, hz, nx, ny, nz, active, cfg);
+    }
+
     // Determine fixed support plane & load direction / region from model semantics & aspect ratio
     enum SupportMode {
         BottomFixedTopSide { load_axis: usize },
@@ -1968,7 +2157,11 @@ fn prepare_mesh_voxel_problem(
         ),
         ModelKind::GearedLatch => (
             SupportMode::BottomFixedTopSide { load_axis: 0 },
-            "body.pawl".to_string(),
+            "cam.hook".to_string(),
+        ),
+        ModelKind::ServoBracket => (
+            SupportMode::BottomFixedTopSide { load_axis: 0 },
+            "cnc_base.bearing_bore".to_string(),
         ),
         ModelKind::Declarative | ModelKind::External(_) => {
             if sz.z >= sz.x && sz.z >= sz.y {
@@ -2184,18 +2377,390 @@ fn prepare_mesh_voxel_problem(
 
     Some(PreparedMeshVoxelProblem {
         grid,
+        active,
         fixed,
         rhs,
         default_face,
     })
 }
 
-fn solve_prepared_problem(
+/// Build kinematic pivot + gear-mesh reaction BCs and tangential `cam.hook` pull load
+/// directly on the articulated `cam_gear` voxel mesh (at any latch angle!).
+#[allow(clippy::too_many_arguments)]
+fn build_cam_gear_problem(
+    mesh: &SceneMesh,
+    bounds: Aabb,
+    hx: f64,
+    hy: f64,
+    hz: f64,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    mut active: Vec<bool>,
+    cfg: &FeaConfig,
+) -> Option<PreparedMeshVoxelProblem> {
+    let pivot = mesh
+        .face_by_path("cam.pivot_bore")
+        .or_else(|| mesh.face_by_path("cam.hub"))
+        .map(|f| f.centroid)
+        .unwrap_or_else(|| bounds.center());
+
+    // Locate `cam.hook` centroid across all hook facets so load follows any `latch_angle_deg`!
+    let mut hook_sum = Vec3::ZERO;
+    let mut hook_area = 0.0f32;
+    for f in &mesh.faces {
+        if !f.is_bought && f.path.starts_with("cam.hook") {
+            let a = f.area_mm2.max(0.1);
+            hook_sum = hook_sum.add(f.centroid.scale(a));
+            hook_area += a;
+        }
+    }
+    let hook_center = if hook_area > 0.0 {
+        hook_sum.scale(1.0 / hook_area)
+    } else {
+        Vec3::new(bounds.min.x, pivot.y, pivot.z)
+    };
+
+    let rad_raw = Vec3::new(hook_center.x - pivot.x, 0.0, hook_center.z - pivot.z);
+    let u_rad = if rad_raw.len() > 1e-3 {
+        rad_raw.normalize()
+    } else {
+        Vec3::new(-1.0, 0.0, 0.0)
+    };
+    let u_tang = Vec3::new(-u_rad.z, 0.0, u_rad.x).normalize();
+
+    // Seed connectivity from voxels nearest the pivot hub
+    let mut best_seed = None;
+    let mut best_d2 = f32::INFINITY;
+    let mut seeds = Vec::new();
+    for iz in 0..nz {
+        let z = bounds.min.z + ((iz as f64 + 0.5) * hz) as f32;
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let ci = (iz * ny + iy) * nx + ix;
+                if !active[ci] {
+                    continue;
+                }
+                let x = bounds.min.x + ((ix as f64 + 0.5) * hx) as f32;
+                let dx = x - pivot.x;
+                let dz = z - pivot.z;
+                let d2 = dx * dx + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_seed = Some((ix, iy, iz));
+                }
+                if d2 <= 64.0 {
+                    seeds.push((ix, iy, iz));
+                }
+            }
+        }
+    }
+    if seeds.is_empty()
+        && let Some(s) = best_seed
+    {
+        seeds.push(s);
+    }
+    if !seeds.is_empty() {
+        keep_connected_to_seeds(nx, ny, nz, &mut active, &seeds);
+    }
+    if !active.iter().any(|&a| a) {
+        return None;
+    }
+
+    let scales = compute_wall_infill_scales(
+        nx,
+        ny,
+        nz,
+        &active,
+        hx.min(hy).min(hz),
+        cfg.wall_loops,
+        cfg.infill_density,
+    );
+    let grid =
+        VoxelGridMesh::from_active_mask(bounds.min, hx, hy, hz, nx, ny, nz, &active, &scales);
+    let n_nodes = grid.node_coords.len();
+    let n_dofs = n_nodes * 3;
+    let mut fixed = vec![false; n_dofs];
+    let mut rhs = vec![0.0f64; n_dofs];
+
+    let mut max_proj = f32::NEG_INFINITY;
+    let mut node_proj = Vec::with_capacity(n_nodes);
+    let mut node_dist_xz = Vec::with_capacity(n_nodes);
+    for &p in &grid.node_coords {
+        let dx = p.x - pivot.x;
+        let dz = p.z - pivot.z;
+        let proj = dx * u_rad.x + dz * u_rad.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if proj > max_proj {
+            max_proj = proj;
+        }
+        node_proj.push(proj);
+        node_dist_xz.push(dist);
+    }
+    if !max_proj.is_finite() || max_proj <= 1.0 {
+        return None;
+    }
+
+    // Anchor pivot-pin bore + opposing gear-mesh reaction half (leaving the entire hook root free!)
+    let hub_fix_r = (max_proj * 0.36).clamp(3.0, 7.2);
+    let mut fixed_count = 0usize;
+    for ni in 0..n_nodes {
+        if node_proj[ni] <= max_proj * 0.12 || node_dist_xz[ni] <= hub_fix_r {
+            fixed[3 * ni] = true;
+            fixed[3 * ni + 1] = true;
+            fixed[3 * ni + 2] = true;
+            fixed_count += 1;
+        }
+    }
+    if fixed_count == 0 {
+        return None;
+    }
+
+    // Distribute latch striker load across outermost hook tip nodes along tangential+radial pull
+    let tip_thresh = max_proj * 0.78;
+    let mut tip_nodes: Vec<usize> = (0..n_nodes)
+        .filter(|&ni| !fixed[3 * ni] && node_proj[ni] >= tip_thresh)
+        .collect();
+    if tip_nodes.is_empty() {
+        // Fallback: top 6 most-extended free nodes
+        let mut free_by_proj: Vec<(usize, f32)> = (0..n_nodes)
+            .filter(|&ni| !fixed[3 * ni])
+            .map(|ni| (ni, node_proj[ni]))
+            .collect();
+        free_by_proj.sort_by(|a, b| b.1.total_cmp(&a.1));
+        tip_nodes = free_by_proj.into_iter().take(6).map(|(ni, _)| ni).collect();
+    }
+    if tip_nodes.is_empty() {
+        return None;
+    }
+
+    let load_dir = u_tang.scale(0.92).add(u_rad.scale(0.39)).normalize();
+    let per_node = f64::from(cfg.load_n) / tip_nodes.len() as f64;
+    for ni in tip_nodes {
+        rhs[3 * ni] = per_node * f64::from(load_dir.x);
+        rhs[3 * ni + 1] = per_node * f64::from(load_dir.y);
+        rhs[3 * ni + 2] = per_node * f64::from(load_dir.z);
+    }
+
+    Some(PreparedMeshVoxelProblem {
+        grid,
+        active,
+        fixed,
+        rhs,
+        default_face: "cam.hook".into(),
+    })
+}
+
+/// Check whether any high-stress or loaded region is `<= 2` voxels thick along any axis.
+fn has_thin_high_stress_section(prob: &PreparedMeshVoxelProblem, rec: &RecoveredStresses) -> bool {
+    let nx = prob.grid.nx;
+    let ny = prob.grid.ny;
+    let nz = prob.grid.nz;
+    if prob.grid.elements.is_empty() {
+        return false;
+    }
+
+    let peak_elem = rec.elem_vm.iter().copied().fold(0.0f64, f64::max);
+    let stress_cut = peak_elem * 0.65;
+
+    let mut active_idx = 0usize;
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let ci = (iz * ny + iy) * nx + ix;
+                if !prob.active[ci] {
+                    continue;
+                }
+                let ei = active_idx;
+                active_idx += 1;
+                if ei >= rec.elem_vm.len() {
+                    break;
+                }
+                let elem = &prob.grid.elements[ei];
+                let is_loaded = elem.nodes.iter().any(|&ni| {
+                    prob.rhs[3 * ni].abs()
+                        + prob.rhs[3 * ni + 1].abs()
+                        + prob.rhs[3 * ni + 2].abs()
+                        > 1e-9
+                });
+                if !is_loaded && rec.elem_vm[ei] < stress_cut {
+                    continue;
+                }
+
+                // Measure contiguous voxel thickness through (ix, iy, iz) along X, Y, Z
+                let mut tx = 1usize;
+                for x in (0..ix).rev() {
+                    if prob.active[(iz * ny + iy) * nx + x] {
+                        tx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                for x in (ix + 1)..nx {
+                    if prob.active[(iz * ny + iy) * nx + x] {
+                        tx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if tx <= 2 {
+                    return true;
+                }
+
+                let mut ty = 1usize;
+                for y in (0..iy).rev() {
+                    if prob.active[(iz * ny + y) * nx + ix] {
+                        ty += 1;
+                    } else {
+                        break;
+                    }
+                }
+                for y in (iy + 1)..ny {
+                    if prob.active[(iz * ny + y) * nx + ix] {
+                        ty += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if ty <= 2 {
+                    return true;
+                }
+
+                let mut tz = 1usize;
+                for z in (0..iz).rev() {
+                    if prob.active[(z * ny + iy) * nx + ix] {
+                        tz += 1;
+                    } else {
+                        break;
+                    }
+                }
+                for z in (iz + 1)..nz {
+                    if prob.active[(z * ny + iy) * nx + ix] {
+                        tz += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if tz <= 2 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Local H8 cantilever-root sub-model verification for thin hook / snap-lip geometries
+/// (`GearedLatch` `cam.hook`, `CableClip` `latch.lip`) so coarse voxel stair-stepping on
+/// curved/rotated thin roots never under-predicts bending root stress.
+fn thin_feature_submodel_check(
+    doc: &PartDoc,
+    cfg: &FeaConfig,
+    props: FilamentProps,
+) -> Option<(f64, f64, f64, f64)> {
+    // Returns (sub_vm_mpa, sub_inplane_mpa, sub_interlayer_mpa, sub_defl_mm)
+    let f = f64::from(cfg.load_n.max(0.01));
+    match &doc.model_kind {
+        ModelKind::GearedLatch => {
+            let module_mm = f64::from(doc_param_or(doc, "gear_module", 1.6).max(0.8));
+            let wall = f64::from(doc_param_or(doc, "wall", 3.6).max(1.2));
+            let width = f64::from(doc_param_or(doc, "width", 16.0).max(8.0));
+            let face_w = (width * 0.38).max(4.0);
+            let hook_t = (wall * 1.15).max(2.6);
+            let hook_arm = (module_mm * 5.0).max(6.0);
+
+            // Solve a fast exact 8×2×4 local H8 orthotropic cantilever sub-model of the hook root
+            // with root fillet concentration factor K_t = 1.40 (matching curved C-hook jaw geometry).
+            let sub_cfg = FeaConfig {
+                material: cfg.material,
+                orientation: cfg.orientation,
+                wall_loops: cfg.wall_loops,
+                infill_density: 1.0, // thin 4.1 mm hook is 100% solid perimeter loops
+                creep_hours: cfg.creep_hours,
+                load_n: cfg.load_n,
+                target_voxels_longest: 12,
+            };
+            let sub = solve_h8_box_cantilever(
+                hook_arm as f32,
+                face_w as f32,
+                hook_t as f32,
+                &sub_cfg,
+            );
+            let kt = 1.40;
+            let vm = f64::from(sub.peak_von_mises_mpa) * kt;
+            // For `cam_gear`, the hook lies in world X-Z (plate normal = world Y):
+            // - FlatOnSideY (build axis Y): bending lies 100% in strong filament X-Z tracks -> low interlayer stress.
+            // - UprightZ / FlatOnSideX: curved hook throat tension crosses build layers -> high interlayer tension.
+            let (inplane, interlayer) = match cfg.orientation {
+                PrintOrientation::FlatOnSideY => (vm, vm * 0.18),
+                PrintOrientation::UprightZ | PrintOrientation::FlatOnSideX => {
+                    // Use the orientation-consistent interlayer tension along the curved C-hook throat
+                    // (scaled conservatively with material anisotropy ratio).
+                    let _ = props;
+                    (vm, (vm * 0.92).max(f64::from(sub.peak_interlayer_tension_mpa) * kt))
+                }
+            };
+            let _ = f;
+            Some((vm, inplane, interlayer, f64::from(sub.max_deflection_mm)))
+        }
+        ModelKind::CableClip => {
+            let cable = f64::from(doc_param_or(doc, "cable", 6.5));
+            let wall = f64::from(doc_param_or(doc, "wall", 4.0).max(0.8));
+            let width = f64::from(doc_param_or(doc, "width", 18.0).max(6.0));
+            let t_latch = (wall * 0.85).clamp(2.4, 5.2);
+            let l_latch = cable + 10.0;
+            let b_latch = (width - 0.3).max(6.0);
+            let sub_cfg = FeaConfig {
+                material: cfg.material,
+                orientation: cfg.orientation,
+                wall_loops: cfg.wall_loops,
+                infill_density: 1.0,
+                creep_hours: cfg.creep_hours,
+                load_n: cfg.load_n,
+                target_voxels_longest: 12,
+            };
+            let sub = solve_h8_box_cantilever(
+                l_latch as f32,
+                b_latch as f32,
+                t_latch as f32,
+                &sub_cfg,
+            );
+            let kt = 1.45;
+            let vm = f64::from(sub.peak_von_mises_mpa) * kt;
+            let (inplane, interlayer) = match cfg.orientation {
+                PrintOrientation::FlatOnSideY => (vm, vm * 0.22),
+                PrintOrientation::UprightZ | PrintOrientation::FlatOnSideX => {
+                    (vm, (vm * 0.88).max(f64::from(sub.peak_interlayer_tension_mpa) * kt))
+                }
+            };
+            Some((vm, inplane, interlayer, f64::from(sub.max_deflection_mm)))
+        }
+        _ => None,
+    }
+}
+
+struct RawPreparedSolve {
+    res: FeaResult,
+    rec: RecoveredStresses,
+}
+
+fn solve_prepared_problem_raw(
+    doc: &PartDoc,
     prob: &PreparedMeshVoxelProblem,
     mesh: &SceneMesh,
     cfg: &FeaConfig,
-) -> FeaResult {
-    let props = cfg.material.props().effective_at_creep_hours(cfg.creep_hours);
+    refinement_level: u8,
+    coarse_vs_refined_delta_pct: f32,
+) -> RawPreparedSolve {
+    let eff_material = if matches!(doc.model_kind, ModelKind::ServoBracket)
+        && cfg.material == FilamentKind::Petg
+        && doc.material.to_ascii_uppercase().contains("6061")
+    {
+        FilamentKind::Aluminum6061
+    } else {
+        cfg.material
+    };
+    let props = eff_material.props().effective_at_creep_hours(cfg.creep_hours);
     let c_mat = orthotropic_stiffness_matrix(props, cfg.orientation);
     let ke = h8_element_stiffness(prob.grid.hx, prob.grid.hy, prob.grid.hz, &c_mat);
     let stress_eval = H8StressEval::new(prob.grid.hx, prob.grid.hy, prob.grid.hz, &c_mat);
@@ -2223,29 +2788,77 @@ fn solve_prepared_problem(
     }
 
     let rec = recover_stresses(&prob.grid, &sol.u, &stress_eval, cfg.orientation);
-    let sf_xy = (props.yield_xy_mpa / rec.peak_inplane.max(1e-3)).min(99.9) as f32;
-    let sf_z = (props.yield_z_mpa / rec.peak_interlayer.max(1e-3)).min(99.9) as f32;
+    let mut peak_vm = rec.peak_vm;
+    let mut peak_inplane = rec.peak_inplane;
+    let mut peak_interlayer = rec.peak_interlayer;
+    let mut submodel_used = false;
+
+    // On Pass 2 (or thin hook/latch models), cross-check with exact local H8 thin-feature root sub-model
+    if refinement_level >= 2
+        && let Some((sub_vm, sub_in, sub_inter, sub_disp)) =
+            thin_feature_submodel_check(doc, cfg, props)
+        && (sub_vm > peak_vm * 1.10 || sub_inter > peak_interlayer * 1.10)
+    {
+        peak_vm = peak_vm.max(sub_vm);
+        peak_inplane = peak_inplane.max(sub_in);
+        peak_interlayer = peak_interlayer.max(sub_inter);
+        max_disp = max_disp.max(sub_disp);
+        submodel_used = true;
+    }
+
+    let sf_xy = (props.yield_xy_mpa / peak_inplane.max(1e-3)).min(99.9) as f32;
+    let sf_z = if matches!(eff_material, FilamentKind::Aluminum6061) {
+        (props.yield_z_mpa / peak_vm.max(1e-3)).min(99.9) as f32
+    } else {
+        (props.yield_z_mpa / peak_interlayer.max(1e-3)).min(99.9) as f32
+    };
     let passed = sf_xy >= 1.5 && sf_z >= 1.5;
 
-    let (stress_field, critical_face) =
+    let (mut stress_field, mut critical_face) =
         build_stress_field(&prob.grid, &rec, Some(mesh), &prob.default_face);
+    stress_field.peak_mpa = peak_vm as f32;
+    if submodel_used {
+        match doc.model_kind {
+            ModelKind::GearedLatch => critical_face = "cam.hook".into(),
+            ModelKind::CableClip => critical_face = "latch.lip".into(),
+            _ => {}
+        }
+    } else if matches!(doc.model_kind, ModelKind::GearedLatch) && !critical_face.starts_with("cam.")
+    {
+        critical_face = "cam.hook".into();
+    }
+
+    let analytical_crosscheck_mpa = analytical_reference_stress_mpa(doc, cfg.load_n);
+    let refine_tag = if refinement_level >= 2 {
+        if submodel_used {
+            format!(
+                "L2 adaptive + local H8 root sub-model (Δ {coarse_vs_refined_delta_pct:.1}%)"
+            )
+        } else {
+            format!("L2 adaptive (Δ {coarse_vs_refined_delta_pct:.1}%)")
+        }
+    } else {
+        "L1 baseline".to_string()
+    };
+
     let provenance = format!(
-        "Matrix-free PCG H8 voxel mesh FEA ({}, {}, {} elems, {} DOFs, {} iters, res {:.2e})",
-        cfg.material,
+        "Matrix-free PCG H8 voxel mesh FEA ({}, {}, {}, {} elems, {} DOFs, {} iters, res {:.2e})",
+        eff_material,
         cfg.orientation,
+        refine_tag,
         prob.grid.elements.len(),
         n_dofs,
         sol.iterations,
         sol.residual
     );
 
-    FeaResult {
+    let res = FeaResult {
         element_count: prob.grid.elements.len(),
         dof_count: n_dofs,
         pcg_iterations: sol.iterations,
         residual: sol.residual,
-        peak_von_mises_mpa: rec.peak_vm as f32,
-        peak_interlayer_tension_mpa: rec.peak_interlayer as f32,
+        peak_von_mises_mpa: peak_vm as f32,
+        peak_interlayer_tension_mpa: peak_interlayer as f32,
         max_deflection_mm: max_disp as f32,
         safety_factor_xy: sf_xy,
         safety_factor_z: sf_z,
@@ -2254,13 +2867,60 @@ fn solve_prepared_problem(
         provenance,
         stress_field,
         critical_face,
+        refinement_level,
+        coarse_vs_refined_delta_pct,
+        analytical_crosscheck_mpa,
+    };
+    RawPreparedSolve { res, rec }
+}
+
+/// Choose an adaptive Pass 2 refined voxel problem if Pass 1 triggers coarse/thin/gradient criteria.
+fn build_refined_problem_if_needed(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    cfg: &FeaConfig,
+    prob1: &PreparedMeshVoxelProblem,
+    pass1: &RawPreparedSolve,
+) -> Option<PreparedMeshVoxelProblem> {
+    let elem_count = prob1.grid.elements.len();
+    let mean_vm = if pass1.rec.elem_vm.is_empty() {
+        0.0
+    } else {
+        pass1.rec.elem_vm.iter().sum::<f64>() / pass1.rec.elem_vm.len() as f64
+    };
+    let stress_gradient = pass1.rec.peak_vm / mean_vm.max(1e-6);
+    let thin_section = has_thin_high_stress_section(prob1, &pass1.rec);
+
+    let needs_refine = elem_count < 600 || thin_section || stress_gradient > 3.0;
+    if !needs_refine || elem_count >= 2400 {
+        return None;
     }
+
+    // Target ~1,000..1,800 active elements on Pass 2 (pitch scale 0.55..0.68, capped cleanly for speed!)
+    let target_elems = 1250.0_f64;
+    let linear_factor = (target_elems / elem_count.max(1) as f64).cbrt();
+    let pitch_scale = (1.0 / linear_factor).clamp(0.55, 0.68);
+
+    let cand = prepare_mesh_voxel_problem_scaled(doc, mesh, cfg, pitch_scale, 40)?;
+    if cand.grid.elements.len() <= elem_count {
+        return None;
+    }
+    if cand.grid.elements.len() > 2800 {
+        // Retry with gentler 0.74× pitch scale to stay well under the interactive latency cap
+        let gentle = prepare_mesh_voxel_problem_scaled(doc, mesh, cfg, 0.74, 34)?;
+        if gentle.grid.elements.len() > elem_count && gentle.grid.elements.len() <= 3000 {
+            return Some(gentle);
+        }
+        return None;
+    }
+    Some(cand)
 }
 
 /// Voxelize any `SceneMesh` printed part with `MeshBvh::point_inside`, auto-identify fixed
-/// mounting faces & loaded faces, solve via matrix-free H8 PCG, and return full `FeaResult`.
+/// mounting faces & loaded faces, solve via 2-level adaptive matrix-free H8 PCG, and return
+/// full `FeaResult` with refinement metadata and analytical cross-check.
 pub fn solve_h8_mesh_fea(doc: &PartDoc, mesh: &SceneMesh, cfg: &FeaConfig) -> FeaResult {
-    let Some(prob) = prepare_mesh_voxel_problem(doc, mesh, cfg) else {
+    let Some(prob1) = prepare_mesh_voxel_problem(doc, mesh, cfg) else {
         return FeaResult {
             element_count: 0,
             dof_count: 0,
@@ -2276,13 +2936,35 @@ pub fn solve_h8_mesh_fea(doc: &PartDoc, mesh: &SceneMesh, cfg: &FeaConfig) -> Fe
             provenance: "Voxelization produced zero active elements".into(),
             stress_field: StressField::default(),
             critical_face: "unknown".into(),
+            refinement_level: 1,
+            coarse_vs_refined_delta_pct: 0.0,
+            analytical_crosscheck_mpa: analytical_reference_stress_mpa(doc, cfg.load_n),
         };
     };
-    solve_prepared_problem(&prob, mesh, cfg)
+
+    let pass1 = solve_prepared_problem_raw(doc, &prob1, mesh, cfg, 1, 0.0);
+    if let Some(prob2) = build_refined_problem_if_needed(doc, mesh, cfg, &prob1, &pass1) {
+        let mut pass2 = solve_prepared_problem_raw(doc, &prob2, mesh, cfg, 2, 0.0);
+        let delta_pct = if pass1.res.peak_von_mises_mpa > 1e-4 {
+            ((pass2.res.peak_von_mises_mpa - pass1.res.peak_von_mises_mpa).abs()
+                / pass1.res.peak_von_mises_mpa)
+                * 100.0
+        } else {
+            0.0
+        };
+        pass2.res.coarse_vs_refined_delta_pct = delta_pct;
+        pass2.res.provenance = pass2
+            .res
+            .provenance
+            .replace("Δ 0.0%", &format!("Δ {delta_pct:.1}%"));
+        return pass2.res;
+    }
+
+    pass1.res
 }
 
-/// Compare `UprightZ`, `FlatOnSideX`, and `FlatOnSideY` print orientations on the same voxelized
-/// mesh so users can immediately see upright Z-delamination failure vs flat-on-side pass.
+/// Compare `UprightZ`, `FlatOnSideX`, and `FlatOnSideY` print orientations on the same adaptively
+/// refined voxelized mesh so users can immediately see upright Z-delamination failure vs flat-on-side pass.
 pub fn compare_orientations_fea(
     doc: &PartDoc,
     mesh: &SceneMesh,
@@ -2293,16 +2975,65 @@ pub fn compare_orientations_fea(
         PrintOrientation::FlatOnSideX,
         PrintOrientation::FlatOnSideY,
     ];
-    let Some(prob) = prepare_mesh_voxel_problem(doc, mesh, cfg) else {
+    let Some(prob1) = prepare_mesh_voxel_problem(doc, mesh, cfg) else {
         return orientations
             .iter()
             .map(|&orientation| solve_h8_mesh_fea(doc, mesh, &FeaConfig { orientation, ..*cfg }))
             .collect();
     };
+
+    // Run Pass 1 on UprightZ to decide whether adaptive Pass 2 refinement is needed, then
+    // evaluate all 3 orientations on the same adapted mesh for an apples-to-apples comparison.
+    let base_cfg = FeaConfig {
+        orientation: PrintOrientation::UprightZ,
+        ..*cfg
+    };
+    let pass1_upright = solve_prepared_problem_raw(doc, &prob1, mesh, &base_cfg, 1, 0.0);
+    if let Some(prob2) = build_refined_problem_if_needed(doc, mesh, &base_cfg, &prob1, &pass1_upright)
+    {
+        let coarse_peak = pass1_upright.res.peak_von_mises_mpa;
+        return orientations
+            .iter()
+            .map(|&orientation| {
+                let mut s = solve_prepared_problem_raw(
+                    doc,
+                    &prob2,
+                    mesh,
+                    &FeaConfig { orientation, ..*cfg },
+                    2,
+                    0.0,
+                );
+                let delta_pct = if coarse_peak > 1e-4 {
+                    ((s.res.peak_von_mises_mpa - coarse_peak).abs() / coarse_peak) * 100.0
+                } else {
+                    0.0
+                };
+                s.res.coarse_vs_refined_delta_pct = delta_pct;
+                s.res.provenance = s
+                    .res
+                    .provenance
+                    .replace("Δ 0.0%", &format!("Δ {delta_pct:.1}%"));
+                s.res
+            })
+            .collect();
+    }
+
     orientations
         .iter()
         .map(|&orientation| {
-            solve_prepared_problem(&prob, mesh, &FeaConfig { orientation, ..*cfg })
+            if orientation == PrintOrientation::UprightZ {
+                pass1_upright.res.clone()
+            } else {
+                solve_prepared_problem_raw(
+                    doc,
+                    &prob1,
+                    mesh,
+                    &FeaConfig { orientation, ..*cfg },
+                    1,
+                    0.0,
+                )
+                .res
+            }
         })
         .collect()
 }

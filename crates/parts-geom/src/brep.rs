@@ -2,7 +2,7 @@ use crate::builder::SceneBuilder;
 use crate::profile2d::{Vec2, triangulate_polygon_with_holes};
 use crate::{Aabb, DiffTag, PartKind, SceneMesh, SurfaceKind, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt;
 
@@ -185,7 +185,63 @@ pub struct BRepFace {
     pub diff: DiffTag,
 }
 
-/// Complete closed manifold B-rep solid with exact analytic surfaces and persistent face naming.
+/// Semantic Product & Manufacturing Information (PMI) annotation category for STEP AP242.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PmiKind {
+    DimensionalSize,
+    Iso286Fit,
+    Flatness,
+    Perpendicularity,
+    Position,
+    Datum,
+    SurfaceFinish,
+    MustRule,
+}
+
+impl PmiKind {
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            Self::DimensionalSize => "DIMENSIONAL_SIZE",
+            Self::Iso286Fit => "ISO286_FIT",
+            Self::Flatness => "FLATNESS",
+            Self::Perpendicularity => "PERPENDICULARITY",
+            Self::Position => "POSITION",
+            Self::Datum => "DATUM",
+            Self::SurfaceFinish => "SURFACE_FINISH",
+            Self::MustRule => "MUST_RULE",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.trim().to_ascii_uppercase().as_str() {
+            "DIMENSIONAL_SIZE" => Some(Self::DimensionalSize),
+            "ISO286_FIT" => Some(Self::Iso286Fit),
+            "FLATNESS" => Some(Self::Flatness),
+            "PERPENDICULARITY" => Some(Self::Perpendicularity),
+            "POSITION" => Some(Self::Position),
+            "DATUM" => Some(Self::Datum),
+            "SURFACE_FINISH" => Some(Self::SurfaceFinish),
+            "MUST_RULE" => Some(Self::MustRule),
+            _ => None,
+        }
+    }
+}
+
+/// Semantic PMI annotation bound to a named topological face or datum for STEP AP242 exchange.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepPmiAnnotation {
+    pub id: String,
+    pub kind: PmiKind,
+    pub target_face: String,
+    pub label: String,
+    pub nominal_mm: Option<f64>,
+    pub lower_tol_mm: Option<f64>,
+    pub upper_tol_mm: Option<f64>,
+    pub datum_ref: Option<String>,
+}
+
+/// Complete closed manifold B-rep solid with exact analytic surfaces, persistent face naming,
+/// and semantic AP242 PMI / engineering metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BRepSolid {
     pub name: String,
@@ -198,6 +254,10 @@ pub struct BRepSolid {
     pub vertices: Vec<BRepVertex>,
     pub edges: Vec<BRepEdge>,
     pub faces: Vec<BRepFace>,
+    #[serde(default)]
+    pub pmi: Vec<StepPmiAnnotation>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
 }
 
 /// Topology validation report returned by [`BRepSolid::validate_topology`].
@@ -257,7 +317,23 @@ impl BRepSolid {
             vertices: Vec::new(),
             edges: Vec::new(),
             faces: Vec::new(),
+            pmi: Vec::new(),
+            metadata: BTreeMap::new(),
         }
+    }
+
+    pub fn add_pmi(&mut self, ann: StepPmiAnnotation) {
+        self.pmi.push(ann);
+    }
+
+    pub fn with_pmi(mut self, pmi: Vec<StepPmiAnnotation>) -> Self {
+        self.pmi = pmi;
+        self
+    }
+
+    pub fn with_metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.metadata.insert(key.into(), value.into());
+        self
     }
 
     pub fn with_meta(

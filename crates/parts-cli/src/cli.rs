@@ -1,15 +1,19 @@
 use crate::state::{
-    AppState, Tab, export_mesh_to_path, load_doc_from_path, resolve_existing_path,
+    AppState, Tab, compute_sheet_unfold_for_doc, export_ap242_for_doc, export_mesh_to_path,
+    load_doc_from_path, resolve_existing_path,
 };
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{
     InfillPattern, OrientationRecommendation, PrinterFlavor, PrinterTarget, PurgeReport, SeamStyle,
-    SliceOptions, SupportStyle,
+    SheetMaterial, SliceOptions, SupportStyle,
 };
 use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, SidecarView};
-use parts_proof::{BoreCalibration, CalibrationProfile, ProofOptions, Severity};
+use parts_proof::{
+    BoreCalibration, CalibrationProfile, CncDfmConfig, CncMachineMode, CncMaterial, ProofOptions,
+    Severity,
+};
 use parts_sim::{FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs};
 use parts_view::{
     CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
@@ -49,7 +53,15 @@ USAGE:
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
   parts render <file> [options] -o <out.png>
-  parts build <file> --format step|3mf|stl [--param k=v ...] [-o <out>]
+  parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|urdf [--param k=v ...] [-o <out>]
+  parts cnc <file> [--mode 3axis|3axis-flip|3plus2|5axis]
+                   [--material al6061|al7075|ss304|steel1018|brass360|delrin]
+                   [--tool-d <mm>] [--fit <face:diam:spec> ...] [--param k=v ...] [--json]
+  parts fit <nominal_mm> <spec> [--hole <mm>] [--shaft <mm>] [--json]
+  parts unfold <file> [--material al5052|al6061|steel|ss304|brass|copper]
+                      [--thickness <mm>] [--k <factor>] [--format dxf|pdf|both]
+                      [--param k=v ...] [-o <path>] [--json]
+  parts urdf <file> [--param k=v ...] [-o <dir>] [--json]
   parts calibrate generate|record|show [options]
   parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20]
                      [--supports|--no-supports] [--support-style grid|tree]
@@ -71,6 +83,7 @@ BUILT-IN MODELS (usable as <file>):
   cable-clip             PETG Desk Cable Clip
   electronics-enclosure  ESP32 Sensor Enclosure
   geared-latch           Geared Compliant Latch
+  servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
 
 CALIBRATE SUBCOMMANDS:
   parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>]
@@ -202,6 +215,10 @@ where
         "notes" => cmd_notes(&tail[1..]),
         "render" => cmd_render(&tail[1..]),
         "build" => cmd_build(&tail[1..]),
+        "cnc" => cmd_cnc(&tail[1..]),
+        "fit" => cmd_fit(&tail[1..]),
+        "unfold" => cmd_unfold(&tail[1..]),
+        "urdf" => cmd_urdf(&tail[1..]),
         "calibrate" => cmd_calibrate(&tail[1..]),
         "slice" => cmd_slice(&tail[1..]),
         "bom" => cmd_bom(&tail[1..]),
@@ -308,6 +325,9 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
             Some("samples/electronics-enclosure.parts")
         }
         "geared-latch" | "geared-latch.parts" => Some("samples/geared-latch.parts"),
+        "servo-bracket" | "servo-bracket.parts" | "cnc-bracket" | "cnc-bracket.parts" => {
+            Some("samples/servo-bracket.parts")
+        }
         _ => None,
     };
     sample_name
@@ -371,6 +391,19 @@ pub(crate) fn load_model_for_cli_at(
             let d = parts_lang::parse_parts(parts_lang::sample_geared_latch_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if lower == "servo-bracket"
+        || lower == "servo-bracket.parts"
+        || lower == "cnc-bracket"
+        || lower == "cnc-bracket.parts"
+    {
+        let p = Path::new("samples/servo-bracket.parts");
+        if p.is_file() {
+            let (d, s, _) = load_doc_from_path(p)?;
+            (d, s)
+        } else {
+            let d = parts_lang::parse_parts(parts_lang::sample_servo_bracket_source(), None)?;
+            (d, SidecarView::default())
+        }
     } else {
         let path = resolve_existing_path(file)?;
         let (d, s, _) = load_doc_from_path(&path)?;
@@ -392,6 +425,14 @@ pub(crate) fn load_model_for_cli_at(
         && !p.is_file()
     {
         doc.model_kind = ModelKind::GearedLatch;
+    }
+    if (lower == "servo-bracket"
+        || lower == "servo-bracket.parts"
+        || lower.ends_with("/servo-bracket.parts"))
+        && let ModelKind::External(ref p) = doc.model_kind
+        && !p.is_file()
+    {
+        doc.model_kind = ModelKind::ServoBracket;
     }
 
     let mesh = match &doc.model_kind {
@@ -1522,10 +1563,40 @@ fn cmd_build(args: &[String]) -> i32 {
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let raw_arg = args[i].as_str();
+        if let Some(v) = raw_arg.strip_prefix("--format=") {
+            format = Some(v.to_ascii_lowercase());
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--param=") {
+            match parse_param_kv(v) {
+                Ok((k, val)) => {
+                    overrides.insert(k, val);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(v) = raw_arg.strip_prefix("--out=") {
+            out_path = Some(PathBuf::from(v));
+            i += 1;
+            continue;
+        }
+        match raw_arg {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|urdf [--param k=v ...] [-o <out>]"
+                );
+                return 0;
+            }
             "--format" | "-f" => {
                 let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --format requires step|3mf|stl");
+                    eprintln!("error: --format requires step|ap242|3mf|stl|dxf|cut-pdf|urdf");
                     return 2;
                 };
                 format = Some(v.to_ascii_lowercase());
@@ -1572,7 +1643,9 @@ fn cmd_build(args: &[String]) -> i32 {
     }
 
     let Some(file) = file else {
-        eprintln!("usage: parts build <file> --format step|3mf|stl [--param k=v ...] -o <out>");
+        eprintln!(
+            "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|urdf [--param k=v ...] [-o <out>]"
+        );
         return 2;
     };
     let fmt = format
@@ -1593,26 +1666,105 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     };
 
-    let out_path = out_path.unwrap_or_else(|| {
-        let stem = Path::new(&file)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("model");
-        PathBuf::from("exports").join(format!("{stem}.{fmt}"))
-    });
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
 
-    if let Err(e) = export_mesh_to_path(&mesh, &fmt, &out_path) {
-        eprintln!("error: export failed: {e}");
-        return 2;
+    let mut effective = doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
     }
-    println!(
-        "Built {} ({} · {:.1} g) -> {}",
-        doc.title,
-        fmt.to_ascii_uppercase(),
-        mesh.total_mass_g,
-        out_path.display()
-    );
-    0
+
+    match fmt.as_str() {
+        "ap242" | "step-ap242" => {
+            let out_p =
+                out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-ap242.step")));
+            if let Err(e) = export_ap242_for_doc(&doc, &mesh, &overrides, &out_p) {
+                eprintln!("error: AP242 export failed: {e}");
+                return 2;
+            }
+            println!(
+                "Built {} (AP242 · {:.1} g) -> {}",
+                doc.title,
+                mesh.total_mass_g,
+                out_p.display()
+            );
+            0
+        }
+        "dxf" => {
+            let out_p =
+                out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-flat.dxf")));
+            let rep = compute_sheet_unfold_for_doc(&doc, &mesh, &effective);
+            if let Err(e) = parts_fab::write_flat_pattern_dxf(&rep, &out_p) {
+                eprintln!("error: DXF export failed: {e}");
+                return 2;
+            }
+            println!(
+                "Built {} (DXF R12 · {:.1}×{:.1} mm flat) -> {}",
+                doc.title,
+                rep.flat_width_mm,
+                rep.flat_length_mm,
+                out_p.display()
+            );
+            0
+        }
+        "cut-pdf" | "cut_pdf" | "pdf" => {
+            let out_p = out_path
+                .unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-cut-1to1.pdf")));
+            let rep = compute_sheet_unfold_for_doc(&doc, &mesh, &effective);
+            if let Err(e) = parts_fab::write_cut_template_pdf(&rep, &out_p) {
+                eprintln!("error: 1:1 cut PDF export failed: {e}");
+                return 2;
+            }
+            println!(
+                "Built {} (1:1 CUT PDF · {:.1}×{:.1} mm flat) -> {}",
+                doc.title,
+                rep.flat_width_mm,
+                rep.flat_length_mm,
+                out_p.display()
+            );
+            0
+        }
+        "urdf" => {
+            let out_dir =
+                out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-urdf")));
+            let joints = parts_fab::infer_urdf_joints(stem, &mesh);
+            match parts_fab::write_urdf_bundle(&out_dir, stem, &mesh, &joints) {
+                Ok(rep) => {
+                    println!(
+                        "Built {} (URDF · {} links · {} joints · {:.3} kg) -> {}",
+                        doc.title,
+                        rep.validation.link_count,
+                        rep.validation.joint_count,
+                        rep.validation.total_mass_kg,
+                        rep.urdf_path.display()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: URDF export failed: {e}");
+                    2
+                }
+            }
+        }
+        _ => {
+            let out_p =
+                out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}.{fmt}")));
+            if let Err(e) = export_mesh_to_path(&mesh, &fmt, &out_p) {
+                eprintln!("error: export failed: {e}");
+                return 2;
+            }
+            println!(
+                "Built {} ({} · {:.1} g) -> {}",
+                doc.title,
+                fmt.to_ascii_uppercase(),
+                mesh.total_mass_g,
+                out_p.display()
+            );
+            0
+        }
+    }
 }
 
 fn cmd_snap(args: &[String]) -> i32 {
@@ -3756,8 +3908,9 @@ pub(crate) fn parse_filament_kind(raw: &str) -> Result<FilamentKind, String> {
         "petg" => Ok(FilamentKind::Petg),
         "asa" | "abs" => Ok(FilamentKind::Asa),
         "pa12cf" | "pa12-cf" | "pa12_cf" | "nylon-cf" => Ok(FilamentKind::Pa12Cf),
+        "al6061" | "6061" | "6061-t6" | "aluminum" | "aluminium" => Ok(FilamentKind::Aluminum6061),
         other => Err(format!(
-            "unknown --material '{other}' (expected pla|petg|asa|pa12cf)"
+            "unknown --material '{other}' (expected pla|petg|asa|pa12cf|al6061)"
         )),
     }
 }
@@ -3839,7 +3992,7 @@ pub(crate) fn fea_summary_json(res: &FeaResult) -> serde_json::Value {
 fn cmd_try(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut test_mode: Option<String> = None;
-    let mut load_n: f32 = 35.0;
+    let mut load_n_opt: Option<f32> = None;
     let mut latch_deg: f32 = 0.0;
     let mut creep_hours: f32 = 0.0;
     let mut material_override: Option<FilamentKind> = None;
@@ -3897,7 +4050,7 @@ fn cmd_try(args: &[String]) -> i32 {
             },
             "--load" => match take_val("--load", &mut i) {
                 Ok(v) => match v.parse::<f32>() {
-                    Ok(n) if n.is_finite() && n > 0.0 => load_n = n,
+                    Ok(n) if n.is_finite() && n > 0.0 => load_n_opt = Some(n),
                     _ => {
                         eprintln!("error: invalid --load '{v}'");
                         return 2;
@@ -4081,6 +4234,13 @@ fn cmd_try(args: &[String]) -> i32 {
             return 2;
         }
     };
+
+    let load_n = load_n_opt.unwrap_or_else(|| {
+        parts_proof::extract_must_hold_rules(&doc)
+            .first()
+            .map(|r| r.force_n)
+            .unwrap_or(35.0)
+    });
 
     let mut effective = doc.current_params();
     for (k, v) in &overrides {
@@ -4449,4 +4609,899 @@ fn cmd_guide(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+// ============================================================================
+// Phase 4 v1.0 CLI Subcommands: `cnc`, `fit`, `unfold`, `urdf`
+// ============================================================================
+
+pub(crate) fn parse_cnc_mode(raw: &str) -> Result<CncMachineMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "3axis" | "3-axis" | "3axis-top" => Ok(CncMachineMode::ThreeAxisTop),
+        "3axis-flip" | "3-axis-flip" | "flip" => Ok(CncMachineMode::ThreeAxisFlip),
+        "3plus2" | "3+2" | "indexed" => Ok(CncMachineMode::Indexed3Plus2),
+        "5axis" | "5-axis" | "5axis-continuous" => Ok(CncMachineMode::FiveAxisContinuous),
+        other => Err(format!(
+            "unknown --mode '{other}' (expected 3axis|3axis-flip|3plus2|5axis)"
+        )),
+    }
+}
+
+pub(crate) fn parse_cnc_material(raw: &str) -> Result<CncMaterial, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "al6061" | "6061" | "6061-t6" | "aluminum" => Ok(CncMaterial::Aluminum6061),
+        "al7075" | "7075" | "7075-t6" => Ok(CncMaterial::Aluminum7075),
+        "ss304" | "304" | "stainless" | "stainless304" => Ok(CncMaterial::Stainless304),
+        "steel1018" | "1018" | "steel" | "mild-steel" => Ok(CncMaterial::MildSteel1018),
+        "brass360" | "360" | "brass" => Ok(CncMaterial::Brass360),
+        "delrin" | "acetal" | "pom" => Ok(CncMaterial::DelrinAcetal),
+        other => Err(format!(
+            "unknown --material '{other}' (expected al6061|al7075|ss304|steel1018|brass360|delrin)"
+        )),
+    }
+}
+
+pub(crate) fn parse_sheet_material(raw: &str) -> Result<SheetMaterial, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "al5052" | "5052" | "5052-h32" | "al" | "aluminum" | "aluminium" => {
+            Ok(SheetMaterial::Al5052H32)
+        }
+        "al6061" | "6061" | "6061-t6" => Ok(SheetMaterial::Al6061T6),
+        "steel" | "steel1008" | "1008" | "1018" | "mild-steel" => Ok(SheetMaterial::MildSteel1008),
+        "ss304" | "304" | "stainless" | "ss" => Ok(SheetMaterial::Stainless304),
+        "brass" | "brass260" | "260" => Ok(SheetMaterial::Brass260),
+        "copper" | "cu110" | "110" | "cu" => Ok(SheetMaterial::Copper110),
+        other => Err(format!(
+            "unknown --material '{other}' (expected al5052|al6061|steel|ss304|brass|copper)"
+        )),
+    }
+}
+
+pub(crate) fn parse_cnc_fit_arg(raw: &str) -> Result<(String, f64, String), String> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.len() != 3 {
+        return Err(format!(
+            "invalid --fit '{raw}' (expected <face:diam_mm:spec>, e.g. cnc_base.bearing_bore:20.0:H7/g6)"
+        ));
+    }
+    let face = parts[0].trim();
+    let diam: f64 = parts[1]
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid diameter in --fit '{raw}'"))?;
+    let spec = parts[2].trim();
+    if face.is_empty() || spec.is_empty() || !diam.is_finite() || diam <= 0.0 {
+        return Err(format!("invalid --fit '{raw}'"));
+    }
+    Ok((face.to_string(), diam, spec.to_string()))
+}
+
+fn cmd_cnc(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut mode_opt: Option<CncMachineMode> = None;
+    let mut material = CncMaterial::Aluminum6061;
+    let mut tool_d_mm: f32 = 3.0;
+    let mut fits: Vec<(String, f64, String)> = Vec::new();
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts cnc <file> [--mode 3axis|3axis-flip|3plus2|5axis] [--material al6061|al7075|ss304|steel1018|brass360|delrin] [--tool-d <mm>] [--fit <face:diam:spec> ...] [--param k=v ...] [--json]"
+                );
+                return 0;
+            }
+            "--mode" => match take_val("--mode", &mut i).and_then(|v| parse_cnc_mode(&v)) {
+                Ok(m) => mode_opt = Some(m),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--material" => {
+                match take_val("--material", &mut i).and_then(|v| parse_cnc_material(&v)) {
+                    Ok(m) => material = m,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--tool-d" => match take_val("--tool-d", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(d) if d.is_finite() && d > 0.2 => tool_d_mm = d,
+                    _ => {
+                        eprintln!("error: invalid --tool-d '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--fit" => match take_val("--fit", &mut i).and_then(|v| parse_cnc_fit_arg(&v)) {
+                Ok(f) => fits.push(f),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for cnc");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts cnc <file> [--mode 3axis|3axis-flip|3plus2|5axis] [--material al6061|al7075|ss304|steel1018|brass360|delrin] [--tool-d <mm>] [--fit <face:diam:spec> ...] [--param k=v ...] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    if fits.is_empty() && matches!(doc.model_kind, ModelKind::ServoBracket) {
+        fits.push(("cnc_base.bearing_bore".into(), 20.0, "H7/g6".into()));
+    }
+    let mode = mode_opt.unwrap_or(if matches!(doc.model_kind, ModelKind::ServoBracket) {
+        CncMachineMode::Indexed3Plus2
+    } else {
+        CncMachineMode::ThreeAxisTop
+    });
+
+    let cfg = CncDfmConfig {
+        mode,
+        material,
+        min_tool_diameter_mm: tool_d_mm,
+        max_pocket_ld_ratio: 6.0,
+        iso286_fits: fits,
+    };
+    let report = parts_proof::evaluate_cnc_dfm(&doc, &mesh, &cfg);
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "passed": report.passed,
+            "mode": report.mode.as_str(),
+            "material": material.as_str(),
+            "min_tool_diameter_mm": tool_d_mm,
+            "recommended_setups": report.recommended_setups,
+            "accessible_face_pct": report.accessible_face_pct,
+            "undercut_faces": report.undercut_faces,
+            "min_internal_radius_mm": report.min_internal_radius_mm,
+            "max_pocket_ld_ratio": report.max_pocket_ld_ratio,
+            "min_wall_mm": report.min_wall_mm,
+            "iso286_results": report.iso286_results,
+            "findings": report.findings,
+            "checks": report.checks,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize CNC DFM report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "CNC DFM: {}  [{} · {} · min Ø{tool_d_mm:.1} mm]",
+            doc.title,
+            report.mode.as_str(),
+            material.as_str()
+        );
+        println!("{}", "-".repeat(88));
+        println!(
+            "  Status:       {}  ({:.1}% accessible · setups: [{}])",
+            if report.passed { "PASS" } else { "FAIL" },
+            report.accessible_face_pct,
+            report.recommended_setups.join(", ")
+        );
+        println!(
+            "  Walls/Reach:  min wall {:.2} mm (limit ≥ {:.2} mm) · max pocket L/D {:.2}",
+            report.min_wall_mm,
+            material.min_wall_mm(),
+            report.max_pocket_ld_ratio
+        );
+        if let Some(r_min) = report.min_internal_radius_mm {
+            println!("  Min Corner R: {r_min:.2} mm");
+        }
+        for fit in &report.iso286_results {
+            println!("  ISO 286 Fit:  {}", fit.summary);
+        }
+        for f in &report.findings {
+            let tag = match f.severity {
+                Severity::Pass => "PASS",
+                Severity::Warn => "WARN",
+                Severity::Fail => "FAIL",
+            };
+            println!("  [{tag}] {}: {}", f.measured, f.detail);
+        }
+    }
+
+    if report.passed { 0 } else { 1 }
+}
+
+fn cmd_fit(args: &[String]) -> i32 {
+    let mut positional: Vec<String> = Vec::new();
+    let mut hole_mm: Option<f64> = None;
+    let mut shaft_mm: Option<f64> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!("usage: parts fit <nominal_mm> <spec> [--hole <mm>] [--shaft <mm>] [--json]");
+                return 0;
+            }
+            "--hole" => match take_val("--hole", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(d) if d.is_finite() && d > 0.0 => hole_mm = Some(d),
+                    _ => {
+                        eprintln!("error: invalid --hole '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--shaft" => match take_val("--shaft", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(d) if d.is_finite() && d > 0.0 => shaft_mm = Some(d),
+                    _ => {
+                        eprintln!("error: invalid --shaft '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for fit");
+                return 2;
+            }
+            pos => {
+                positional.push(pos.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    if positional.len() < 2 {
+        eprintln!("usage: parts fit <nominal_mm> <spec> [--hole <mm>] [--shaft <mm>] [--json]");
+        return 2;
+    }
+
+    let nominal_mm: f64 = match positional[0].parse() {
+        Ok(v) if v > 0.0 => v,
+        _ => {
+            eprintln!("error: invalid nominal diameter '{}'", positional[0]);
+            return 2;
+        }
+    };
+    let spec_str = &positional[1];
+    let spec = match parts_proof::parse_iso286_fit(spec_str) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    let fit = match parts_proof::evaluate_iso286_fit(nominal_mm, &spec) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let machined_check = if hole_mm.is_some() || shaft_mm.is_some() {
+        let h = hole_mm.unwrap_or(0.5 * (fit.hole.min_mm + fit.hole.max_mm));
+        let s = shaft_mm.unwrap_or(0.5 * (fit.shaft.min_mm + fit.shaft.max_mm));
+        Some(parts_proof::check_machined_fit(nominal_mm, spec_str, h, s))
+    } else {
+        None
+    };
+
+    let passed = machined_check
+        .as_ref()
+        .is_none_or(|c| c.severity == Severity::Pass);
+
+    if json {
+        let payload = serde_json::json!({
+            "nominal_mm": fit.nominal_mm,
+            "spec": fit.spec.to_string(),
+            "fit_class": fit.fit_class.as_str(),
+            "hole": {
+                "zone": fit.spec.hole.to_string(),
+                "upper_dev_um": fit.hole.upper_dev_um,
+                "lower_dev_um": fit.hole.lower_dev_um,
+                "min_mm": fit.hole.min_mm,
+                "max_mm": fit.hole.max_mm,
+            },
+            "shaft": {
+                "zone": fit.spec.shaft.to_string(),
+                "upper_dev_um": fit.shaft.upper_dev_um,
+                "lower_dev_um": fit.shaft.lower_dev_um,
+                "min_mm": fit.shaft.min_mm,
+                "max_mm": fit.shaft.max_mm,
+            },
+            "min_clearance_um": fit.min_clearance_um,
+            "max_clearance_um": fit.max_clearance_um,
+            "summary": fit.summary,
+            "machined_check": machined_check,
+            "passed": passed,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize ISO 286 fit: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "ISO 286-2 Fit: Ø{:.2} {}  ({})",
+            fit.nominal_mm, fit.spec, fit.fit_class
+        );
+        println!(
+            "  Hole  {:<4}: [{:+.1}, {:+.1} µm]  ->  Ø{:.4} .. Ø{:.4} mm",
+            fit.spec.hole,
+            fit.hole.lower_dev_um,
+            fit.hole.upper_dev_um,
+            fit.hole.min_mm,
+            fit.hole.max_mm
+        );
+        println!(
+            "  Shaft {:<4}: [{:+.1}, {:+.1} µm]  ->  Ø{:.4} .. Ø{:.4} mm",
+            fit.spec.shaft,
+            fit.shaft.lower_dev_um,
+            fit.shaft.upper_dev_um,
+            fit.shaft.min_mm,
+            fit.shaft.max_mm
+        );
+        println!(
+            "  Clearance : [{:+.1}, {:+.1} µm]  ({:+.4} .. {:+.4} mm)",
+            fit.min_clearance_um,
+            fit.max_clearance_um,
+            fit.min_clearance_um * 1e-3,
+            fit.max_clearance_um * 1e-3
+        );
+        if let Some(ref chk) = machined_check {
+            println!(
+                "  Measured  : [{}] {}",
+                if chk.severity == Severity::Pass {
+                    "PASS"
+                } else {
+                    "FAIL"
+                },
+                chk.detail
+            );
+        }
+    }
+
+    if passed { 0 } else { 1 }
+}
+
+fn cmd_unfold(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut material_opt: Option<SheetMaterial> = None;
+    let mut thickness_opt: Option<f64> = None;
+    let mut k_opt: Option<f64> = None;
+    let mut format: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts unfold <file> [--material al5052|al6061|steel|ss304|brass|copper] [--thickness <mm>] [--k <factor>] [--format dxf|pdf|both] [--param k=v ...] [-o <path>] [--json]"
+                );
+                return 0;
+            }
+            "--material" => {
+                match take_val("--material", &mut i).and_then(|v| parse_sheet_material(&v)) {
+                    Ok(m) => material_opt = Some(m),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--thickness" => match take_val("--thickness", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(t) if t.is_finite() && t > 0.1 => thickness_opt = Some(t),
+                    _ => {
+                        eprintln!("error: invalid --thickness '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--k" => match take_val("--k", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(k) if k.is_finite() && (0.1..=0.9).contains(&k) => k_opt = Some(k),
+                    _ => {
+                        eprintln!("error: invalid --k '{v}' (expected 0.1..0.9)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--format" | "-f" => match take_val("--format", &mut i) {
+                Ok(v) => {
+                    let low = v.to_ascii_lowercase();
+                    if !matches!(low.as_str(), "dxf" | "pdf" | "both") {
+                        eprintln!("error: unknown --format '{v}' (expected dxf|pdf|both)");
+                        return 2;
+                    }
+                    format = Some(low);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for unfold");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts unfold <file> [--material al5052|al6061|steel|ss304|brass|copper] [--thickness <mm>] [--k <factor>] [--format dxf|pdf|both] [--param k=v ...] [-o <path>] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+
+    let mut effective = doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+
+    let mut spec = parts_fab::default_sheet_spec_for_scene(stem, &mesh);
+    if matches!(doc.model_kind, ModelKind::ServoBracket) {
+        if let Some(&t) = effective.get("sheet_t") {
+            spec.thickness_mm = f64::from(t.clamp(0.5, 10.0));
+        }
+        if let Some(&r) = effective.get("bend_r") {
+            let r64 = f64::from(r.clamp(0.5, 25.0));
+            for fl in &mut spec.flanges {
+                fl.inner_radius_mm = r64;
+            }
+        }
+    }
+    if let Some(m) = material_opt {
+        spec.material = m;
+    }
+    if let Some(t) = thickness_opt {
+        spec.thickness_mm = t;
+    }
+    if let Some(k) = k_opt {
+        spec.k_factor_override = Some(k);
+    }
+
+    let report = parts_fab::unfold_sheet_metal(&spec);
+    let fmt = format
+        .or_else(|| {
+            out_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "dxf" | "pdf"))
+        })
+        .unwrap_or_else(|| "both".into());
+
+    let (dxf_path, pdf_path) = match fmt.as_str() {
+        "dxf" => {
+            let p = out_path.unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("parts_unfold_{stem}.dxf"))
+            });
+            if let Err(e) = parts_fab::write_flat_pattern_dxf(&report, &p) {
+                eprintln!("error: failed to write DXF: {e}");
+                return 2;
+            }
+            (Some(p), None)
+        }
+        "pdf" => {
+            let p = out_path.unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("parts_unfold_{stem}_1to1.pdf"))
+            });
+            if let Err(e) = parts_fab::write_cut_template_pdf(&report, &p) {
+                eprintln!("error: failed to write 1:1 PDF: {e}");
+                return 2;
+            }
+            (None, Some(p))
+        }
+        _ => {
+            let (dp, pp) = match out_path {
+                Some(ref base) if base.is_dir() => (
+                    base.join(format!("{stem}-flat.dxf")),
+                    base.join(format!("{stem}-cut-1to1.pdf")),
+                ),
+                Some(ref base) => (base.with_extension("dxf"), base.with_extension("pdf")),
+                None => (
+                    std::env::temp_dir().join(format!("parts_unfold_{stem}.dxf")),
+                    std::env::temp_dir().join(format!("parts_unfold_{stem}_1to1.pdf")),
+                ),
+            };
+            if let Err(e) = parts_fab::write_flat_pattern_dxf(&report, &dp) {
+                eprintln!("error: failed to write DXF: {e}");
+                return 2;
+            }
+            if let Err(e) = parts_fab::write_cut_template_pdf(&report, &pp) {
+                eprintln!("error: failed to write 1:1 PDF: {e}");
+                return 2;
+            }
+            (Some(dp), Some(pp))
+        }
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "dfm_passed": report.dfm_passed,
+            "material": report.material.name(),
+            "thickness_mm": report.thickness_mm,
+            "k_factor": report.k_factor,
+            "flat_width_mm": report.flat_width_mm,
+            "flat_length_mm": report.flat_length_mm,
+            "flat_area_mm2": report.flat_area_mm2,
+            "mass_g": report.mass_g,
+            "bend_count": report.bend_lines.len(),
+            "hole_count": report.holes.len(),
+            "bend_lines": report.bend_lines,
+            "holes": report.holes,
+            "dfm_findings": report.findings,
+            "dxf_path": dxf_path.as_ref().map(|p| p.display().to_string()),
+            "pdf_path": pdf_path.as_ref().map(|p| p.display().to_string()),
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize unfold report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Sheet Unfold: {}  [{} · T={:.2} mm · K={:.2}]",
+            doc.title,
+            report.material.name(),
+            report.thickness_mm,
+            report.k_factor
+        );
+        println!("{}", "-".repeat(88));
+        println!(
+            "  DFM Status:   {}  ({} bends · {} holes · {:.1} g)",
+            if report.dfm_passed { "PASS" } else { "FAIL" },
+            report.bend_lines.len(),
+            report.holes.len(),
+            report.mass_g
+        );
+        println!(
+            "  Flat Blank:   {:.2} × {:.2} mm  ({:.1} mm²)",
+            report.flat_width_mm, report.flat_length_mm, report.flat_area_mm2
+        );
+        for b in &report.bend_lines {
+            println!(
+                "  Bend {:<14}: {} {:.0}° R{:.2} mm · BA={:.3} mm · BD={:.3} mm",
+                b.flange_name,
+                b.direction.as_str(),
+                b.angle_deg,
+                b.inner_radius_mm,
+                b.bend_allowance_mm,
+                b.bend_deduction_mm
+            );
+        }
+        for f in &report.findings {
+            println!("  [{}] {}: {}", f.severity.as_str(), f.code, f.message);
+        }
+        if let Some(ref dp) = dxf_path {
+            println!("  DXF Output:   {}", dp.display());
+        }
+        if let Some(ref pp) = pdf_path {
+            println!("  1:1 PDF:      {}", pp.display());
+        }
+    }
+
+    if report.dfm_passed { 0 } else { 1 }
+}
+
+fn cmd_urdf(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!("usage: parts urdf <file> [--param k=v ...] [-o <dir>] [--json]");
+                return 0;
+            }
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_dir = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for urdf");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!("usage: parts urdf <file> [--param k=v ...] [-o <dir>] [--json]");
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+
+    let out_dir = out_dir.unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("parts_urdf_{stem}"))
+    });
+    let joints = parts_fab::infer_urdf_joints(stem, &mesh);
+    let bundle = match parts_fab::write_urdf_bundle(&out_dir, stem, &mesh, &joints) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: URDF export failed: {e}");
+            return 1;
+        }
+    };
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "valid": true,
+            "out_dir": out_dir.display().to_string(),
+            "urdf_path": bundle.urdf_path.display().to_string(),
+            "assembly_3mf_path": bundle.assembly_3mf_path.display().to_string(),
+            "mesh_stl_paths": bundle.mesh_stl_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "validation": bundle.validation,
+            "joints": joints,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize URDF report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "URDF Bundle: {}  [robot: {} · root: {}]",
+            doc.title, bundle.validation.robot_name, bundle.validation.root_link
+        );
+        println!(
+            "  Links/Joints: {} links · {} joints (rev={}, cont={}, pris={}, fixed={})",
+            bundle.validation.link_count,
+            bundle.validation.joint_count,
+            bundle.validation.revolute_joints,
+            bundle.validation.continuous_joints,
+            bundle.validation.prismatic_joints,
+            bundle.validation.fixed_joints
+        );
+        println!(
+            "  Total Mass:   {:.4} kg ({:.1} g)",
+            bundle.validation.total_mass_kg,
+            bundle.validation.total_mass_kg * 1000.0
+        );
+        println!("  URDF File:    {}", bundle.urdf_path.display());
+        println!(
+            "  Link STLs:    {} files under {}/meshes/",
+            bundle.mesh_stl_paths.len(),
+            out_dir.display()
+        );
+    }
+
+    0
 }

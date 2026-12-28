@@ -3,15 +3,16 @@
 use parts_geom::{Vec3, build_cable_clip};
 use parts_lang::{
     build_scene_for_doc, parse_parts, sample_bearing_block_source, sample_cable_clip_source,
-    sample_electronics_enclosure_source,
+    sample_electronics_enclosure_source, sample_geared_latch_source,
 };
 use parts_sim::{
     FeaConfig, FilamentKind, JointDef, JointKind, PrintOrientation, SimInputs, SnapFitSpec,
     XpbdBody, XpbdConstraint, XpbdWorld, check_joint_sweep, check_tipping_stability,
-    compare_orientations_fea, compute_snap_fit_curve, export_calculix_hollow_inp,
-    export_calculix_inp, export_calculix_uniaxial_inp, h8_element_stiffness, is_stiffness_spd,
-    orthotropic_stiffness_matrix, run_try_it_suite, solve_h8_box_cantilever, solve_h8_box_uniaxial,
-    solve_h8_hollow_box_cantilever, solve_h8_mesh_fea, world_engineering_constants,
+    compare_orientations_fea, compute_snap_fit_curve, evaluate_declared_load,
+    export_calculix_hollow_inp, export_calculix_inp, export_calculix_uniaxial_inp,
+    h8_element_stiffness, is_stiffness_spd, orthotropic_stiffness_matrix, run_try_it_suite,
+    simulate, solve_h8_box_cantilever, solve_h8_box_uniaxial, solve_h8_hollow_box_cantilever,
+    solve_h8_mesh_fea, world_engineering_constants,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -840,4 +841,161 @@ fn xpbd_featherstone_gear_inertia_detent_and_limits() {
         (final_dial - 30.0).abs() < 2.0,
         "dial starting at 26° should snap into nearest 30° detent notch (got {final_dial:.2}°)"
     );
+}
+
+#[test]
+fn adaptive_h8_refinement_on_geared_latch_converges_with_beam_theory_and_declared_load() {
+    let gdoc = parse_parts(sample_geared_latch_source(), None).expect("parse geared latch");
+    let gparams = gdoc.current_params();
+    let mesh45 = build_scene_for_doc(&gdoc, &BTreeMap::new(), 45.0).expect("build geared latch 45°");
+
+    // 1. At 35 N overload / 45° latch angle: adaptive L2 H8 FEA must trigger and agree closely
+    //    with analytical beam-theory hook-root stress (eliminating the old coarse 6.0x vs 1.2x gap!).
+    let fea_35 = solve_h8_mesh_fea(
+        &gdoc,
+        &mesh45,
+        &FeaConfig {
+            material: FilamentKind::Petg,
+            orientation: PrintOrientation::UprightZ,
+            wall_loops: 3,
+            infill_density: 0.30,
+            creep_hours: 0.0,
+            load_n: 35.0,
+            target_voxels_longest: 16,
+        },
+    );
+    let beam_35 = simulate(
+        &gdoc,
+        &mesh45,
+        &gparams,
+        &SimInputs {
+            load_n: 35.0,
+            latch_angle_deg: 45.0,
+            snap_force_n: 35.0,
+        },
+    );
+
+    println!(
+        "GearedLatch 35 N / 45° UprightZ: L{} elems={} dofs={} delta={:.1}% peak_vm={:.2} MPa (beam={:.2} MPa, ref={:?}) SF_XY={:.2} SF_Z={:.2} (beam SF_Z={:.2}) crit={} prov={}",
+        fea_35.refinement_level,
+        fea_35.element_count,
+        fea_35.dof_count,
+        fea_35.coarse_vs_refined_delta_pct,
+        fea_35.peak_von_mises_mpa,
+        beam_35.peak_stress_mpa,
+        fea_35.analytical_crosscheck_mpa,
+        fea_35.safety_factor_xy,
+        fea_35.safety_factor_z,
+        beam_35.safety_factor_z,
+        fea_35.critical_face,
+        fea_35.provenance
+    );
+
+    assert_eq!(
+        fea_35.refinement_level, 2,
+        "geared-latch must trigger Pass 2 adaptive local H8 refinement"
+    );
+    assert!(
+        fea_35.element_count >= 600,
+        "refined cam_gear H8 mesh should have >= 600 elements (got {})",
+        fea_35.element_count
+    );
+    assert!(
+        fea_35.analytical_crosscheck_mpa.is_some(),
+        "analytical cross-check metadata should be populated"
+    );
+    assert!(
+        fea_35.safety_factor_z < 1.5 && !fea_35.passed,
+        "at 35 N overload on UprightZ, refined H8 FEA must agree with beam theory that SF_Z < 1.5 (got SF_Z={:.2}, beam SF_Z={:.2})",
+        fea_35.safety_factor_z,
+        beam_35.safety_factor_z
+    );
+    let sf_ratio = fea_35.safety_factor_z / beam_35.safety_factor_z.max(0.01);
+    assert!(
+        (0.65..=1.45).contains(&sf_ratio),
+        "refined H8 FEA SF_Z ({:.2}) and beam-theory SF_Z ({:.2}) must agree closely (ratio={:.2})",
+        fea_35.safety_factor_z,
+        beam_35.safety_factor_z,
+        sf_ratio
+    );
+
+    // 2. At 20 N declared load (`must hold 20 N on cam.hook, safety_factor: 1.8`), linear elastic
+    //    scaling holds cleanly and `cam.hook` meets its design intent!
+    let fea_20 = solve_h8_mesh_fea(
+        &gdoc,
+        &mesh45,
+        &FeaConfig {
+            material: FilamentKind::Petg,
+            orientation: PrintOrientation::UprightZ,
+            wall_loops: 3,
+            infill_density: 0.30,
+            creep_hours: 0.0,
+            load_n: 20.0,
+            target_voxels_longest: 16,
+        },
+    );
+    println!(
+        "GearedLatch 20 N / 45° UprightZ: L{} elems={} peak_vm={:.2} MPa SF_XY={:.2} SF_Z={:.2} passed={}",
+        fea_20.refinement_level,
+        fea_20.element_count,
+        fea_20.peak_von_mises_mpa,
+        fea_20.safety_factor_xy,
+        fea_20.safety_factor_z,
+        fea_20.passed
+    );
+    assert!(
+        fea_20.passed && fea_20.safety_factor_z >= 1.75,
+        "at declared 20 N load, geared-latch cam.hook should meet design intent (SF_Z={:.2})",
+        fea_20.safety_factor_z
+    );
+    // Exact linear-elastic load proportionality check (35/20 = 1.75)
+    let stress_scale = fea_35.peak_von_mises_mpa / fea_20.peak_von_mises_mpa.max(1e-4);
+    assert!(
+        (stress_scale - 1.75).abs() < 0.05,
+        "H8 FEA stress must scale linearly with load (35/20 = 1.75, got {stress_scale:.4})"
+    );
+
+    // 3. FlatOnSideY (cam printed flat on rear face) yields dramatically higher Z-layer SF than UprightZ
+    let orient_cmp = compare_orientations_fea(
+        &gdoc,
+        &mesh45,
+        &FeaConfig {
+            material: FilamentKind::Petg,
+            orientation: PrintOrientation::UprightZ,
+            wall_loops: 3,
+            infill_density: 0.30,
+            creep_hours: 0.0,
+            load_n: 35.0,
+            target_voxels_longest: 16,
+        },
+    );
+    let up = orient_cmp
+        .iter()
+        .find(|r| r.orientation == PrintOrientation::UprightZ)
+        .unwrap();
+    let flat_y = orient_cmp
+        .iter()
+        .find(|r| r.orientation == PrintOrientation::FlatOnSideY)
+        .unwrap();
+    assert!(
+        flat_y.safety_factor_z > up.safety_factor_z * 1.8,
+        "FlatOnSideY SF_Z ({:.2}) should strongly beat UprightZ SF_Z ({:.2})",
+        flat_y.safety_factor_z,
+        up.safety_factor_z
+    );
+
+    // 4. Declared load safety helper: passes at 20 N (SF >= 1.8), warns at 24 N, fails at 35 N
+    let v20 = evaluate_declared_load(&gdoc, &mesh45, 20.0, 1.8, 45.0);
+    println!("evaluate_declared_load 20 N: {v20:?}");
+    assert!(v20.passed && !v20.warn);
+    assert!(v20.min_sf >= 1.8);
+
+    let v24 = evaluate_declared_load(&gdoc, &mesh45, 24.0, 1.8, 45.0);
+    println!("evaluate_declared_load 24 N: {v24:?}");
+    assert!(!v24.passed && v24.warn, "24 N should warn (above 1.5 floor, below 1.8 target)");
+
+    let v35 = evaluate_declared_load(&gdoc, &mesh45, 35.0, 1.8, 45.0);
+    println!("evaluate_declared_load 35 N: {v35:?}");
+    assert!(!v35.passed && !v35.warn, "35 N overload should hard-fail");
+    assert!(((v20.min_sf / v35.min_sf) - 1.75).abs() < 0.05);
 }

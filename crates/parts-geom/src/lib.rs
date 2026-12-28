@@ -7,9 +7,11 @@ mod builder;
 pub mod bvh;
 mod io;
 mod models;
+pub mod nurbs;
 pub mod ops;
 pub mod profile2d;
 pub mod step_ap214;
+pub mod step_ap242;
 
 pub use advanced_ops::{
     LoftSection, ThreadSpec, draft_extrude, fillet_edges, fillet_top_bottom_edges, helical_thread,
@@ -21,7 +23,18 @@ pub use boolean3d::{
 
 pub use brep::{
     AnalyticSurface, BRepAssembly, BRepEdge, BRepFace, BRepSolid, BRepVertex, CoEdge, EdgeCurve,
-    FaceLineage, FaceLoop, RefError, TopologyReport, adaptive_circle_segments,
+    FaceLineage, FaceLoop, PmiKind, RefError, StepPmiAnnotation, TopologyReport,
+    adaptive_circle_segments,
+};
+pub use models::ServoBracketParams;
+pub use nurbs::{
+    IntersectionCurve, NurbsCurve, NurbsSurface, RadiusLaw, SurfaceCurvature, TrimLoop2D,
+    TrimmedNurbsFace, VariableFilletPatch, Vec3d, corner_blend_patch, intersect_surfaces,
+    rolling_ball_variable_fillet,
+};
+pub use step_ap242::{
+    StepAp242Document, StepStyleColor, brep_solids_from_scene_mesh, brep_to_ap242_string,
+    export_ap242_step, import_ap242_step,
 };
 pub use bvh::{
     BoreDrift, BvhRayHit, BvhTri, ClashHit, MeshBvh, SpatialDiffReport, check_part_interference,
@@ -600,6 +613,27 @@ pub fn build_geared_latch_brep(
     baseline: Option<&BTreeMap<String, f32>>,
 ) -> Vec<BRepSolid> {
     models::build_geared_latch_brep(params, latch_angle_deg, baseline)
+}
+
+pub fn build_servo_bracket(params: &ServoBracketParams) -> SceneMesh {
+    models::build_servo_bracket(params)
+}
+
+pub fn build_servo_bracket_brep(
+    params: &ServoBracketParams,
+) -> (Vec<BRepSolid>, Vec<TrimmedNurbsFace>, Vec<StepPmiAnnotation>) {
+    models::build_servo_bracket_brep(params)
+}
+
+pub fn build_servo_bracket_ap242(
+    params: &ServoBracketParams,
+) -> (
+    Vec<BRepSolid>,
+    Vec<TrimmedNurbsFace>,
+    Vec<StepPmiAnnotation>,
+    Vec<StepStyleColor>,
+) {
+    models::build_servo_bracket_ap242(params)
 }
 
 pub fn load_external_cad(path: &Path) -> Result<SceneMesh, String> {

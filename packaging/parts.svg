@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="parts-icon-title parts-icon-desc">
+  <title id="parts-icon-title">parts CAD Studio Icon</title>
+  <desc id="parts-icon-desc">Minimalist geometric isometric machined cube with precision bore and amber Vernier caliper jaws on a transparent background.</desc>
+
+  <!-- Precision isometric machined solid (warm graphite planes readable on dark and light themes) -->
+  <g id="isometric-cube" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Top machined face -->
+    <polygon points="274,112 406,188 274,264 142,188" fill="#52565e" />
+    <!-- Left elevation face -->
+    <polygon points="142,188 274,264 274,416 142,340" fill="#3a3d44" />
+    <!-- Right shaded face -->
+    <polygon points="274,264 406,188 406,340 274,416" fill="#26282d" />
+
+    <!-- Interior isometric ridge highlights -->
+    <polyline points="142,188 274,264 406,188" fill="none" stroke="#858a94" stroke-width="8" />
+    <line x1="274" y1="264" x2="274" y2="416" stroke="#858a94" stroke-width="8" />
+
+    <!-- Crisp outer silhouette edge -->
+    <polygon points="274,112 406,188 406,340 274,416 142,340 142,188"
+             fill="none" stroke="#7c828d" stroke-width="11" />
+  </g>
+
+  <!-- Precision calibrated bore on top face (isometric circle projection) -->
+  <g id="datum-bore">
+    <ellipse cx="274" cy="188" rx="52" ry="30" fill="#1b1c1f" stroke="#f5813f" stroke-width="10" />
+    <ellipse cx="274" cy="188" rx="34" ry="19.5" fill="none" stroke="#e2b45c" stroke-width="4" stroke-dasharray="10 7" />
+    <!-- Isometric center crosshairs -->
+    <line x1="258" y1="188" x2="290" y2="188" stroke="#f5813f" stroke-width="4" stroke-linecap="round" />
+    <line x1="274" y1="179" x2="274" y2="197" stroke="#f5813f" stroke-width="4" stroke-linecap="round" />
+  </g>
+
+  <!-- Parametric clearance chamfer notch on front-right face -->
+  <g id="datum-callout" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="310,290 368,256 368,314" fill="none" stroke="#e2b45c" stroke-width="8" />
+    <circle cx="368" cy="256" r="7" fill="#f5813f" />
+  </g>
+
+  <!-- Vertical Vernier caliper jaws measuring block height along left face -->
+  <g id="caliper-jaws" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Main caliper beam -->
+    <line x1="84" y1="174" x2="84" y2="354" stroke="#f5813f" stroke-width="14" />
+    <!-- Upper fixed jaw pointing toward top-left vertex -->
+    <polyline points="84,188 122,188" fill="none" stroke="#f5813f" stroke-width="12" />
+    <polygon points="126,188 110,178 110,198" fill="#f5813f" />
+    <!-- Lower sliding jaw pointing toward bottom-left vertex -->
+    <polyline points="84,340 122,340" fill="none" stroke="#f5813f" stroke-width="12" />
+    <polygon points="126,340 110,330 110,350" fill="#f5813f" />
+    <!-- Vernier graduation ticks -->
+    <line x1="84" y1="226" x2="102" y2="226" stroke="#e2b45c" stroke-width="6" />
+    <line x1="84" y1="264" x2="108" y2="264" stroke="#e2b45c" stroke-width="7" />
+    <line x1="84" y1="302" x2="102" y2="302" stroke="#e2b45c" stroke-width="6" />
+  </g>
+
+  <!-- Upper tolerance witness bracket parallel to top-right isometric edge -->
+  <g id="dimension-witness" stroke-linecap="round">
+    <line x1="286" y1="92" x2="298" y2="71" stroke="#e2b45c" stroke-width="7" />
+    <line x1="418" y1="168" x2="430" y2="147" stroke="#e2b45c" stroke-width="7" />
+    <line x1="292" y1="81" x2="424" y2="157" stroke="#f5813f" stroke-width="8" />
+  </g>
+</svg>

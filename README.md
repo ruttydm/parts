@@ -30,7 +30,8 @@ Start at [docs/README.md](docs/README.md) or jump straight to any subsystem spec
 7. **[Object-Driven Roadmap & CI Oracle Strategy](docs/07-roadmap-and-oracles.md)** — Phased vertical delivery (Phase 0 Rune 3D viewport spike → Bearing block → Electronics enclosure → Articulated mechanism → Full NURBS/CNC/sheet v1.0), physical print gates, and zero-maintenance CI oracle harnesses.
 8. **[Real-World Vertical Integration Scenarios & Trade-offs](docs/08-vertical-integration-scenarios.md)** — Concrete end-to-end scenarios showing what owning every layer unlocks (and the honest costs it imposes).
 9. **[Hardware CI/CD With Bowerbird & Self-CI Oracles](docs/09-hardware-ci-with-bowerbird.md)** — Complete Bowerbird Ruby v2.1 hardware pipelines (`ci/hardware-pr`, `factory/repair-part`, `ci/printer-matrix`, `release/pilot-print`) and deterministic `parts` self-CI oracle suites.
-10. **[Interactive Visual Mockups & Architecture Overview](docs/mockups/)** — Self-contained HTML prototypes: [Master Overview & Feature Map](docs/mockups/master-overview.html), [Desktop UI Study A (cable-clip.parts)](docs/mockups/opus-5-6-mockup.html), and [Desktop UI Study B (bearing-block)](docs/mockups/astra-6-3-mockup.html).
+10. **[Multi-Physics Roadmap & Differentiable Design (`v2.0` / `M5`)](docs/10-physics-roadmap-and-multiphysics.md)** — Five-tier physics moat superseding disconnected CAD/CAE incumbents: toolpath-exact FEA, spool break calibration, nonlinear/hyperelastic/contact, adjoint agent gradients (`--gradients --json`), `wgpu` LBM CFD + CHT + magnetostatics, modal vibration, and drop-test impact.
+11. **[Interactive Visual Mockups & Architecture Overview](docs/mockups/)** — Self-contained HTML prototypes: [Master Overview & Feature Map](docs/mockups/master-overview.html), [Desktop UI Study A (cable-clip.parts)](docs/mockups/opus-5-6-mockup.html), and [Desktop UI Study B (bearing-block)](docs/mockups/astra-6-3-mockup.html).
 
 ## Package & Binary Naming
 

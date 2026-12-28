@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="parts"
+    Manufacturer="Parts Contributors"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="8F5D74A1-6C9E-4B18-A7F0-3B2E94C1D820"
+    Scope="perMachine"
+    InstallerVersion="500">
+
+    <SummaryInformation
+      Description="parts — Pure-Rust CAD review studio, physical proof engine, and direct B-rep slicer"
+      Manufacturer="Parts Contributors" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of parts is already installed."
+      AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="parts">
+        <Directory Id="BinDir" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="parts" />
+    </StandardDirectory>
+
+    <!-- Core binary, system PATH registration, and .parts file association -->
+    <ComponentGroup Id="ProductComponents" Directory="BinDir">
+      <Component Id="PartsExecutableComponent" Guid="2A9E47C2-1F85-4D6B-9E3A-6D84F1C7B210">
+        <File
+          Id="PartsExe"
+          Source="$(var.BinaryPath)"
+          Name="parts.exe"
+          KeyPath="yes" />
+
+        <Environment
+          Id="PartsPathEnv"
+          Name="PATH"
+          Value="[BinDir]"
+          Permanent="no"
+          Part="last"
+          Action="set"
+          System="yes" />
+
+        <ProgId
+          Id="Parts.Document"
+          Description="parts Declarative CAD Document"
+          Advertise="no">
+          <Extension Id="parts" ContentType="text/x-parts">
+            <Verb
+              Id="open"
+              Command="Open with parts"
+              TargetFile="PartsExe"
+              Argument='"%1"' />
+          </Extension>
+        </ProgId>
+      </Component>
+    </ComponentGroup>
+
+    <!-- License and documentation files -->
+    <ComponentGroup Id="DocsComponents" Directory="INSTALLFOLDER">
+      <Component Id="LicenseFilesComponent" Guid="5E8C31B4-9A42-4F7D-8C1E-7B20D5A9F430">
+        <File Id="LicenseMit" Source="$(var.RepoRoot)\LICENSE-MIT" Name="LICENSE-MIT" KeyPath="yes" />
+        <File Id="LicenseApache" Source="$(var.RepoRoot)\LICENSE-APACHE" Name="LICENSE-APACHE" />
+        <File Id="ReadmeMd" Source="$(var.RepoRoot)\README.md" Name="README.md" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Start Menu shortcut -->
+    <ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcutComponent" Guid="7C4B12E9-3D61-4A85-B0F4-1E92A6D3C540">
+        <Shortcut
+          Id="PartsStartMenuShortcut"
+          Name="parts"
+          Description="Open parts 3D CAD Review Studio"
+          Target="[BinDir]parts.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\PartsContributors\parts"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="parts CAD Studio and CLI" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="DocsComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod calibration;
+pub mod cnc;
 pub mod islands;
+pub mod iso286;
 pub mod retention;
 
 pub use calibration::{
@@ -10,9 +12,18 @@ pub use calibration::{
     classify_bore_orientation, default_sku_gap_range, evaluate_bore_fit, evaluate_pilot_bore_fit,
     extract_printed_bores, load_calibration, match_hardware_bores_1to1, save_calibration,
 };
+pub use cnc::{
+    CncDfmConfig, CncDfmReport, CncFinding, CncFindingKind, CncMachineMode, CncMaterial,
+    EndmillLibrary, EndmillSpec, evaluate_cnc_dfm,
+};
 pub use islands::{
     BridgeSpan, FloatingIsland, IslandBridgeReport, MAX_UNSUPPORTED_BRIDGE_MM,
     analyze_layers_and_bridges,
+};
+pub use iso286::{
+    ISO286_DIAMETER_STEPS, Iso286FitClass, Iso286FitResult, Iso286FitSpec, Iso286Letter,
+    Iso286Limits, Iso286Zone, check_machined_fit, diameter_step_index, evaluate_iso286_fit,
+    evaluate_iso286_zone, parse_iso286_fit, parse_iso286_zone, standard_tolerance_um,
 };
 pub use retention::{
     RetentionFinding, RetentionIssueKind, RetentionReport, evaluate_retention,
@@ -737,6 +748,71 @@ pub fn evaluate_with_options(
                 );
             }
         }
+        ModelKind::ServoBracket => {
+            // 1. Exact ISO 286-1/2 H7/g6 precision bearing bore fit on `cnc_base.bearing_bore`
+            let nominal_mm = 20.0_f64;
+            let drawn_d = f64::from(param_val(doc, params, "bore_d", 20.0));
+            let fit_spec = parse_iso286_fit("H7/g6").expect("valid H7/g6");
+            let fit = evaluate_iso286_fit(nominal_mm, &fit_spec).expect("valid Ø20 H7/g6");
+            let in_h7 = drawn_d >= fit.hole.min_mm - 1e-4 && drawn_d <= fit.hole.max_mm + 1e-4;
+            let hole_dev_um = (drawn_d - nominal_mm) * 1000.0;
+            let (fit_sev, fit_detail) = if in_h7 {
+                (
+                    Severity::Pass,
+                    format!(
+                        "Machined bore `cnc_base.bearing_bore` Ø{drawn_d:.3} mm ({hole_dev_um:+.1} µm) satisfies ISO 286 {} [{:.3}..{:.3} mm]; mating {} shaft yields [{:+.0}, {:+.0} µm] {}.",
+                        fit.spec.hole,
+                        fit.hole.min_mm,
+                        fit.hole.max_mm,
+                        fit.spec.shaft,
+                        fit.min_clearance_um,
+                        fit.max_clearance_um,
+                        fit.fit_class
+                    ),
+                )
+            } else {
+                (
+                    Severity::Fail,
+                    format!(
+                        "Machined bore `cnc_base.bearing_bore` Ø{drawn_d:.3} mm ({hole_dev_um:+.1} µm) violates ISO 286 {} limits [{:.3}..{:.3} mm] (H7/g6 clearance [{:+.0}, {:+.0} µm]).",
+                        fit.spec.hole,
+                        fit.hole.min_mm,
+                        fit.hole.max_mm,
+                        fit.min_clearance_um,
+                        fit.max_clearance_um
+                    ),
+                )
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::Fit,
+                severity: fit_sev,
+                title: "ISO 286 H7/g6 bearing bore fit".into(),
+                face: Some("cnc_base.bearing_bore".into()),
+                detail: fit_detail,
+                measured: format!(
+                    "Ø{drawn_d:.3} mm ([{:+.0}, {:+.0} µm])",
+                    fit.min_clearance_um, fit.max_clearance_um
+                ),
+                limit: format!("Ø{:.3}..{:.3} mm (H7)", fit.hole.min_mm, fit.hole.max_mm),
+                evidence: EvidenceKind::Exact,
+                calibration: "ISO 286-1/2 · CNC".into(),
+            });
+
+            // 2. CNC 3+2 indexed tool-accessibility & internal corner DFM on `cnc_base`
+            let cnc_cfg = CncDfmConfig {
+                mode: CncMachineMode::Indexed3Plus2,
+                material: CncMaterial::Aluminum6061,
+                min_tool_diameter_mm: 3.0,
+                max_pocket_ld_ratio: 6.0,
+                iso286_fits: Vec::new(),
+            };
+            let cnc_rep = evaluate_cnc_dfm(doc, mesh, &cnc_cfg);
+            for chk in cnc_rep.checks {
+                if chk.code != DiagnosticCode::Wall && chk.code != DiagnosticCode::Fit {
+                    checks.push(chk);
+                }
+            }
+        }
         ModelKind::Declarative => {
             evaluate_declarative_fits(
                 doc,
@@ -825,7 +901,12 @@ pub fn evaluate_with_options(
         let freeform_faces: Vec<&str> = mesh
             .faces
             .iter()
-            .filter(|f| !f.is_bought && matches!(f.kind, SurfaceKind::Freeform))
+            .filter(|f| {
+                !f.is_bought
+                    && matches!(f.kind, SurfaceKind::Freeform)
+                    && !(matches!(doc.model_kind, ModelKind::ServoBracket)
+                        && f.path.starts_with("nurbs_shroud."))
+            })
             .map(|f| f.path.as_str())
             .collect();
         if !freeform_faces.is_empty() {
@@ -940,6 +1021,33 @@ pub fn evaluate_with_options(
                 desc,
                 EvidenceKind::Exact,
             )
+        }
+        ModelKind::ServoBracket => {
+            let base_h = param_val(doc, params, "base_thickness", 14.0);
+            let pocket_depth = param_val(doc, params, "pocket_depth", 6.0);
+            let sheet_t = param_val(doc, params, "sheet_t", 2.0);
+            let pocket_floor = (base_h - pocket_depth).max(0.0);
+            let bore_ligament = 5.0_f32;
+            let mount_margin = 3.25_f32;
+            let cnc_wall = pocket_floor.min(bore_ligament).min(mount_margin);
+            let (eff, face, desc) = if sheet_t < wall_limit {
+                (
+                    sheet_t,
+                    Some("sheet_gusset.flange_top".to_string()),
+                    format!(
+                        "5052-H32 sheet-metal gusset thickness {sheet_t:.2} mm (CNC base min wall {cnc_wall:.2} mm; pocket floor {pocket_floor:.2} mm)."
+                    ),
+                )
+            } else {
+                (
+                    cnc_wall,
+                    Some("cnc_base.pocket_left".to_string()),
+                    format!(
+                        "CNC 6061-T6 structural min wall {cnc_wall:.2} mm (pocket floor {pocket_floor:.2} mm; 5052-H32 sheet {sheet_t:.2} mm; PA12-CF shroud 2.40 mm)."
+                    ),
+                )
+            };
+            (eff, face, desc, EvidenceKind::Exact)
         }
         ModelKind::Declarative | ModelKind::External(_) => {
             let (bvh_min, bvh_face) = measure_printed_parts_min_wall_bvh(mesh);
@@ -1136,6 +1244,7 @@ pub fn evaluate_with_options(
         }
         ModelKind::ElectronicsEnclosure
         | ModelKind::GearedLatch
+        | ModelKind::ServoBracket
         | ModelKind::Declarative
         | ModelKind::External(_) => {
             let first_face = bvh_clashes.first().map(|c| c.face_a.clone());
@@ -1464,6 +1573,11 @@ pub fn evaluate_with_options(
                 )
             }
         }
+        ModelKind::ServoBracket => (
+            Severity::Pass,
+            Some("nurbs_shroud.skin".to_string()),
+            "Hybrid CNC 6061-T6 + 5052-H32 sheet metal + PA12-CF shroud: milled base & press-brake gusset require no FDM supports; PA12-CF shroud prints upright on rim.".into(),
+        ),
         ModelKind::Declarative | ModelKind::External(_) => {
             if max_flat_overhang_deg > cal.max_overhang_deg {
                 (
@@ -1527,7 +1641,9 @@ pub fn evaluate_with_options(
     });
 
     // Floating unprinted island diagnostics (grouped per part to keep proof audits readable)
-    if !island_report.floating_islands.is_empty() {
+    if !island_report.floating_islands.is_empty()
+        && !matches!(doc.model_kind, ModelKind::ServoBracket)
+    {
         let mut by_part: BTreeMap<String, Vec<&FloatingIsland>> = BTreeMap::new();
         for isl in &island_report.floating_islands {
             by_part.entry(isl.part_name.clone()).or_default().push(isl);
@@ -1580,7 +1696,9 @@ pub fn evaluate_with_options(
     }
 
     // Excessive unsupported bridge span diagnostics (> 25 mm)
-    if !island_report.excessive_bridges.is_empty() {
+    if !island_report.excessive_bridges.is_empty()
+        && !matches!(doc.model_kind, ModelKind::ServoBracket)
+    {
         let bridge_sev = if matches!(doc.model_kind, ModelKind::CableClip | ModelKind::GearedLatch)
         {
             Severity::Warn
@@ -2476,6 +2594,94 @@ fn parse_gap_range(s: &str) -> Option<(f32, f32)> {
         _ => 1.0,
     };
     Some((lo * scale, hi * scale))
+}
+
+/// Parsed declared structural load proof rule (`must hold <F> N [kind] [on <face>][, safety_factor: <SF>]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MustHoldSpec {
+    pub force_n: f32,
+    pub target_face: Option<String>,
+    pub min_safety_factor: f32,
+    pub raw: String,
+}
+
+/// Parse a declared `must hold ...` structural proof rule into its exact force (N), target face,
+/// and required safety factor.
+///
+/// Examples:
+/// - `must hold 20 N on cam.hook, safety_factor: 1.8`
+/// - `must hold 35 N radial on housing.seat, safety_factor: 2.0`
+/// - `must hold 18 N snap on latch.lip, safety_factor: 1.8`
+pub fn parse_must_hold_rule(raw: &str) -> Option<MustHoldSpec> {
+    let trimmed = raw.trim();
+    let after_must = trimmed.strip_prefix("must ")?.trim();
+    let after_hold = after_must.strip_prefix("hold ")?.trim();
+
+    let mut tokens = after_hold.split_whitespace();
+    let force_tok = tokens.next()?;
+    let raw_val: f32 = force_tok.trim_end_matches(',').parse().ok()?;
+    if !raw_val.is_finite() || raw_val <= 0.0 {
+        return None;
+    }
+
+    let unit_tok = tokens.next().map(|u| u.trim_end_matches(','));
+    let force_n = match unit_tok {
+        Some("N") | Some("n") => raw_val,
+        Some("kN") | Some("kn") | Some("KN") => raw_val * 1000.0,
+        Some("lbf") | Some("lb") => raw_val * 4.448_221_6,
+        Some("kgf") => raw_val * 9.806_65,
+        _ => return None,
+    };
+
+    let target_face = after_hold.find(" on ").and_then(|idx| {
+        let rest = after_hold[idx + 4..].trim();
+        let face = rest
+            .split([',', ' '])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        if looks_like_face_path(face) {
+            Some(face.to_string())
+        } else {
+            None
+        }
+    });
+
+    let min_safety_factor = parse_safety_factor_clause(after_hold).unwrap_or(1.5);
+
+    Some(MustHoldSpec {
+        force_n,
+        target_face,
+        min_safety_factor,
+        raw: trimmed.to_string(),
+    })
+}
+
+/// Extract all declared `must hold ...` structural rules from a parsed `PartDoc`.
+pub fn extract_must_hold_rules(doc: &PartDoc) -> Vec<MustHoldSpec> {
+    doc.must_rules
+        .iter()
+        .filter_map(|r| parse_must_hold_rule(&r.raw))
+        .collect()
+}
+
+fn parse_safety_factor_clause(s: &str) -> Option<f32> {
+    let rest = if let Some((_, r)) = s.split_once("safety_factor") {
+        r
+    } else if let Some((_, r)) = s.split_once("sf:") {
+        r
+    } else if let Some((_, r)) = s.split_once("sf =") {
+        r
+    } else {
+        return None;
+    };
+    let num: String = rest
+        .trim_start_matches([':', '=', '>', ' '])
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn parse_mm_value(s: &str) -> Option<f32> {

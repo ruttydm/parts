@@ -437,9 +437,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
         .collect();
     assert_eq!(lines.len(), 4);
 
-    // 1. tools/list returns all 6 verbs including parts_try
+    // 1. tools/list returns all 8 verbs including parts_try, parts_cnc, parts_unfold
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 8);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -449,7 +449,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
             "parts_render",
             "parts_diff",
             "parts_notes",
-            "parts_try"
+            "parts_try",
+            "parts_cnc",
+            "parts_unfold"
         ]
     );
 

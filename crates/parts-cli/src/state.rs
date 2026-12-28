@@ -1,13 +1,19 @@
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::{
     AssemblyGuide, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
-    OrientationRecommendation, PlateLayout, SeamStyle, SliceOptions, SupportStyle,
+    OrientationRecommendation, PlateLayout, SeamStyle, SheetUnfoldReport, SliceOptions,
+    SupportStyle,
 };
-use parts_geom::{BoreDrift, DiffTag, SceneMesh, SurfaceKind, Vec3};
+use parts_geom::{
+    BoreDrift, DiffTag, PmiKind, SceneMesh, StepPmiAnnotation, StepStyleColor, SurfaceKind, Vec3,
+};
 use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
-use parts_proof::{CalibrationProfile, ProofReport};
+use parts_proof::{
+    CalibrationProfile, CncDfmConfig, CncDfmReport, CncMachineMode, CncMaterial, ProofReport,
+};
 use parts_sim::{
-    FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs, SimReport, TryItSuiteReport,
+    DeclaredLoadVerdict, FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs,
+    SimReport, TryItSuiteReport,
 };
 use parts_view::{RenderMode, SectionAxis, ViewPreset, ViewportState};
 use std::collections::{BTreeMap, HashMap};
@@ -105,6 +111,9 @@ pub struct AppState {
     pub dag_stats: DagStats,
     pub mesh: Arc<SceneMesh>,
     pub proof: ProofReport,
+    pub cnc_dfm: CncDfmReport,
+    pub sheet_unfold: SheetUnfoldReport,
+    pub declared_hold_verdicts: Vec<(String, DeclaredLoadVerdict)>,
     pub sim: SimReport,
     pub fab: FabReport,
     pub slice_options: SliceOptions,
@@ -171,8 +180,9 @@ impl AppState {
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
         let fea_material = FilamentKind::from_material_str(&doc.material);
+        let empty_params = BTreeMap::new();
         let mut state = Self {
-            active_sample: sample_idx.min(3),
+            active_sample: sample_idx.min(4),
             external_path: None,
             doc: doc.clone(),
             source_error,
@@ -181,8 +191,11 @@ impl AppState {
             dag_cache: DagCache::new(),
             dag_stats: DagStats::default(),
             mesh: mesh.clone(),
-            proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
-            sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
+            proof: parts_proof::evaluate(&doc, &mesh, &empty_params, &cal),
+            cnc_dfm: placeholder_cnc_dfm(),
+            sheet_unfold: compute_sheet_unfold_for_doc(&doc, &mesh, &empty_params),
+            declared_hold_verdicts: compute_declared_hold_verdicts(&doc, &mesh, &empty_params, 0.0),
+            sim: parts_sim::simulate(&doc, &mesh, &empty_params, &working_inputs(&doc)),
             fab: parts_fab::plan_build(&doc, &mesh, 0.58),
             slice_options,
             layer_toolpath: None,
@@ -206,7 +219,7 @@ impl AppState {
             tab: Tab::View,
             theme_preset,
             palette,
-            sim_inputs: SimInputs::default(),
+            sim_inputs: working_inputs(&doc),
             fea_orientation: PrintOrientation::UprightZ,
             fea_material,
             creep_hours: 0.0,
@@ -250,6 +263,13 @@ impl AppState {
             if lower == "geared-latch" || lower == "geared-latch.parts" {
                 return Ok(Self::new_with_sample(3, theme_preset));
             }
+            if lower == "servo-bracket"
+                || lower == "servo-bracket.parts"
+                || lower == "cnc-bracket"
+                || lower == "cnc-bracket.parts"
+            {
+                return Ok(Self::new_with_sample(4, theme_preset));
+            }
         }
         let path = resolve_existing_path(target)?;
         let (mut doc, sidecar, file_mtime) = load_doc_from_path(&path)?;
@@ -268,13 +288,22 @@ impl AppState {
         {
             doc.model_kind = ModelKind::GearedLatch;
         }
+        if file_name == "servo-bracket.parts"
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::ServoBracket;
+        }
         let (active_sample, external_path) = match (&doc.model_kind, file_name.as_str()) {
             (ModelKind::BearingBlock, "bearing-block.parts") => (0, None),
             (ModelKind::CableClip, "cable-clip.parts") => (1, None),
             (ModelKind::ElectronicsEnclosure, "electronics-enclosure.parts")
             | (_, "electronics-enclosure.parts") => (2, None),
             (ModelKind::GearedLatch, "geared-latch.parts") | (_, "geared-latch.parts") => (3, None),
-            _ => (4, Some(path)),
+            (ModelKind::ServoBracket, "servo-bracket.parts") | (_, "servo-bracket.parts") => {
+                (4, None)
+            }
+            _ => (5, Some(path)),
         };
         let mut slice_options = SliceOptions::for_doc(&doc);
         slice_options.vertical_bore_undersize_mm = cal
@@ -282,6 +311,7 @@ impl AppState {
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
         let fea_material = FilamentKind::from_material_str(&doc.material);
+        let empty_params = BTreeMap::new();
         let mut state = Self {
             active_sample,
             external_path,
@@ -292,8 +322,11 @@ impl AppState {
             dag_cache: DagCache::new(),
             dag_stats: DagStats::default(),
             mesh: mesh.clone(),
-            proof: parts_proof::evaluate(&doc, &mesh, &BTreeMap::new(), &cal),
-            sim: parts_sim::simulate(&doc, &mesh, &BTreeMap::new(), &SimInputs::default()),
+            proof: parts_proof::evaluate(&doc, &mesh, &empty_params, &cal),
+            cnc_dfm: placeholder_cnc_dfm(),
+            sheet_unfold: compute_sheet_unfold_for_doc(&doc, &mesh, &empty_params),
+            declared_hold_verdicts: compute_declared_hold_verdicts(&doc, &mesh, &empty_params, 0.0),
+            sim: parts_sim::simulate(&doc, &mesh, &empty_params, &working_inputs(&doc)),
             fab: parts_fab::plan_build(&doc, &mesh, 0.58),
             slice_options,
             layer_toolpath: None,
@@ -317,7 +350,7 @@ impl AppState {
             tab: Tab::View,
             theme_preset,
             palette,
-            sim_inputs: SimInputs::default(),
+            sim_inputs: working_inputs(&doc),
             fea_orientation: PrintOrientation::UprightZ,
             fea_material,
             creep_hours: 0.0,
@@ -410,6 +443,20 @@ impl AppState {
                     self.source_error = None;
                 }
                 self.proof = parts_proof::evaluate(&self.doc, &mesh, &effective, &self.cal);
+                if matches!(self.doc.model_kind, ModelKind::ServoBracket)
+                    || self.tab == Tab::BuildIt
+                {
+                    self.cnc_dfm = compute_cnc_dfm_for_doc(&self.doc, &mesh);
+                } else {
+                    self.cnc_dfm = placeholder_cnc_dfm();
+                }
+                self.sheet_unfold = compute_sheet_unfold_for_doc(&self.doc, &mesh, &effective);
+                self.declared_hold_verdicts = compute_declared_hold_verdicts(
+                    &self.doc,
+                    &mesh,
+                    &effective,
+                    self.sim_inputs.latch_angle_deg,
+                );
                 self.sim = parts_sim::simulate(&self.doc, &mesh, &effective, &self.sim_inputs);
                 self.fab = parts_fab::plan_build(&self.doc, &mesh, self.layer_frac);
                 self.mesh = mesh.clone();
@@ -558,7 +605,14 @@ impl AppState {
         };
         match parsed {
             Ok(doc) => {
+                // A bench still at the declared load follows the file; one a person moved stays.
+                let at_declared = (self.sim_inputs.load_n - working_load_n(&self.doc)).abs() < 1e-3;
                 self.doc = doc;
+                self.sim_inputs.load_n = if at_declared {
+                    working_load_n(&self.doc)
+                } else {
+                    self.sim_inputs.load_n.min(self.max_load_n())
+                };
                 self.source_error = None;
                 self.build_failed = false;
                 self.overrides.clear();
@@ -606,6 +660,20 @@ impl AppState {
                 (
                     "cam_gear.pivot_bore",
                     "Verify Ø3 mm DIN 6325 dowel pin sliding clearance",
+                ),
+            ],
+            ModelKind::ServoBracket => &[
+                (
+                    "cnc_base.bearing_bore",
+                    "Verify Ø20.00 H7/g6 bearing bore (+0.021 / 0.000 mm, Ra 0.8 um).",
+                ),
+                (
+                    "sheet_gusset.bend_line",
+                    "Confirm 2.0 mm 5052-H32 90 deg bend (R2.5, K=0.40) clears rear M4 SHCS.",
+                ),
+                (
+                    "nurbs_shroud.port",
+                    "Check trimmed-NURBS lofted cable shroud Ø10 mm pass-through cutout.",
                 ),
             ],
             ModelKind::Declarative | ModelKind::External(_) => &[],
@@ -1129,11 +1197,11 @@ impl AppState {
         if idx == self.active_sample {
             return;
         }
-        if idx == 4 {
+        if idx == 5 {
             if let Some(path) = self.external_path.clone()
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
-                self.active_sample = 4;
+                self.active_sample = 5;
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -1143,6 +1211,7 @@ impl AppState {
                 self.hovered_face = None;
                 self.highlighted_code_line = None;
                 self.sim_inputs.latch_angle_deg = 0.0;
+                self.sim_inputs.load_n = working_load_n(&self.doc);
                 self.fea_material = FilamentKind::from_material_str(&self.doc.material);
                 self.fea_result = None;
                 self.try_it_suite = None;
@@ -1169,7 +1238,7 @@ impl AppState {
             }
             return;
         }
-        let sample_idx = idx.min(3);
+        let sample_idx = idx.min(4);
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -1181,6 +1250,7 @@ impl AppState {
         self.hovered_face = None;
         self.highlighted_code_line = None;
         self.sim_inputs.latch_angle_deg = 0.0;
+        self.sim_inputs.load_n = working_load_n(&self.doc);
         self.fea_material = FilamentKind::from_material_str(&self.doc.material);
         self.fea_result = None;
         self.try_it_suite = None;
@@ -1299,8 +1369,13 @@ impl AppState {
         self.viewport.lock().map(|vp| vp.show_edges).unwrap_or(true)
     }
 
+    /// The top of the Try It load slider: past any declared load, with room to find the limit.
+    pub fn max_load_n(&self) -> f32 {
+        (working_load_n(&self.doc) * 2.5).max(120.0).round()
+    }
+
     pub fn set_load_n(&mut self, load_n: f32) {
-        self.sim_inputs.load_n = load_n.clamp(10.0, 120.0);
+        self.sim_inputs.load_n = load_n.clamp(10.0, self.max_load_n());
         let effective = self.effective_params();
         self.sim = parts_sim::simulate(&self.doc, &self.mesh, &effective, &self.sim_inputs);
         if self.tab == Tab::TryIt
@@ -1336,6 +1411,7 @@ impl AppState {
                 if self.fea_reinforce_enabled && self.fea_result.is_none() {
                     self.refresh_fea();
                 }
+                self.cnc_dfm = compute_cnc_dfm_for_doc(&self.doc, &self.mesh);
                 self.refresh_slicer_preview();
                 self.refresh_guide();
             }
@@ -1833,11 +1909,19 @@ impl AppState {
                 ModelKind::CableClip => "cable-clip".into(),
                 ModelKind::ElectronicsEnclosure => "electronics-enclosure".into(),
                 ModelKind::GearedLatch => "geared-latch".into(),
+                ModelKind::ServoBracket => "servo-bracket".into(),
                 ModelKind::Declarative | ModelKind::External(_) => "model".into(),
             })
     }
 
     pub fn export_artifact(&mut self, fmt: &str) -> Result<PathBuf, String> {
+        match fmt.to_ascii_lowercase().as_str() {
+            "ap242" | "step-ap242" => return self.export_ap242(),
+            "dxf" => return self.export_dxf(),
+            "cut-pdf" | "cut_pdf" => return self.export_cut_pdf(),
+            "urdf" => return self.export_urdf(),
+            _ => {}
+        }
         let ext = match fmt.to_ascii_lowercase().as_str() {
             "step" | "stp" => "step",
             "3mf" => "3mf",
@@ -1851,6 +1935,50 @@ impl AppState {
         export_mesh_to_path(&self.mesh, ext, &out_path)?;
         self.status_toast = Some(format!("Exported {}", out_path.display()));
         Ok(out_path)
+    }
+
+    pub fn export_ap242(&mut self) -> Result<PathBuf, String> {
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-ap242.step", self.export_stem()));
+        export_ap242_for_doc(&self.doc, &self.mesh, &self.overrides, &out_path)?;
+        self.status_toast = Some(format!("Exported AP242 {}", out_path.display()));
+        Ok(out_path)
+    }
+
+    pub fn export_dxf(&mut self) -> Result<PathBuf, String> {
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-flat.dxf", self.export_stem()));
+        parts_fab::write_flat_pattern_dxf(&self.sheet_unfold, &out_path)?;
+        self.status_toast = Some(format!("Exported DXF {}", out_path.display()));
+        Ok(out_path)
+    }
+
+    pub fn export_cut_pdf(&mut self) -> Result<PathBuf, String> {
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-cut-1to1.pdf", self.export_stem()));
+        parts_fab::write_cut_template_pdf(&self.sheet_unfold, &out_path)?;
+        self.status_toast = Some(format!("Exported 1:1 PDF {}", out_path.display()));
+        Ok(out_path)
+    }
+
+    pub fn export_urdf(&mut self) -> Result<PathBuf, String> {
+        let out_dir = PathBuf::from("exports").join(format!("{}-urdf", self.export_stem()));
+        let stem = self.export_stem();
+        let joints = parts_fab::infer_urdf_joints(&stem, &self.mesh);
+        let rep = parts_fab::write_urdf_bundle(&out_dir, &stem, &self.mesh, &joints)?;
+        self.status_toast = Some(format!(
+            "Exported URDF {} ({} links, {} joints)",
+            rep.urdf_path.display(),
+            rep.validation.link_count,
+            rep.validation.joint_count
+        ));
+        Ok(out_dir)
     }
 
     pub fn export_gcode(&mut self) -> Result<PathBuf, String> {
@@ -1971,6 +2099,7 @@ impl AppState {
             ModelKind::CableClip => "cable-clip.parts".into(),
             ModelKind::ElectronicsEnclosure => "electronics-enclosure.parts".into(),
             ModelKind::GearedLatch => "geared-latch.parts".into(),
+            ModelKind::ServoBracket => "servo-bracket.parts".into(),
             ModelKind::Declarative => "design.parts".into(),
             ModelKind::External(_) => "external.cad".into(),
         }
@@ -2031,6 +2160,212 @@ fn count_bores(mesh: &SceneMesh, drifts: &[BoreDrift]) -> (usize, usize) {
         .filter(|w| w.octants == u8::MAX && w.facing < 0.0);
     let (shifted, resized): (Vec<_>, Vec<_>) = bores.partition(|w| w.shifted);
     (shifted.len(), resized.len())
+}
+
+/// The load the Try It bench opens at: the largest one a `must hold` rule declares, and never
+/// less than the default hand load, so a light rule still gets a real push.
+fn working_load_n(doc: &PartDoc) -> f32 {
+    parts_proof::extract_must_hold_rules(doc)
+        .iter()
+        .map(|rule| rule.force_n)
+        .fold(SimInputs::default().load_n, f32::max)
+}
+
+fn working_inputs(doc: &PartDoc) -> SimInputs {
+    SimInputs {
+        load_n: working_load_n(doc),
+        ..SimInputs::default()
+    }
+}
+
+fn placeholder_cnc_dfm() -> CncDfmReport {
+    CncDfmReport {
+        passed: true,
+        mode: CncMachineMode::Indexed3Plus2,
+        recommended_setups: vec!["+Z".into()],
+        accessible_face_pct: 100.0,
+        undercut_faces: Vec::new(),
+        min_internal_radius_mm: None,
+        max_pocket_ld_ratio: 0.0,
+        min_wall_mm: 0.0,
+        iso286_results: Vec::new(),
+        findings: Vec::new(),
+        checks: Vec::new(),
+    }
+}
+
+pub fn compute_cnc_dfm_for_doc(doc: &PartDoc, mesh: &SceneMesh) -> CncDfmReport {
+    let iso286_fits = if matches!(doc.model_kind, ModelKind::ServoBracket) {
+        vec![(
+            "cnc_base.bearing_bore".to_string(),
+            20.0,
+            "H7/g6".to_string(),
+        )]
+    } else {
+        Vec::new()
+    };
+    let cfg = CncDfmConfig {
+        mode: CncMachineMode::Indexed3Plus2,
+        material: CncMaterial::Aluminum6061,
+        min_tool_diameter_mm: 3.0,
+        max_pocket_ld_ratio: 6.0,
+        iso286_fits,
+    };
+    parts_proof::evaluate_cnc_dfm(doc, mesh, &cfg)
+}
+
+pub fn compute_sheet_unfold_for_doc(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+) -> SheetUnfoldReport {
+    let stem = doc
+        .source_path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or(&doc.title);
+    let mut spec = parts_fab::default_sheet_spec_for_scene(stem, mesh);
+    if matches!(doc.model_kind, ModelKind::ServoBracket) {
+        if let Some(&t) = params.get("sheet_t") {
+            spec.thickness_mm = f64::from(t.clamp(0.5, 10.0));
+        }
+        if let Some(&r) = params.get("bend_r") {
+            let r64 = f64::from(r.clamp(0.5, 25.0));
+            for fl in &mut spec.flanges {
+                fl.inner_radius_mm = r64;
+            }
+        }
+    }
+    parts_fab::unfold_sheet_metal(&spec)
+}
+
+pub fn compute_declared_hold_verdicts(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    latch_deg: f32,
+) -> Vec<(String, DeclaredLoadVerdict)> {
+    parts_proof::extract_must_hold_rules(doc)
+        .into_iter()
+        .map(|spec| {
+            let verdict = parts_sim::evaluate_declared_load_with_params(
+                doc,
+                mesh,
+                params,
+                spec.force_n,
+                spec.min_safety_factor,
+                latch_deg,
+            );
+            (spec.raw, verdict)
+        })
+        .collect()
+}
+
+pub fn export_ap242_for_doc(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    overrides: &BTreeMap<String, f32>,
+    out_path: &Path,
+) -> Result<(), String> {
+    let mut effective = doc.current_params();
+    for (k, v) in overrides {
+        effective.insert(k.clone(), *v);
+    }
+    let baseline = doc.default_params();
+
+    match &doc.model_kind {
+        ModelKind::ServoBracket => {
+            let sp = parts_lang::servo_bracket_params_from_map(&effective);
+            let (solids, nurbs_faces, pmi, colors) = parts_geom::build_servo_bracket_ap242(&sp);
+            parts_geom::export_ap242_step(&solids, &nurbs_faces, &pmi, &colors, out_path)
+        }
+        _ => {
+            let solids = match &doc.model_kind {
+                ModelKind::ElectronicsEnclosure => {
+                    parts_geom::build_electronics_enclosure_brep(&effective, Some(&baseline))
+                }
+                ModelKind::GearedLatch => {
+                    parts_geom::build_geared_latch_brep(&effective, 0.0, Some(&baseline))
+                }
+                ModelKind::Declarative => {
+                    let is_pd =
+                        parts_lang::is_partdown_source(&doc.source, doc.source_path.as_deref());
+                    if let Ok(prog) = parts_lang::ast::parse_program(&doc.source, is_pd)
+                        && let Ok(eval) = parts_lang::eval::eval_program(
+                            &prog,
+                            &effective,
+                            doc.source_path.as_deref(),
+                        )
+                        && !eval.solids.is_empty()
+                    {
+                        eval.solids
+                    } else {
+                        parts_geom::brep_solids_from_scene_mesh(mesh)
+                    }
+                }
+                _ => parts_geom::brep_solids_from_scene_mesh(mesh),
+            };
+            let colors: Vec<StepStyleColor> = solids
+                .iter()
+                .map(|s| StepStyleColor {
+                    face_or_part: s.name.clone(),
+                    rgb: s.color,
+                })
+                .collect();
+            let pmi = build_pmi_from_doc(doc, mesh);
+            parts_geom::export_ap242_step(&solids, &[], &pmi, &colors, out_path)
+        }
+    }
+}
+
+fn build_pmi_from_doc(doc: &PartDoc, mesh: &SceneMesh) -> Vec<StepPmiAnnotation> {
+    let default_target = mesh
+        .parts
+        .first()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "model".into());
+    let mut pmi = Vec::new();
+    if let Some(datum_face) = mesh
+        .faces
+        .iter()
+        .find(|f| !f.is_bought && f.path.contains("bottom"))
+    {
+        pmi.push(StepPmiAnnotation {
+            id: "PMI-DATUM-A".into(),
+            kind: PmiKind::Datum,
+            target_face: datum_face.path.clone(),
+            label: "DATUM A (Primary Base)".into(),
+            nominal_mm: None,
+            lower_tol_mm: None,
+            upper_tol_mm: None,
+            datum_ref: Some("A".into()),
+        });
+    }
+    for (idx, rule) in doc.must_rules.iter().enumerate() {
+        let target_face = mesh
+            .faces
+            .iter()
+            .find(|f| rule.raw.contains(&f.path))
+            .map(|f| f.path.clone())
+            .unwrap_or_else(|| default_target.clone());
+        let kind = if rule.raw.contains("fit(") {
+            PmiKind::Iso286Fit
+        } else {
+            PmiKind::MustRule
+        };
+        pmi.push(StepPmiAnnotation {
+            id: format!("PMI-{:02}", idx + 1),
+            kind,
+            target_face,
+            label: rule.raw.clone(),
+            nominal_mm: None,
+            lower_tol_mm: None,
+            upper_tol_mm: None,
+            datum_ref: None,
+        });
+    }
+    pmi
 }
 
 pub fn export_mesh_to_path(mesh: &SceneMesh, fmt: &str, out_path: &Path) -> Result<(), String> {
@@ -2129,6 +2464,12 @@ fn load_sample_doc(
             ModelKind::GearedLatch,
             "Geared Compliant Latch",
         ),
+        4 => (
+            "samples/servo-bracket.parts",
+            parts_lang::sample_servo_bracket_source(),
+            ModelKind::ServoBracket,
+            "Precision CNC Servo Bracket",
+        ),
         _ => (
             "samples/bearing-block.parts",
             parts_lang::sample_bearing_block_source(),
@@ -2153,6 +2494,12 @@ fn load_sample_doc(
         {
             doc.model_kind = ModelKind::GearedLatch;
         }
+        if sample_idx == 4
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::ServoBracket;
+        }
         return (doc, None, sidecar, mtime);
     }
 
@@ -2169,6 +2516,12 @@ fn load_sample_doc(
                 && !p.is_file()
             {
                 doc.model_kind = ModelKind::GearedLatch;
+            }
+            if sample_idx == 4
+                && let ModelKind::External(ref p) = doc.model_kind
+                && !p.is_file()
+            {
+                doc.model_kind = ModelKind::ServoBracket;
             }
             (doc, None, SidecarView::default(), None)
         }
@@ -2686,5 +3039,27 @@ mod tests {
         st.build_failed = true;
         st.set_param_exact("pitch", 60.0);
         assert!(st.source_error.is_none());
+    }
+
+    #[test]
+    fn the_bench_load_follows_the_file_until_someone_moves_it() {
+        let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        let source = state.doc.source.clone();
+        let heavier = source.replace("must hold 120 N", "must hold 160 N");
+        state.reload_source_str(&heavier).expect("valid source");
+        assert_eq!(
+            (state.sim_inputs.load_n, state.max_load_n()),
+            (160.0, 400.0)
+        );
+
+        state.set_load_n(90.0);
+        state.reload_source_str(&source).expect("valid source");
+        assert_eq!(state.sim_inputs.load_n, 90.0);
+
+        // A load past the new end of the slider comes back onto it.
+        state.set_load_n(300.0);
+        let lighter = source.replace("must hold 120 N", "must hold 20 N");
+        state.reload_source_str(&lighter).expect("valid source");
+        assert_eq!(state.sim_inputs.load_n, 120.0);
     }
 }

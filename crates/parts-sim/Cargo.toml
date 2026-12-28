@@ -1,8 +1,15 @@
 [package]
 name = "parts-sim"
+description = "Matrix-free orthotropic H8 adaptive FEA solver, 120 Hz XPBD mechanism dynamics, and structural proof evaluator for parts."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 parts-geom = { workspace = true }

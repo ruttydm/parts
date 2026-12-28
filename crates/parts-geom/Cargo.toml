@@ -1,8 +1,15 @@
 [package]
 name = "parts-geom"
+description = "Clean-room pure-Rust analytic B-rep, trimmed NURBS, STEP AP214/AP242, 3MF/STL, and BVH geometry kernel for parts."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 serde = { workspace = true }

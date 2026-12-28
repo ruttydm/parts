@@ -76,15 +76,18 @@ parts check model.parts --strict --json                          # 2. Calibrated
 parts inspect model.parts --json                                 # 3. Faces, bores, bounds, mass
 parts render model.parts --views quad --changes --dfm -o out.png # 4. Visual quad/DFM/diff PNG
 parts diff model.parts --against base.parts --json               # 5. Added=green, removed=red, shifted=amber
-parts build model.parts --format step|3mf|stl -o out.step        # 6. Export STEP/3MF/STL
+parts build model.parts --format step|3mf|stl|ap242|dxf|cut-pdf|urdf -o out  # 6. Export CAD/CAM
 parts calibrate generate|record|show [-o cal.toml]               # 7. Coupon & dated cal TOML
 parts check model.parts --cal cal.toml --require-exact --json    # 8. Calibrated & exact check
 parts slice model.parts [--infill gyroid|grid] [--cal cal.toml] -o out.gcode  # 9. Native G-code
 parts slice model.parts --support-style tree --seam-style scarf --reinforce-fea --auto-orient # 10. FEA/tree/scarf
 parts try model.parts --test all --fea [--orientation compare] [-o fea.png] # 11. XPBD + H8 FEA
-parts guide model.parts --format pdf|md -o guide.pdf             # 12. PDF/MD assembly guide
-parts bom|bundle|dispatch|packs <file>                           # 13. BOM, bundle, LAN, SKUs
-parts mcp # MCP: parts_check, parts_inspect, parts_render (fea), parts_diff, parts_notes, parts_try
+parts cnc model.parts [--mode 3plus2] [--material al6061] [--json]          # 12. CNC DFM + ISO 286
+parts fit 20 H7/g6 [--hole 20.01] [--shaft 19.99] [--json]                  # 13. ISO 286-1/2 fits
+parts unfold model.parts [--format dxf|pdf|both] [-o out] [--json]          # 14. Sheet DXF + 1:1 PDF
+parts urdf model.parts [-o urdf_dir] [--json]                               # 15. ROS/Isaac URDF
+parts guide|bom|bundle|dispatch|packs <file>                                # 16. Guide, BOM, LAN, SKUs
+parts mcp # MCP: parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold
 ```
 
 ## Example (`bracket.parts`)
@@ -492,8 +495,8 @@ mod tests {
             "SKILL_MD must stay strictly below 2,000 tokens; got {tokens} ({chars} chars)"
         );
         assert!(
-            (1050..=1650).contains(&tokens),
-            "expected compact ~1,100-1,650 token skill, got {tokens} ({chars} chars)"
+            (1050..=1850).contains(&tokens),
+            "expected compact ~1,100-1,850 token skill, got {tokens} ({chars} chars)"
         );
 
         let cursor = cursor_rule_markdown();
@@ -559,8 +562,14 @@ mod tests {
             "parts calibrate ",
             "--cal cal.toml",
             "parts slice ",
-            "parts bom|bundle|dispatch|packs",
+            "parts cnc ",
+            "parts fit ",
+            "parts unfold ",
+            "parts urdf ",
+            "parts guide|bom|bundle|dispatch|packs",
             "parts mcp",
+            "parts_cnc",
+            "parts_unfold",
             "bracket.parts",
         ] {
             assert!(

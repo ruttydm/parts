@@ -1,17 +1,20 @@
 #![forbid(unsafe_code)]
 
-//! Six-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Eight-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
-//! and `parts_try` directly over newline-delimited stdin/stdout with zero external transport dependencies.
+//! `parts_try`, `parts_cnc`, and `parts_unfold` directly over newline-delimited stdin/stdout
+//! with zero external transport dependencies.
 
 use crate::cli::{
     FEA_PROVENANCE_NOTE, OrientationArg, fea_summary_json, load_git_head_mesh,
-    load_model_for_cli_at, parse_filament_kind, parse_print_orientation, resolve_model_disk_path,
+    load_model_for_cli_at, parse_cnc_fit_arg, parse_cnc_material, parse_cnc_mode,
+    parse_filament_kind, parse_print_orientation, parse_sheet_material, resolve_model_disk_path,
 };
 use crate::theme::ThemePreset;
 use parts_geom::{SceneMesh, SurfaceKind};
-use parts_lang::{PartDoc, ReviewPin, SidecarView};
+use parts_lang::{ModelKind, PartDoc, ReviewPin, SidecarView};
+use parts_proof::{CncDfmConfig, CncMachineMode};
 use parts_sim::{FeaConfig, FilamentKind, PrintOrientation, SimInputs};
 use parts_view::{HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset};
 use serde_json::{Map, Value, json};
@@ -131,7 +134,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 6 MCP verbs.
+/// Returns the JSON Schema definitions for all 8 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -318,8 +321,8 @@ pub fn tool_definitions() -> Value {
                     },
                     "material": {
                         "type": "string",
-                        "enum": ["pla", "petg", "asa", "pa12cf"],
-                        "description": "Optional filament override (`pla`, `petg`, `asa`, `pa12cf`)."
+                        "enum": ["pla", "petg", "asa", "pa12cf", "al6061"],
+                        "description": "Optional material override (`pla`, `petg`, `asa`, `pa12cf`, `al6061`)."
                     },
                     "orientation": {
                         "type": "string",
@@ -337,6 +340,79 @@ pub fn tool_definitions() -> Value {
                     "out": {
                         "type": "string",
                         "description": "Optional output PNG path to render the 3D FEA von Mises stress heatmap."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_cnc",
+            "description": "Run CNC 3-axis / 3-axis-flip / 3+2 / 5-axis tool-accessibility DFM, internal corner fillet checks, pocket L/D reach, thin metal walls, and ISO 286-1/2 hole/shaft fit checks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`servo-bracket`, `bearing-block`, etc.)."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["3axis", "3axis-flip", "3plus2", "5axis"],
+                        "description": "CNC machine kinematic mode (default: `3plus2` for servo-bracket, `3axis` otherwise)."
+                    },
+                    "material": {
+                        "type": "string",
+                        "enum": ["al6061", "al7075", "ss304", "steel1018", "brass360", "delrin"],
+                        "description": "CNC stock material (default: `al6061`)."
+                    },
+                    "tool_d": {
+                        "type": "number",
+                        "description": "Minimum endmill diameter in mm (default: 3.0)."
+                    },
+                    "fits": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of ISO 286 fits as `<face:diam_mm:spec>`, e.g. `[\"cnc_base.bearing_bore:20.0:H7/g6\"]`."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_unfold",
+            "description": "Unfold sheet-metal flat pattern with exact K-factor bend allowance/deduction, SendCutSend DFM checks, and optional AutoCAD DXF R12 and 1:1 printable PDF cut template export.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, or built-in sample (`servo-bracket`, `electronics-enclosure`, etc.)."
+                    },
+                    "material": {
+                        "type": "string",
+                        "enum": ["al5052", "al6061", "steel", "ss304", "brass", "copper"],
+                        "description": "Sheet-metal alloy (default: `al5052`)."
+                    },
+                    "thickness": {
+                        "type": "number",
+                        "description": "Optional sheet thickness override in mm."
+                    },
+                    "k_factor": {
+                        "type": "number",
+                        "description": "Optional neutral-axis K-factor override (0.1..0.9)."
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["dxf", "pdf", "both"],
+                        "description": "Flat-pattern export format (default: `both`)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output file path or directory."
                     },
                     "params": params_schema
                 },
@@ -374,6 +450,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_diff" => call_parts_diff(args),
         "parts_notes" => call_parts_notes(args),
         "parts_try" => call_parts_try(args),
+        "parts_cnc" => call_parts_cnc(args),
+        "parts_unfold" => call_parts_unfold(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -803,7 +881,7 @@ fn call_parts_notes(args: &Map<String, Value>) -> Result<Value, Value> {
 
 fn call_parts_try(args: &Map<String, Value>) -> Result<Value, Value> {
     let file = require_str(args, "file")?;
-    let load_n = optional_f32(args, "load_n")?.unwrap_or(35.0).max(0.1);
+    let load_n_opt = optional_f32(args, "load_n")?.map(|n| n.max(0.1));
     let latch_deg = optional_f32(args, "latch_deg")?.unwrap_or(0.0).clamp(0.0, 115.0);
     let creep_hours = optional_f32(args, "creep_hours")?.unwrap_or(0.0).max(0.0);
     let mat_opt = optional_str(args, "material")?;
@@ -818,6 +896,12 @@ fn call_parts_try(args: &Map<String, Value>) -> Result<Value, Value> {
 
     let orientation = parse_print_orientation(&orient_str).map_err(err_json)?;
     let loaded = load_model_at(&file, &overrides, latch_deg).map_err(err_json)?;
+    let load_n = load_n_opt.unwrap_or_else(|| {
+        parts_proof::extract_must_hold_rules(&loaded.doc)
+            .first()
+            .map(|r| r.force_n)
+            .unwrap_or(35.0)
+    });
 
     let mut effective = loaded.doc.current_params();
     for (k, v) in &overrides {
@@ -917,6 +1001,166 @@ fn call_parts_try(args: &Map<String, Value>) -> Result<Value, Value> {
             .map(|list| list.iter().map(fea_summary_json).collect::<Vec<_>>()),
         "out": rendered_out,
         "bytes": rendered_bytes,
+    }))
+}
+
+fn call_parts_cnc(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let mode_opt = optional_str(args, "mode")?;
+    let material_str = optional_str(args, "material")?.unwrap_or_else(|| "al6061".into());
+    let tool_d = optional_f32(args, "tool_d")?.unwrap_or(3.0).max(0.25);
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let material = parse_cnc_material(&material_str).map_err(err_json)?;
+    let mut fits: Vec<(String, f64, String)> = Vec::new();
+    if let Some(arr) = args.get("fits").and_then(Value::as_array) {
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err(err_json("each element of 'fits' must be a string".into()));
+            };
+            fits.push(parse_cnc_fit_arg(s).map_err(err_json)?);
+        }
+    }
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    if fits.is_empty() && matches!(loaded.doc.model_kind, ModelKind::ServoBracket) {
+        fits.push(("cnc_base.bearing_bore".into(), 20.0, "H7/g6".into()));
+    }
+    let mode = match mode_opt {
+        Some(m) => parse_cnc_mode(&m).map_err(err_json)?,
+        None if matches!(loaded.doc.model_kind, ModelKind::ServoBracket) => {
+            CncMachineMode::Indexed3Plus2
+        }
+        None => CncMachineMode::ThreeAxisTop,
+    };
+
+    let cfg = CncDfmConfig {
+        mode,
+        material,
+        min_tool_diameter_mm: tool_d,
+        max_pocket_ld_ratio: 6.0,
+        iso286_fits: fits,
+    };
+    let report = parts_proof::evaluate_cnc_dfm(&loaded.doc, &loaded.mesh, &cfg);
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "passed": report.passed,
+        "mode": report.mode.as_str(),
+        "material": material.as_str(),
+        "min_tool_diameter_mm": tool_d,
+        "recommended_setups": report.recommended_setups,
+        "accessible_face_pct": report.accessible_face_pct,
+        "undercut_faces": report.undercut_faces,
+        "min_internal_radius_mm": report.min_internal_radius_mm,
+        "max_pocket_ld_ratio": report.max_pocket_ld_ratio,
+        "min_wall_mm": report.min_wall_mm,
+        "iso286_results": report.iso286_results,
+        "findings": report.findings,
+        "checks": report.checks,
+    }))
+}
+
+fn call_parts_unfold(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let mat_opt = optional_str(args, "material")?;
+    let thickness_opt = optional_f32(args, "thickness")?.map(f64::from);
+    let k_opt = optional_f32(args, "k_factor")?.map(f64::from);
+    let fmt = optional_str(args, "format")?.unwrap_or_else(|| "both".into());
+    let out_opt = optional_str(args, "out")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+
+    let mut effective = loaded.doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+    let mut spec = parts_fab::default_sheet_spec_for_scene(stem, &loaded.mesh);
+    if matches!(loaded.doc.model_kind, ModelKind::ServoBracket) {
+        if let Some(&t) = effective.get("sheet_t") {
+            spec.thickness_mm = f64::from(t.clamp(0.5, 10.0));
+        }
+        if let Some(&r) = effective.get("bend_r") {
+            let r64 = f64::from(r.clamp(0.5, 25.0));
+            for fl in &mut spec.flanges {
+                fl.inner_radius_mm = r64;
+            }
+        }
+    }
+    if let Some(m_str) = mat_opt {
+        spec.material = parse_sheet_material(&m_str).map_err(err_json)?;
+    }
+    if let Some(t) = thickness_opt {
+        spec.thickness_mm = t.max(0.2);
+    }
+    if let Some(k) = k_opt {
+        spec.k_factor_override = Some(k.clamp(0.1, 0.9));
+    }
+
+    let report = parts_fab::unfold_sheet_metal(&spec);
+    let (dxf_path, pdf_path) = match fmt.to_ascii_lowercase().as_str() {
+        "dxf" => {
+            let p = out_opt.map(PathBuf::from).unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("parts_mcp_unfold_{stem}.dxf"))
+            });
+            parts_fab::write_flat_pattern_dxf(&report, &p).map_err(err_json)?;
+            (Some(p.display().to_string()), None)
+        }
+        "pdf" => {
+            let p = out_opt.map(PathBuf::from).unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("parts_mcp_unfold_{stem}_1to1.pdf"))
+            });
+            parts_fab::write_cut_template_pdf(&report, &p).map_err(err_json)?;
+            (None, Some(p.display().to_string()))
+        }
+        "both" => {
+            let (dp, pp) = match out_opt.map(PathBuf::from) {
+                Some(ref base) if base.is_dir() => (
+                    base.join(format!("{stem}-flat.dxf")),
+                    base.join(format!("{stem}-cut-1to1.pdf")),
+                ),
+                Some(ref base) => (base.with_extension("dxf"), base.with_extension("pdf")),
+                None => (
+                    std::env::temp_dir().join(format!("parts_mcp_unfold_{stem}.dxf")),
+                    std::env::temp_dir().join(format!("parts_mcp_unfold_{stem}_1to1.pdf")),
+                ),
+            };
+            parts_fab::write_flat_pattern_dxf(&report, &dp).map_err(err_json)?;
+            parts_fab::write_cut_template_pdf(&report, &pp).map_err(err_json)?;
+            (
+                Some(dp.display().to_string()),
+                Some(pp.display().to_string()),
+            )
+        }
+        other => {
+            return Err(err_json(format!(
+                "unknown format '{other}' (expected dxf|pdf|both)"
+            )));
+        }
+    };
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "dfm_passed": report.dfm_passed,
+        "material": report.material.name(),
+        "thickness_mm": report.thickness_mm,
+        "k_factor": report.k_factor,
+        "flat_width_mm": report.flat_width_mm,
+        "flat_length_mm": report.flat_length_mm,
+        "flat_area_mm2": report.flat_area_mm2,
+        "mass_g": report.mass_g,
+        "bend_lines": report.bend_lines,
+        "holes": report.holes,
+        "dfm_findings": report.findings,
+        "dxf_path": dxf_path,
+        "pdf_path": pdf_path,
     }))
 }
 
@@ -1084,7 +1328,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 6 verbs
+        // tools/list returns exact 8 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -1099,7 +1343,9 @@ mod tests {
                 "parts_render",
                 "parts_diff",
                 "parts_notes",
-                "parts_try"
+                "parts_try",
+                "parts_cnc",
+                "parts_unfold"
             ]
         );
     }
