@@ -17,6 +17,7 @@ Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d48
 | 6 | [06-ui-ux-and-cli-contract.md](06-ui-ux-and-cli-contract.md) | Calm Rune desktop review desk (`View` / `Code` / `Try It` / `Build It`), Omarchy live theme watch, spatial diffs, named-face pins, full CLI verb reference, JSON schemas, and MCP. |
 | 7 | [07-roadmap-and-oracles.md](07-roadmap-and-oracles.md) | Object-driven vertical phases (Phase 0 → v1.0), physical print gates, and deterministic CI test oracles that make vertical ownership zero-maintenance for coding agents. |
 | 8 | [08-vertical-integration-scenarios.md](08-vertical-integration-scenarios.md) | Concrete real-world scenarios, advantages, and honest trade-offs of a 100% pure-Rust vertical stack vs. glued external toolchains. |
+| 9 | [09-hardware-ci-with-bowerbird.md](09-hardware-ci-with-bowerbird.md) | Hardware CI/CD examples combining `parts` with Bowerbird Ruby v2.1 (`ci/hardware-pr`, `factory/repair-part`, `ci/printer-matrix`, `release/pilot-print`) plus concrete `parts` self-CI oracles. |
 
 ## Visual Mockups & Overview (`docs/mockups/`)
 
