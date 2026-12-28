@@ -1996,6 +1996,16 @@ fn analytical_reference_stress_mpa(doc: &PartDoc, load_n: f32) -> Option<f32> {
             let tau_shear = f / (2.0 * ligament_w * eff_h).max(1.0);
             Some(((sigma_bore + sigma_bend).powi(2) + 3.0 * tau_shear * tau_shear).sqrt())
         }
+        ModelKind::ActuatorPod => {
+            let wall = doc_param_or(doc, "wall", 3.2).clamp(1.6, 6.0);
+            let flange_t = doc_param_or(doc, "flange_t", 4.5).clamp(2.0, 8.5);
+            let tab_load = 0.25 * f;
+            let z_tab = (14.0 * flange_t * flange_t) / 6.0;
+            let sigma_tab = 1.65 * (tab_load * 5.5) / z_tab.max(1.0);
+            let z_wall = (88.0 * wall * wall) / 6.0;
+            let sigma_wall = 1.45 * (f * 19.0) / z_wall.max(1.0);
+            Some(sigma_tab.max(sigma_wall))
+        }
         ModelKind::Declarative | ModelKind::External(_) => None,
     }
 }
@@ -2027,6 +2037,12 @@ fn prepare_mesh_voxel_problem_scaled(
         mesh.parts
             .iter()
             .filter(|p| p.name == "cnc_base")
+            .map(|p| p.part_id)
+            .collect()
+    } else if matches!(doc.model_kind, ModelKind::ActuatorPod) {
+        mesh.parts
+            .iter()
+            .filter(|p| p.name == "pod_housing")
             .map(|p| p.part_id)
             .collect()
     } else {
@@ -2162,6 +2178,10 @@ fn prepare_mesh_voxel_problem_scaled(
         ModelKind::ServoBracket => (
             SupportMode::BottomFixedTopSide { load_axis: 0 },
             "cnc_base.bearing_bore".to_string(),
+        ),
+        ModelKind::ActuatorPod => (
+            SupportMode::BottomFixedTopSide { load_axis: 0 },
+            "pod_housing.flange".to_string(),
         ),
         ModelKind::Declarative | ModelKind::External(_) => {
             if sz.z >= sz.x && sz.z >= sz.y {

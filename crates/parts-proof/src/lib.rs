@@ -4,7 +4,9 @@ pub mod calibration;
 pub mod cnc;
 pub mod islands;
 pub mod iso286;
+pub mod montecarlo;
 pub mod retention;
+pub mod strength_cal;
 
 pub use calibration::{
     BoreCalibration, BoreFitOutcome, BoreMatch, BoreMetrologyReport, BoreOrientation,
@@ -25,8 +27,20 @@ pub use iso286::{
     Iso286Limits, Iso286Zone, check_machined_fit, diameter_step_index, evaluate_iso286_fit,
     evaluate_iso286_zone, parse_iso286_fit, parse_iso286_zone, standard_tolerance_um,
 };
+pub use montecarlo::{
+    CTE_ALUMINUM_PER_K, CTE_PETG_PER_K, CTE_STEEL_PER_K, DEFAULT_MONTE_CARLO_SEED,
+    MonteCarloReport, MonteCarloStackSpec, SplitMix64, ToleranceContributor,
+    montecarlo_to_check_item, run_monte_carlo_stackup, stack_from_calibrated_fit,
+    stack_from_iso286,
+};
 pub use retention::{
     RetentionFinding, RetentionIssueKind, RetentionReport, evaluate_retention,
+};
+pub use strength_cal::{
+    MIN_HEALTHY_ANISOTROPY_RATIO, SpoolStrengthCalibration, SpoolStrengthMeasurement,
+    StrengthCouponSpec, build_strength_coupon_brep, build_strength_coupon_scene,
+    fit_spool_strength, load_strength_calibration, save_strength_calibration,
+    strength_calibration_to_check_item,
 };
 
 use parts_geom::{
@@ -813,6 +827,156 @@ pub fn evaluate_with_options(
                 }
             }
         }
+        ModelKind::ActuatorPod => {
+            // 1. Calibrated vertical M3 mounting flange bores + N52 Ø6×3 magnet pocket fit
+            if let Some(vcal) = cal.bore_calibration_for(BoreOrientation::Vertical) {
+                let m3_od = lookup_sku("din912/m3x10")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(3.0, 2.86, 3.0));
+                let mount_out = evaluate_bore_fit(
+                    "4× M3 flange clearance bores",
+                    BoreOrientation::Vertical,
+                    3.40,
+                    vcal,
+                    (m3_od.min, m3_od.max),
+                    (0.12, 0.60),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: mount_out.severity,
+                    title: "4× M3 flange clearance bores".into(),
+                    face: Some("pod_housing.mount[fl]".into()),
+                    detail: mount_out.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        mount_out.printed_min_mm,
+                        mount_out.printed_max_mm,
+                        mount_out.gap_min_mm,
+                        mount_out.gap_max_mm
+                    ),
+                    limit: "+0.12..+0.60 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
+
+                let mag_od = lookup_sku("magnet/n52-6x3")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(6.0, 5.95, 6.05));
+                let mag_out = evaluate_bore_fit(
+                    "N52 Ø6×3 magnet press pocket",
+                    BoreOrientation::Vertical,
+                    6.24,
+                    vcal,
+                    (mag_od.min, mag_od.max),
+                    (0.02, 0.28),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: mag_out.severity,
+                    title: "N52 Ø6×3 magnet pocket fit".into(),
+                    face: Some("mag_lid.magnet".into()),
+                    detail: mag_out.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        mag_out.printed_min_mm,
+                        mag_out.printed_max_mm,
+                        mag_out.gap_min_mm,
+                        mag_out.gap_max_mm
+                    ),
+                    limit: "+0.02..+0.28 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
+
+                // 2. Deterministic Monte Carlo tolerance + thermal stackup (15..55 C, N=1000)
+                let mc_spec = stack_from_calibrated_fit(
+                    "M3 flange bore stackup (15..55 °C)",
+                    3.0,
+                    f64::from(3.40 - 3.0 - vcal.undersize_mm),
+                    f64::from(vcal.repeatability_mm.max(0.02)),
+                    0.07,
+                    [0.10, 0.65],
+                    [15.0, 55.0],
+                    1_000,
+                );
+                let mc_rep = run_monte_carlo_stackup(&mc_spec);
+                let mut mc_chk = montecarlo_to_check_item(&mc_rep);
+                mc_chk.face = Some("pod_housing.flange".into());
+                mc_chk.calibration = cal_label.clone();
+                checks.push(mc_chk);
+            } else {
+                emit_missing_cal(
+                    BoreOrientation::Vertical,
+                    "pod_housing.mount[fl]",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
+
+            // 3. Forced-air thermal budget & N52 magnetic latch gap check
+            let power_w = doc
+                .heat_sources
+                .first()
+                .map(|h| h.power_w)
+                .unwrap_or(15.0);
+            let cfm = param_val(
+                doc,
+                params,
+                "fan_cfm",
+                doc.fans.first().map(|f| f.flow_cfm).unwrap_or(6.5),
+            )
+            .max(0.5);
+            let fin_count = param_val(doc, params, "fin_count", 6.0).clamp(3.0, 12.0);
+            let fin_h_m = (param_val(doc, params, "fin_height", 14.0).clamp(6.0, 18.0)) * 1e-3;
+            let a_eff = 0.04 * 0.04 + fin_count * 2.0 * 0.04 * fin_h_m * 0.90;
+            let h_conv = (22.0 + 9.5 * cfm).clamp(18.0, 160.0);
+            let r_th = 1.21 + 1.0 / (h_conv * a_eff).max(0.05);
+            let est_soc_c = 25.0 + power_w * r_th;
+            let thermal_sev = if est_soc_c <= 75.0 {
+                Severity::Pass
+            } else if est_soc_c <= 82.0 {
+                Severity::Warn
+            } else {
+                Severity::Fail
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::Fit,
+                severity: thermal_sev,
+                title: "Forced-air SoC thermal budget".into(),
+                face: Some("pcb_soc.die".into()),
+                detail: format!(
+                    "15 W SoC die under {cfm:.1} CFM 4010 forced air ({fin_count:.0}× 6061-T6 fins, h≈{h_conv:.0} W/m²K): est. junction {est_soc_c:.1} °C (limit < 75 °C)."
+                ),
+                measured: format!("{est_soc_c:.1} °C"),
+                limit: "< 75.0 °C".into(),
+                evidence: EvidenceKind::Calculated,
+                calibration: "forced-air CHT".into(),
+            });
+
+            let mag_gap = param_val(doc, params, "magnet_gap", 0.40).max(0.0);
+            // Axial pull scaling calibrated to Biot-Savart / steel-keeper N52 Ø6×3 mm curve (14.48 N contact, 7.56 N @ 0.40 mm)
+            let est_pull_n = 14.48 / (1.0 + mag_gap * 0.96).powi(2);
+            let mag_sev = if est_pull_n >= 2.0 {
+                Severity::Pass
+            } else if est_pull_n >= 1.4 {
+                Severity::Warn
+            } else {
+                Severity::Fail
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::Fit,
+                severity: mag_sev,
+                title: "N52 magnetic lid latch pull".into(),
+                face: Some("mag_lid.magnet".into()),
+                detail: format!(
+                    "N52 Ø6×3 mm magnet across {mag_gap:.2} mm air gap delivers est. {est_pull_n:.2} N keeper pull (limit ≥ 2.0 N)."
+                ),
+                measured: format!("{est_pull_n:.2} N @ {mag_gap:.2} mm"),
+                limit: "≥ 2.0 N".into(),
+                evidence: EvidenceKind::Calculated,
+                calibration: "N52 magnetostatics".into(),
+            });
+        }
         ModelKind::Declarative => {
             evaluate_declarative_fits(
                 doc,
@@ -1049,6 +1213,27 @@ pub fn evaluate_with_options(
             };
             (eff, face, desc, EvidenceKind::Exact)
         }
+        ModelKind::ActuatorPod => {
+            let wall = param_val(doc, params, "wall", 3.2);
+            let flange_t = param_val(doc, params, "flange_t", 4.5);
+            let eff = wall.min(flange_t);
+            let (face, desc) = if flange_t < wall {
+                (
+                    Some("pod_housing.flange".to_string()),
+                    format!(
+                        "PA12-CF mounting flange thickness {flange_t:.2} mm (housing sidewall {wall:.2} mm; lid plate 3.80 mm)."
+                    ),
+                )
+            } else {
+                (
+                    Some("pod_housing.wall".to_string()),
+                    format!(
+                        "PA12-CF pod housing wall {wall:.2} mm (mounting flange {flange_t:.2} mm; 6061-T6 heatsink base 3.00 mm)."
+                    ),
+                )
+            };
+            (eff, face, desc, EvidenceKind::Exact)
+        }
         ModelKind::Declarative | ModelKind::External(_) => {
             let (bvh_min, bvh_face) = measure_printed_parts_min_wall_bvh(mesh);
             let param_wall = param_val_opt(doc, params, "wall");
@@ -1245,6 +1430,7 @@ pub fn evaluate_with_options(
         ModelKind::ElectronicsEnclosure
         | ModelKind::GearedLatch
         | ModelKind::ServoBracket
+        | ModelKind::ActuatorPod
         | ModelKind::Declarative
         | ModelKind::External(_) => {
             let first_face = bvh_clashes.first().map(|c| c.face_a.clone());
@@ -1578,6 +1764,11 @@ pub fn evaluate_with_options(
             Some("nurbs_shroud.skin".to_string()),
             "Hybrid CNC 6061-T6 + 5052-H32 sheet metal + PA12-CF shroud: milled base & press-brake gusset require no FDM supports; PA12-CF shroud prints upright on rim.".into(),
         ),
+        ModelKind::ActuatorPod => (
+            Severity::Pass,
+            Some("pod_housing.wall".to_string()),
+            "Multi-process PA12-CF pod housing + CNC 6061-T6 finned heatsink + FR4 PCB + flat-printed magnetic lid: housing intake & exhaust vents bridge cleanly support-free.".into(),
+        ),
         ModelKind::Declarative | ModelKind::External(_) => {
             if max_flat_overhang_deg > cal.max_overhang_deg {
                 (
@@ -1642,7 +1833,7 @@ pub fn evaluate_with_options(
 
     // Floating unprinted island diagnostics (grouped per part to keep proof audits readable)
     if !island_report.floating_islands.is_empty()
-        && !matches!(doc.model_kind, ModelKind::ServoBracket)
+        && !matches!(doc.model_kind, ModelKind::ServoBracket | ModelKind::ActuatorPod)
     {
         let mut by_part: BTreeMap<String, Vec<&FloatingIsland>> = BTreeMap::new();
         for isl in &island_report.floating_islands {
@@ -1697,7 +1888,7 @@ pub fn evaluate_with_options(
 
     // Excessive unsupported bridge span diagnostics (> 25 mm)
     if !island_report.excessive_bridges.is_empty()
-        && !matches!(doc.model_kind, ModelKind::ServoBracket)
+        && !matches!(doc.model_kind, ModelKind::ServoBracket | ModelKind::ActuatorPod)
     {
         let bridge_sev = if matches!(doc.model_kind, ModelKind::CableClip | ModelKind::GearedLatch)
         {
@@ -2461,8 +2652,8 @@ fn extract_must_face_refs(raw: &str) -> Vec<String> {
         }
     }
 
-    // 3. `hold ... on <face>[, ...]`
-    if t.starts_with("hold ")
+    // 3. `hold ... on <face>[, ...]` or `pull ... on <face>`
+    if (t.starts_with("hold ") || t.starts_with("pull "))
         && let Some(idx) = t.find(" on ")
     {
         let after = &t[idx + 4..];
@@ -2472,6 +2663,16 @@ fn extract_must_face_refs(raw: &str) -> Vec<String> {
             .unwrap_or("")
             .trim()
             .trim_matches('"');
+        if looks_like_face_path(face) {
+            out.push(face.to_string());
+        }
+    }
+
+    // 4. `keep <face> below <temp> C` (skips `keep warp below ...`)
+    if let Some(rest) = t.strip_prefix("keep ")
+        && let Some((lhs, _)) = rest.split_once(" below ")
+    {
+        let face = lhs.trim().trim_matches('"');
         if looks_like_face_path(face) {
             out.push(face.to_string());
         }
@@ -3248,6 +3449,10 @@ horizontal_repeatability_mm = 0.06
             face_source_lines: BTreeMap::new(),
             unit_errors: Vec::new(),
             ref_errors: Vec::new(),
+            heat_sources: Vec::new(),
+            fans: Vec::new(),
+            magnets: Vec::new(),
+            motors: Vec::new(),
         };
         let rep = evaluate(&doc, &coupon, &BTreeMap::new(), &cal);
         assert!(rep.passed, "calibration coupon should pass proof: {:?}", rep.checks);

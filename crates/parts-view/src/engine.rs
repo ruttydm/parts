@@ -574,19 +574,21 @@ impl CadGpuEngine {
 
         self.ensure_targets(device, target_w, target_h);
 
-        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/FEA-stress changed.
-        let fea_mode = params.mode == RenderMode::FeaStress;
+        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/scalar-field changed.
+        let scalar_mode = params.mode.uses_scalar_field();
+        let default_scalar = params.mode.default_scalar();
         let mkey = MeshUploadKey::new(
             params.mesh_rev,
             params.explode,
             params.hidden_parts,
             params.edge_color,
             params.stress_rev,
-            fea_mode,
+            scalar_mode,
+            default_scalar,
         );
         if self.mesh_key.as_ref() != Some(&mkey) {
-            let stress_for_fea = if fea_mode {
-                Some(params.stress_values.unwrap_or(&[]))
+            let scalar_field = if scalar_mode {
+                Some((params.stress_values.unwrap_or(&[]), default_scalar))
             } else {
                 None
             };
@@ -595,7 +597,7 @@ impl CadGpuEngine {
                 params.explode,
                 params.hidden_parts,
                 params.edge_color,
-                stress_for_fea,
+                scalar_field,
             );
             let solid_bytes: &[u8] = bytemuck::cast_slice(&solid_f);
             if !solid_bytes.is_empty() {
@@ -853,6 +855,18 @@ fn with_headless_ctx<R>(f: impl FnOnce(&mut HeadlessContext) -> Result<R, String
     f(ctx)
 }
 
+/// Clones `(device, queue, adapter_name)` from the process-wide shared headless `rune_gpu`
+/// context so GPU compute pipelines share the exact same Vulkan/Metal/DX12 device as the 3D CAD
+/// viewport renderer without spawning a duplicate device.
+pub(crate) fn shared_headless_device() -> Result<(rune_gpu::Device, rune_gpu::Queue, String), String>
+{
+    with_headless_ctx(|ctx| {
+        let info = ctx.gpu.adapter.get_info();
+        let label = format!("{} ({:?})", info.name, info.backend);
+        Ok((ctx.gpu.device.clone(), ctx.gpu.queue.clone(), label))
+    })
+}
+
 /// Renders `mesh` headlessly into tightly packed sRGB `RGBA8` pixels (single view or 2x2 quad sheet).
 pub fn render_headless_rgba(
     mesh: &SceneMesh,
@@ -899,7 +913,7 @@ pub fn render_headless_rgba(
                 hidden_parts: &opts.hidden_parts,
                 show_grid: true,
                 show_edges: true,
-                stress_values: if opts.mode == RenderMode::FeaStress {
+                stress_values: if opts.mode.uses_scalar_field() {
                     opts.stress_values.as_deref().map(Vec::as_slice)
                 } else {
                     None
@@ -1014,7 +1028,7 @@ pub fn render_headless_rgba(
                 hidden_parts: &opts.hidden_parts,
                 show_grid: true,
                 show_edges: true,
-                stress_values: if opts.mode == RenderMode::FeaStress {
+                stress_values: if opts.mode.uses_scalar_field() {
                     opts.stress_values.as_deref().map(Vec::as_slice)
                 } else {
                     None

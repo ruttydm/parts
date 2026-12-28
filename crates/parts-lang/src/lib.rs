@@ -7,6 +7,7 @@ pub mod hardware;
 pub mod partdown;
 pub mod units;
 
+pub use ast::{FanDecl, HeatDecl, MagnetDecl, MotorDecl};
 pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode, build_scene_incremental};
 pub use hardware::{HardwareSpec, all_hardware_specs, lookup_sku};
 pub use partdown::{is_partdown_source, parse_partdown2};
@@ -26,6 +27,7 @@ pub enum ModelKind {
     ElectronicsEnclosure,
     GearedLatch,
     ServoBracket,
+    ActuatorPod,
     Declarative,
     External(PathBuf),
 }
@@ -79,6 +81,14 @@ pub struct PartDoc {
     pub unit_errors: Vec<String>,
     #[serde(default)]
     pub ref_errors: Vec<String>,
+    #[serde(default)]
+    pub heat_sources: Vec<HeatDecl>,
+    #[serde(default)]
+    pub fans: Vec<FanDecl>,
+    #[serde(default)]
+    pub magnets: Vec<MagnetDecl>,
+    #[serde(default)]
+    pub motors: Vec<MotorDecl>,
 }
 
 impl PartDoc {
@@ -277,6 +287,58 @@ build servo_bracket {
 }
 "#;
 
+const SAMPLE_ACTUATOR_POD: &str = r#"parts 1
+
+# Forced-Air Cooled Robotic Actuator Pod (v2.0 Multi-Physics Flagship)
+name     = "Forced-Air Robotic Actuator Pod"
+model    = "actuator_pod"
+printer  = "Bambu Lab P1S + 3-Axis CNC"
+material = "PA12-CF"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric engineering dimensions (live sliders; Keep surgically rewrites one token)
+param wall        = 3.2 mm   in 2.0..5.5   step 0.2  "Housing wall"
+param fin_count   = 6 fins   in 3..12      step 1    "Heatsink fins"
+param fin_height  = 14.0 mm  in 6.0..18.0  step 1.0  "Fin height"
+param fan_cfm     = 6.5 cfm  in 2.0..12.0  step 0.5  "4010 fan airflow"
+param magnet_gap  = 0.40 mm  in 0.10..2.00 step 0.05 "Magnet air gap"
+param flange_t    = 4.5 mm   in 2.5..8.0   step 0.5  "Mounting flange"
+param load_torque = 0.45 N*m in 0.10..2.00 step 0.05 "Actuator torque"
+
+# Off-the-shelf hardware (exact solids + BOM costing)
+buy fan    = "sunon/mf40101v1" x 1 @ 4.80 "Sunon 4010 Axial Cooling Fan"
+buy magnet = "kj/d42-n52"      x 1 @ 0.65 "K&J N52 Ø6×3 mm Neodymium Magnet"
+buy bolts  = "din912/m3x10"    x 4 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# v2.0 Multi-Physics boundary declarations (CFD/CHT, Magnetics, Drivetrain)
+heat   15 W on pcb_soc.die
+fan    4010 on pod_housing.intake, flow: 6.5 cfm
+magnet "N52 6x3" in mag_lid.magnet
+motor  "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m
+
+# Multi-physics physical & manufacturing proofs
+must watertight(pod_housing, al_heatsink, pcb_soc, mag_lid)
+must no_clash(pod_housing, al_heatsink, pcb_soc, intake_fan, mag_lid, lid_magnet, bolts)
+must wall >= 2.0 mm
+must hold 45 N radial on pod_housing.flange, safety_factor: 2.0
+must keep pcb_soc.die below 75 C
+must keep pod_housing.wall below 60 C
+must keep warp below 0.25 mm
+must resonate above 180 Hz
+must survive drop 1.5 m onto concrete
+must pull 2.0 N on mag_lid.magnet
+must assemble 99.5% across 15..55 C
+
+build actuator_pod {
+  step "Seat 15 W control PCB"    install pcb_soc     into pod_housing.inner  tool: "by hand"
+  step "Bond 6061-T6 heatsink"    install al_heatsink into pcb_soc.die        tool: "thermal pad"
+  step "Mount 4010 cooling fan"   install fan         into pod_housing.intake tool: "2.5 mm hex key"
+  step "Press N52 latch magnet"   install magnet      into mag_lid.magnet     tool: "arbor press"
+  step "Fasten pod to actuator"   fasten  bolts       into pod_housing.flange tool: "2.5 mm hex key"
+}
+"#;
+
 pub fn sample_bearing_block_source() -> &'static str {
     SAMPLE_BEARING_BLOCK
 }
@@ -332,6 +394,11 @@ pub(crate) fn parse_parts_inner(
             {
                 ModelKind::ServoBracket
             }
+            Some(ref m)
+                if m == "actuator_pod" || m == "actuator-pod" || m == "pod" =>
+            {
+                ModelKind::ActuatorPod
+            }
             Some(other) => {
                 let p = other.strip_prefix("external:").unwrap_or(&other);
                 let pb = PathBuf::from(p);
@@ -345,7 +412,9 @@ pub(crate) fn parse_parts_inner(
             }
             None => {
                 let lower_t = title.to_ascii_lowercase();
-                if lower_t.contains("servo") || lower_t.contains("cnc") {
+                if lower_t.contains("actuator") || lower_t.contains("pod") {
+                    ModelKind::ActuatorPod
+                } else if lower_t.contains("servo") || lower_t.contains("cnc") {
                     ModelKind::ServoBracket
                 } else if lower_t.contains("geared") || lower_t.contains("latch") {
                     ModelKind::GearedLatch
@@ -387,6 +456,9 @@ pub(crate) fn parse_parts_inner(
         ModelKind::ServoBracket => {
             populate_servo_bracket_source_lines(&prog, &mut face_source_lines);
         }
+        ModelKind::ActuatorPod => {
+            populate_actuator_pod_source_lines(&prog, &mut face_source_lines);
+        }
         ModelKind::External(_) => {}
     }
 
@@ -407,6 +479,10 @@ pub(crate) fn parse_parts_inner(
         face_source_lines,
         unit_errors,
         ref_errors,
+        heat_sources: prog.heat_sources,
+        fans: prog.fans,
+        magnets: prog.magnets,
+        motors: prog.motors,
     })
 }
 
@@ -644,6 +720,59 @@ fn populate_servo_bracket_source_lines(
     if let Some(l) = buy_line(prog, "bolts") {
         for tag in ["fl", "fr", "rl", "rr"] {
             map.insert(format!("cnc_base.mount_{tag}"), l);
+            map.insert(format!("bolt_{tag}"), l);
+            map.insert(format!("bolt_{tag}.head"), l);
+            map.insert(format!("bolt_{tag}.shank"), l);
+        }
+    }
+}
+
+fn populate_actuator_pod_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "wall") {
+        map.insert("pod_housing".into(), l);
+        map.insert("pod_housing.wall".into(), l);
+        map.insert("pod_housing.bottom".into(), l);
+        map.insert("pod_housing.inner".into(), l);
+        map.insert("pod_housing.exhaust".into(), l);
+    }
+    if let Some(l) = param_line(prog, "flange_t").or_else(|| param_line(prog, "load_torque")) {
+        map.insert("pod_housing.flange".into(), l);
+    }
+    if let Some(l) = param_line(prog, "fin_count").or_else(|| param_line(prog, "fin_height")) {
+        map.insert("al_heatsink".into(), l);
+        map.insert("al_heatsink.fins".into(), l);
+        map.insert("al_heatsink.base".into(), l);
+    }
+    if let Some(l) = prog.heat_sources.first().map(|h| h.line).or_else(|| param_line(prog, "wall")) {
+        map.insert("pcb_soc".into(), l);
+        map.insert("pcb_soc.die".into(), l);
+        map.insert("pcb_soc.board".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "fan").or_else(|| param_line(prog, "fan_cfm")) {
+        map.insert("pod_housing.intake".into(), l);
+        map.insert("intake_fan".into(), l);
+        map.insert("intake_fan.shroud".into(), l);
+        map.insert("intake_fan.bore".into(), l);
+        map.insert("intake_fan.hub".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "magnet").or_else(|| param_line(prog, "magnet_gap")) {
+        map.insert("mag_lid".into(), l);
+        map.insert("mag_lid.top".into(), l);
+        map.insert("mag_lid.bottom".into(), l);
+        map.insert("mag_lid.side".into(), l);
+        map.insert("mag_lid.snap_lip".into(), l);
+        map.insert("mag_lid.magnet".into(), l);
+        map.insert("lid_magnet".into(), l);
+        map.insert("lid_magnet.outer".into(), l);
+        map.insert("lid_magnet.pole_top".into(), l);
+        map.insert("lid_magnet.pole_bottom".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "bolts") {
+        for tag in ["fl", "fr", "rl", "rr"] {
+            map.insert(format!("pod_housing.mount[{tag}]"), l);
             map.insert(format!("bolt_{tag}"), l);
             map.insert(format!("bolt_{tag}.head"), l);
             map.insert(format!("bolt_{tag}.shank"), l);
@@ -893,6 +1022,35 @@ fn default_pins_for(model_path: &Path) -> SidecarView {
                 },
             ],
         }
+    } else if lower.contains("actuator") || lower.contains("pod") {
+        SidecarView {
+            camera_yaw: Some(0.68),
+            camera_pitch: Some(0.42),
+            camera_distance: Some(158.0),
+            pins: vec![
+                ReviewPin {
+                    id: "pin-1".into(),
+                    face: "pcb_soc.die".into(),
+                    author: "Rutger".into(),
+                    text: "Verify 15 W SoC die stays strictly below 75 C under 6.5 CFM 4010 forced-air cooling across 6× 6061-T6 heatsink fins.".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-2".into(),
+                    face: "mag_lid.magnet".into(),
+                    author: "Rutger".into(),
+                    text: "Confirm N52 Ø6×3 mm recessed magnet pocket holds >= 2.0 N keeper pull force across 0.40 mm air gap with snap-lip latch retention.".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-3".into(),
+                    face: "pod_housing.flange".into(),
+                    author: "Rutger".into(),
+                    text: "Check 4× M3×10 bolted mounting tabs clear PA12-CF sidewalls, carry 0.45 N*m NEMA 17 torque, and survive 1.5 m concrete drop.".into(),
+                    resolved: false,
+                },
+            ],
+        }
     } else {
         SidecarView::default()
     }
@@ -1028,6 +1186,10 @@ pub fn build_scene_for_doc(
             let sp = servo_bracket_params_from_map(&merged);
             Ok(parts_geom::build_servo_bracket(&sp))
         }
+        ModelKind::ActuatorPod => {
+            let ap = actuator_pod_params_from_map(&merged);
+            Ok(parts_geom::build_actuator_pod(&ap))
+        }
         ModelKind::Declarative => {
             let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
             let prog = ast::parse_program(&doc.source, is_pd)?;
@@ -1058,6 +1220,22 @@ pub fn servo_bracket_params_from_map(
     }
 }
 
+pub fn actuator_pod_params_from_map(
+    params: &BTreeMap<String, f32>,
+) -> parts_geom::ActuatorPodParams {
+    let d = parts_geom::ActuatorPodParams::default();
+    let get = |k: &str, fallback: f32| params.get(k).copied().unwrap_or(fallback);
+    parts_geom::ActuatorPodParams {
+        wall_mm: get("wall", d.wall_mm).clamp(2.0, 5.5),
+        fin_count: get("fin_count", d.fin_count as f32).round().clamp(3.0, 12.0) as u32,
+        fin_height_mm: get("fin_height", d.fin_height_mm).clamp(6.0, 18.0),
+        fan_cfm: get("fan_cfm", d.fan_cfm).clamp(2.0, 12.0),
+        magnet_gap_mm: get("magnet_gap", d.magnet_gap_mm).clamp(0.10, 2.0),
+        flange_t_mm: get("flange_t", d.flange_t_mm).clamp(2.5, 8.0),
+        load_torque_nm: get("load_torque", d.load_torque_nm).clamp(0.10, 2.0),
+    }
+}
+
 pub fn sample_geared_latch_source() -> &'static str {
     SAMPLE_GEARED_LATCH
 }
@@ -1066,7 +1244,11 @@ pub fn sample_servo_bracket_source() -> &'static str {
     SAMPLE_SERVO_BRACKET
 }
 
-/// Built-in sample lookup by name or alias (e.g. `"servo-bracket"`, `"cnc-bracket"`).
+pub fn sample_actuator_pod_source() -> &'static str {
+    SAMPLE_ACTUATOR_POD
+}
+
+/// Built-in sample lookup by name or alias (e.g. `"servo-bracket"`, `"actuator-pod"`).
 pub fn builtin_sample_source(name: &str) -> Option<&'static str> {
     let key = name
         .trim()
@@ -1082,6 +1264,7 @@ pub fn builtin_sample_source(name: &str) -> Option<&'static str> {
         "servo-bracket" | "servo_bracket" | "cnc-bracket" | "cnc_bracket" => {
             Some(SAMPLE_SERVO_BRACKET)
         }
+        "actuator-pod" | "actuator_pod" | "pod" => Some(SAMPLE_ACTUATOR_POD),
         _ => None,
     }
 }
@@ -1717,5 +1900,49 @@ part intersect_lens {
                 p.volume_mm3
             );
         }
+    }
+
+    #[test]
+    fn actuator_pod_v20_multiphysics_dsl_parses_and_matches_disk_sample() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let p_path = manifest_dir.join("../../samples/actuator-pod.parts");
+        let disk_src = fs::read_to_string(&p_path).expect("read samples/actuator-pod.parts");
+        assert_eq!(disk_src, sample_actuator_pod_source());
+
+        let doc = parse_parts(&disk_src, Some(&p_path)).expect("parse actuator-pod");
+        assert_eq!(doc.model_kind, ModelKind::ActuatorPod);
+        assert_eq!(doc.params.len(), 7);
+        assert_eq!(doc.bought.len(), 3);
+        assert!(doc.unit_errors.is_empty(), "unit_errors: {:?}", doc.unit_errors);
+        assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+
+        assert_eq!(doc.heat_sources.len(), 1);
+        assert!((doc.heat_sources[0].power_w - 15.0).abs() < 1e-4);
+        assert_eq!(doc.heat_sources[0].target_face, "pcb_soc.die");
+
+        assert_eq!(doc.fans.len(), 1);
+        assert_eq!(doc.fans[0].spec, "4010");
+        assert_eq!(doc.fans[0].target_face, "pod_housing.intake");
+        assert!((doc.fans[0].flow_cfm - 6.5).abs() < 1e-4);
+
+        assert_eq!(doc.magnets.len(), 1);
+        assert_eq!(doc.magnets[0].spec, "N52 6x3");
+        assert_eq!(doc.magnets[0].target_face, "mag_lid.magnet");
+
+        assert_eq!(doc.motors.len(), 1);
+        assert_eq!(doc.motors[0].spec, "NEMA17-42mm");
+        assert_eq!(doc.motors[0].target_face, "pod_housing.flange");
+        assert!((doc.motors[0].torque_nm - 0.45).abs() < 1e-4);
+
+        assert!(doc.must_rules.len() >= 10);
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build actuator-pod");
+        assert!(mesh.watertight);
+        assert_eq!(mesh.parts.len(), 10);
+
+        let sidecar = load_sidecar(&p_path);
+        assert_eq!(sidecar.pins.len(), 3);
+        assert_eq!(sidecar.pins[0].face, "pcb_soc.die");
+        assert_eq!(sidecar.pins[1].face, "mag_lid.magnet");
+        assert_eq!(sidecar.pins[2].face, "pod_housing.flange");
     }
 }

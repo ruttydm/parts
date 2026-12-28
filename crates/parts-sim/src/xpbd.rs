@@ -838,6 +838,93 @@ pub fn run_try_it_suite(
             finalize_try_it(doc.title.clone(), assertions, tipping, snap_fit, traj)
         }
 
+        ModelKind::ActuatorPod => {
+            let clashes = check_part_interference(mesh);
+            assertions.push(TryItAssertion {
+                name: "expect_sweep_clear".into(),
+                passed: clashes.is_empty(),
+                measured: format!("{} clash(es)", clashes.len()),
+                expected: "0 volumetric clashes".into(),
+            });
+
+            let sim_rep = crate::simulate(doc, mesh, params, inputs);
+            assertions.push(TryItAssertion {
+                name: "expect_flange_load_safe".into(),
+                passed: sim_rep.passed,
+                measured: format!(
+                    "SF_Z {:.1}× ({:.1} MPa / {:.0} MPa PA12-CF)",
+                    sim_rep.safety_factor_z, sim_rep.peak_stress_mpa, sim_rep.yield_z_mpa
+                ),
+                expected: "SF >= 2.0× (PA12-CF)".into(),
+            });
+
+            // Compliant quick-access magnetic lid snap-lip check (`mag_lid.snap_lip`)
+            let snap_spec = SnapFitSpec {
+                beam_length_mm: 14.0,
+                base_thickness_mm: 2.2,
+                tip_thickness_mm: 1.4,
+                width_mm: 16.0,
+                undercut_mm: 0.9,
+                lead_angle_deg: 28.0,
+                return_angle_deg: 62.0,
+                friction_mu: 0.18,
+                material,
+            };
+            let snap = compute_snap_fit_curve(&snap_spec);
+            assertions.push(TryItAssertion {
+                name: "expect_lid_snap_safe".into(),
+                passed: snap.passes_strain,
+                measured: format!("strain {:.2}% (hold {:.1} N)", snap.max_strain_pct, snap.retention_n),
+                expected: format!("<= {:.2}% allowable", snap.allowable_strain_pct),
+            });
+            snap_fit = Some(snap);
+
+            // 120 Hz 4010 axial cooling fan rotor spin & pod chassis stability check
+            world.damping = 0.0004;
+            let _pod_id = world.add_body(XpbdBody {
+                id: 0,
+                name: "pod_housing".into(),
+                inv_mass: 0.0,
+                inv_inertia: 0.0,
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                angle_rad: 0.0,
+                omega: 0.0,
+                is_static: true,
+                friction: 0.0,
+                restitution: 0.0,
+            });
+            let rotor_id = world.add_body(XpbdBody {
+                id: 1,
+                name: "intake_fan_rotor".into(),
+                inv_mass: 1.0 / 0.012,
+                inv_inertia: 1.0 / 0.00018,
+                pos: Vec3::new(-49.0, 0.0, 21.5),
+                vel: Vec3::ZERO,
+                angle_rad: 0.0,
+                omega: 0.0,
+                is_static: false,
+                friction: 0.005,
+                restitution: 0.0,
+            });
+            world.set_external_torque(rotor_id, 0.012);
+            let traj = world.simulate_frames(FRAMES);
+            let final_frame = traj.last().cloned().unwrap();
+            let rotor_deg = final_frame
+                .angles_deg
+                .get("intake_fan_rotor")
+                .copied()
+                .unwrap_or(0.0);
+            assertions.push(TryItAssertion {
+                name: "expect_fan_rotor_spins".into(),
+                passed: rotor_deg.abs() >= 180.0,
+                measured: format!("rotated {:.1}° in 1.0 s", rotor_deg),
+                expected: ">= 180.0° continuous rotation".into(),
+            });
+
+            finalize_try_it(doc.title.clone(), assertions, tipping, snap_fit, traj)
+        }
+
         ModelKind::GearedLatch | ModelKind::Declarative | ModelKind::External(_) => {
             let lower = format!("{} {}", doc.title, doc.source).to_ascii_lowercase();
             let clashes = check_part_interference(mesh);

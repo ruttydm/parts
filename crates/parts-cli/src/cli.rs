@@ -1,3 +1,4 @@
+use crate::multiphysics;
 use crate::state::{
     AppState, Tab, compute_sheet_unfold_for_doc, export_ap242_for_doc, export_mesh_to_path,
     load_doc_from_path, resolve_existing_path,
@@ -5,16 +6,16 @@ use crate::state::{
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{
-    InfillPattern, OrientationRecommendation, PrinterFlavor, PrinterTarget, PurgeReport, SeamStyle,
-    SheetMaterial, SliceOptions, SupportStyle,
+    InfillPattern, MouseEarDisk, OrientationRecommendation, PrinterFlavor, PrinterTarget,
+    PurgeReport, SeamStyle, SheetMaterial, SliceOptions, SupportStyle, WarpCompensationReport,
 };
 use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, SidecarView};
 use parts_proof::{
     BoreCalibration, CalibrationProfile, CncDfmConfig, CncMachineMode, CncMaterial, ProofOptions,
-    Severity,
+    Severity, SpoolStrengthMeasurement, StrengthCouponSpec,
 };
-use parts_sim::{FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs};
+use parts_sim::{FeaConfig, FeaResult, FilamentKind, MfgFilter, PrintOrientation, SimInputs};
 use parts_view::{
     CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
 };
@@ -47,7 +48,10 @@ USAGE:
   parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--json] [--param k=v ...]
   parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>]
                    [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare]
-                   [--infill <0..1>] [--walls <N>] [--fea] [--param k=v ...] [--json] [-o <fea.png>]
+                   [--infill <0..1>] [--walls <N>] [--fea] [--toolpath-exact] [--nonlinear]
+                   [--warp] [--gradients] [--thermal] [--cfd] [--magnet] [--modal]
+                   [--drop <m>] [--montecarlo <N>] [--param k=v ...] [--json] [-o <out.png>]
+  parts optimize <file> [--vol-frac 0.45] [--overhang 45|--cnc-3axis|--free] [--param k=v ...] [--json]
   parts guide <file> [--format md|pdf] [--param k=v ...] [-o <path>]
   parts inspect <file> [face] [--json]
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
@@ -62,12 +66,13 @@ USAGE:
                       [--thickness <mm>] [--k <factor>] [--format dxf|pdf|both]
                       [--param k=v ...] [-o <path>] [--json]
   parts urdf <file> [--param k=v ...] [-o <dir>] [--json]
-  parts calibrate generate|record|show [options]
+  parts calibrate generate|record|show|strength [options]
   parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20]
                      [--supports|--no-supports] [--support-style grid|tree]
                      [--seam-style aligned|scarf] [--scarf-len 8.0] [--seam-away <face>...]
-                     [--reinforce-fea] [--auto-orient] [--multi-material <N>]
-                     [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]
+                     [--reinforce-fea] [--auto-orient] [--pre-warp] [--mouse-ears]
+                     [--multi-material <N>] [--printer bambu|klipper] [--cal <cal.toml>]
+                     [--param k=v ...] [--json] [-o <out.gcode>]
   parts bom <file> [--format toml|csv|md] [--param k=v ...] [-o <path>]
   parts dispatch <file> (--bambu <host> --access-code <code> --serial <sn> | --klipper <url> [--api-key <key>])
                         [--start] [--dry-run] [--infill gyroid|grid] [--json]
@@ -84,6 +89,7 @@ BUILT-IN MODELS (usable as <file>):
   electronics-enclosure  ESP32 Sensor Enclosure
   geared-latch           Geared Compliant Latch
   servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
+  actuator-pod           Forced-Air Robotic Actuator Pod (v2.0 Multi-Physics)
 
 CALIBRATE SUBCOMMANDS:
   parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>]
@@ -94,6 +100,9 @@ CALIBRATE SUBCOMMANDS:
                            [--angled-undersize <mm>] [--angled-rep 0.05]
                            [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]
   parts calibrate show     [<cal.toml>] [--json]
+  parts calibrate strength generate [--format step|3mf] [-o <path>]
+  parts calibrate strength record   --printer <p> --material <m> --xy-n <F> --z-n <F>
+                                    [--xy-def <mm>] [--z-def <mm>] [--json] [-o <spool.toml>]
 
 DIFF OPTIONS:
   --against <path|HEAD>              Baseline .parts/.part/.step/.3mf/.stl file or Git HEAD
@@ -109,6 +118,9 @@ RENDER OPTIONS:
   --dfm                              Overhang / DFM heatmap mode
   --changes                          3D spatial diff mode (added green / removed red / shifted amber)
   --fea                              3D orthotropic H8 FEA von Mises stress heatmap
+  --thermal                          3D CHT temperature heatmap
+  --flow | --cfd                     3D D3Q19 LBM airflow velocity heatmap
+  --modal                            3D fundamental Lanczos vibration mode shape
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --section none|x|y|z               Cross-section plane axis
   --section-frac <0..1>              Section plane position (default: 0.52)
@@ -123,6 +135,7 @@ SNAP OPTIONS (headless full-window Rune screenshot):
   --tab view|code|try|build          Active tab (default: view)
   --theme <preset>                   Theme preset (default: graphite)
   --dfm | --diff | --fea             Viewport overlay mode
+  --thermal | --flow | --modal       v2.0 multi-physics colormap overlay mode
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --support-style grid|tree          Support style in Build It tab
   --seam-style aligned|scarf         Seam style in Build It tab
@@ -209,6 +222,7 @@ where
         }
         "check" => cmd_check(&tail[1..]),
         "try" => cmd_try(&tail[1..]),
+        "optimize" => cmd_optimize(&tail[1..]),
         "guide" => cmd_guide(&tail[1..]),
         "inspect" => cmd_inspect(&tail[1..]),
         "diff" => cmd_diff(&tail[1..]),
@@ -328,6 +342,7 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
         "servo-bracket" | "servo-bracket.parts" | "cnc-bracket" | "cnc-bracket.parts" => {
             Some("samples/servo-bracket.parts")
         }
+        "actuator-pod" | "actuator-pod.parts" | "pod" => Some("samples/actuator-pod.parts"),
         _ => None,
     };
     sample_name
@@ -404,6 +419,15 @@ pub(crate) fn load_model_for_cli_at(
             let d = parts_lang::parse_parts(parts_lang::sample_servo_bracket_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if lower == "actuator-pod" || lower == "actuator-pod.parts" || lower == "pod" {
+        let p = Path::new("samples/actuator-pod.parts");
+        if p.is_file() {
+            let (d, s, _) = load_doc_from_path(p)?;
+            (d, s)
+        } else {
+            let d = parts_lang::parse_parts(parts_lang::sample_actuator_pod_source(), None)?;
+            (d, SidecarView::default())
+        }
     } else {
         let path = resolve_existing_path(file)?;
         let (d, s, _) = load_doc_from_path(&path)?;
@@ -433,6 +457,14 @@ pub(crate) fn load_model_for_cli_at(
         && !p.is_file()
     {
         doc.model_kind = ModelKind::ServoBracket;
+    }
+    if (lower == "actuator-pod"
+        || lower == "actuator-pod.parts"
+        || lower.ends_with("/actuator-pod.parts"))
+        && let ModelKind::External(ref p) = doc.model_kind
+        && !p.is_file()
+    {
+        doc.model_kind = ModelKind::ActuatorPod;
     }
 
     let mesh = match &doc.model_kind {
@@ -1328,6 +1360,18 @@ fn cmd_render(args: &[String]) -> i32 {
                 opts.mode = RenderMode::FeaStress;
                 i += 1;
             }
+            "--thermal" => {
+                opts.mode = RenderMode::Thermal;
+                i += 1;
+            }
+            "--flow" | "--cfd" => {
+                opts.mode = RenderMode::FlowVelocity;
+                i += 1;
+            }
+            "--modal" => {
+                opts.mode = RenderMode::ModalMode;
+                i += 1;
+            }
             "--latch" => match take_val("--latch", &mut i) {
                 Ok(v) => match v.parse::<f32>() {
                     Ok(d) if d.is_finite() => latch_deg = d.clamp(0.0, 115.0),
@@ -1511,16 +1555,31 @@ fn cmd_render(args: &[String]) -> i32 {
         }
     };
 
-    if opts.mode == RenderMode::FeaStress {
-        let fea_cfg = FeaConfig {
-            material: FilamentKind::from_material_str(&doc.material),
-            orientation: fea_orientation,
-            creep_hours: fea_creep_hours,
-            load_n: fea_load_n,
-            ..FeaConfig::default()
-        };
-        let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
-        opts.stress_values = Some(Arc::new(fea.stress_field.vertex_stress_01));
+    match opts.mode {
+        RenderMode::FeaStress => {
+            let fea_cfg = FeaConfig {
+                material: FilamentKind::from_material_str(&doc.material),
+                orientation: fea_orientation,
+                creep_hours: fea_creep_hours,
+                load_n: fea_load_n,
+                ..FeaConfig::default()
+            };
+            let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
+            opts.stress_values = Some(Arc::new(fea.stress_field.vertex_stress_01));
+        }
+        RenderMode::Thermal => {
+            let bundle = multiphysics::run_thermal_and_cfd(&doc, &mesh, &overrides);
+            opts.stress_values = Some(Arc::new(bundle.cht.thermal_field.vertex_stress_01));
+        }
+        RenderMode::FlowVelocity => {
+            let bundle = multiphysics::run_thermal_and_cfd(&doc, &mesh, &overrides);
+            opts.stress_values = Some(Arc::new(bundle.cfd.velocity_field.vertex_stress_01));
+        }
+        RenderMode::ModalMode => {
+            let modal = multiphysics::run_modal(&doc, &mesh);
+            opts.stress_values = Some(Arc::new(modal.mode_field.vertex_stress_01));
+        }
+        _ => {}
     }
 
     let pal = theme.resolve();
@@ -1806,6 +1865,18 @@ fn cmd_snap(args: &[String]) -> i32 {
             }
             "--fea" => {
                 opts.mode = RenderMode::FeaStress;
+                i += 1;
+            }
+            "--thermal" => {
+                opts.mode = RenderMode::Thermal;
+                i += 1;
+            }
+            "--flow" | "--cfd" => {
+                opts.mode = RenderMode::FlowVelocity;
+                i += 1;
+            }
+            "--modal" => {
+                opts.mode = RenderMode::ModalMode;
                 i += 1;
             }
             "--latch" => {
@@ -2270,27 +2341,32 @@ fn coupon_part_doc(printer: &str, material: &str, nozzle_mm: f32) -> PartDoc {
         face_source_lines: BTreeMap::new(),
         unit_errors: Vec::new(),
         ref_errors: Vec::new(),
+        heat_sources: Vec::new(),
+        fans: Vec::new(),
+        magnets: Vec::new(),
+        motors: Vec::new(),
     }
 }
 
 fn cmd_calibrate(args: &[String]) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("usage: parts calibrate generate|record|show [options]");
+        eprintln!("usage: parts calibrate generate|record|show|strength [options]");
         return 2;
     };
     match sub {
         "-h" | "--help" => {
             println!(
-                "usage:\n  parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>] [--format 3mf|step|stl|gcode] [-o <path>]\n  parts calibrate record --printer <name> --material <mat> [--nozzle 0.4] [--layer 0.20] --vertical-undersize <mm> [--vertical-rep 0.04] [--horizontal-undersize <mm>] [--horizontal-rep 0.06] [--angled-undersize <mm>] [--angled-rep 0.05] [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]\n  parts calibrate show [<cal.toml>] [--json]"
+                "usage:\n  parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>] [--format 3mf|step|stl|gcode] [-o <path>]\n  parts calibrate record --printer <name> --material <mat> [--nozzle 0.4] [--layer 0.20] --vertical-undersize <mm> [--vertical-rep 0.04] [--horizontal-undersize <mm>] [--horizontal-rep 0.06] [--angled-undersize <mm>] [--angled-rep 0.05] [--outer-offset 0.04] [--date YYYY-MM-DD] [-o <cal.toml>]\n  parts calibrate show [<cal.toml>] [--json]\n  parts calibrate strength generate [--format step|3mf] [-o <path>]\n  parts calibrate strength record --printer <p> --material <m> --xy-n <F> --z-n <F> [--xy-def <mm>] [--z-def <mm>] [--json] [-o <spool.toml>]"
             );
             0
         }
         "generate" => cmd_calibrate_generate(&args[1..]),
         "record" => cmd_calibrate_record(&args[1..]),
         "show" => cmd_calibrate_show(&args[1..]),
+        "strength" => cmd_calibrate_strength(&args[1..]),
         other => {
             eprintln!(
-                "error: unknown calibrate subcommand '{other}' (expected generate|record|show)"
+                "error: unknown calibrate subcommand '{other}' (expected generate|record|show|strength)"
             );
             2
         }
@@ -2797,6 +2873,11 @@ struct SliceCliJson<'a> {
     tree_branch_count: usize,
     purge: &'a PurgeReport,
     auto_orient: Option<&'a OrientationRecommendation>,
+    pre_warp_applied: bool,
+    warp_max_corner_lift_mm: Option<f32>,
+    prewarp_comp: Option<&'a WarpCompensationReport>,
+    mouse_ear_count: usize,
+    mouse_ears: &'a [MouseEarDisk],
     gcode_bytes: usize,
     passed: bool,
     oracle: &'a parts_fab::GcodeOracleReport,
@@ -2814,6 +2895,8 @@ fn cmd_slice(args: &[String]) -> i32 {
     let mut scarf_len: Option<f32> = None;
     let mut reinforce_fea = false;
     let mut auto_orient = false;
+    let mut pre_warp = false;
+    let mut mouse_ears = false;
     let mut multi_material: Option<usize> = None;
     let mut seam_away: Vec<String> = Vec::new();
     let mut printer_flavor: Option<PrinterFlavor> = None;
@@ -2953,6 +3036,14 @@ fn cmd_slice(args: &[String]) -> i32 {
             }
             "--auto-orient" => {
                 auto_orient = true;
+                i += 1;
+            }
+            "--pre-warp" => {
+                pre_warp = true;
+                i += 1;
+            }
+            "--mouse-ears" => {
+                mouse_ears = true;
                 i += 1;
             }
             "--multi-material" => match take_val("--multi-material", &mut i) {
@@ -3114,7 +3205,59 @@ fn cmd_slice(args: &[String]) -> i32 {
     }
     let orient_rec = auto_orient.then(|| parts_fab::recommend_orientation(&mesh, &fea_zones));
 
-    let build = parts_fab::slice_model(&doc, &mesh, &opts);
+    let (working_mesh, warp_lift_mm, prewarp_comp): (
+        SceneMesh,
+        Option<f32>,
+        Option<WarpCompensationReport>,
+    ) = if pre_warp {
+        let warp = multiphysics::run_warpage(&doc, &mesh);
+        let samples = multiphysics::warp_report_to_fab_samples(&warp);
+        let (comp_mesh, comp_rep) = parts_fab::apply_inverse_prewarp_to_mesh(&mesh, &samples, 1.5);
+        (comp_mesh, Some(warp.max_corner_lift_mm), Some(comp_rep))
+    } else {
+        (mesh.clone(), None, None)
+    };
+
+    let mut build = parts_fab::slice_model(&doc, &working_mesh, &opts);
+
+    let mut placed_ears: Vec<MouseEarDisk> = Vec::new();
+    if mouse_ears {
+        let mut raw_ears =
+            parts_fab::generate_anti_warp_mouse_ears(&working_mesh, 115.0, 6.0, opts.layer_height_mm);
+        if raw_ears.is_empty() {
+            // Rounded corners (e.g. R3.5 mm base flange fillets) use a slightly wider corner threshold
+            raw_ears = parts_fab::generate_anti_warp_mouse_ears(
+                &working_mesh,
+                165.0,
+                6.0,
+                opts.layer_height_mm,
+            );
+        }
+        let first_plate = build.plates.first();
+        for mut ear in raw_ears {
+            if let Some(plate) = first_plate {
+                let offset = plate
+                    .placements
+                    .iter()
+                    .find(|pl| pl.part_id == ear.part_id || pl.part_name == ear.part_name)
+                    .or_else(|| plate.placements.first())
+                    .map(|pl| pl.offset_xy)
+                    .unwrap_or([plate.plate_mm[0] * 0.5, plate.plate_mm[1] * 0.5]);
+                ear.center_xy[0] = (ear.center_xy[0] + offset[0]).clamp(8.0, plate.plate_mm[0] - 8.0);
+                ear.center_xy[1] = (ear.center_xy[1] + offset[1]).clamp(8.0, plate.plate_mm[1] - 8.0);
+            }
+            placed_ears.push(ear);
+        }
+        if !placed_ears.is_empty() {
+            let ears_gcode =
+                parts_fab::mouse_ears_to_gcode(&placed_ears, opts.nozzle_mm, 1200.0);
+            if let Some(pos) = build.gcode.find("; LAYER:0") {
+                build.gcode.insert_str(pos, &ears_gcode);
+            } else {
+                build.gcode.push_str(&ears_gcode);
+            }
+        }
+    }
 
     if let Some(ref out_p) = out_path
         && let Err(e) = write_output_file(out_p, build.gcode.as_bytes())
@@ -3153,6 +3296,11 @@ fn cmd_slice(args: &[String]) -> i32 {
             tree_branch_count: build.tree_branch_count,
             purge: &build.purge,
             auto_orient: orient_rec.as_ref(),
+            pre_warp_applied: pre_warp,
+            warp_max_corner_lift_mm: warp_lift_mm,
+            prewarp_comp: prewarp_comp.as_ref(),
+            mouse_ear_count: placed_ears.len(),
+            mouse_ears: &placed_ears,
             gcode_bytes: build.gcode.len(),
             passed: build.oracle.passed,
             oracle: &build.oracle,
@@ -3199,6 +3347,17 @@ fn cmd_slice(args: &[String]) -> i32 {
         );
         if let Some(ref rec) = orient_rec {
             println!("  Auto-Orient:      {}", rec.summary);
+        }
+        if let Some(ref comp) = prewarp_comp {
+            println!(
+                "  Inverse Pre-Warp: applied (predicted lift {:.3} mm · max Z comp {:.3} mm · {} verts)",
+                warp_lift_mm.unwrap_or(0.0),
+                comp.max_applied_z_comp_mm,
+                comp.compensated_vertices
+            );
+        }
+        if mouse_ears {
+            println!("  Anti-Warp Ears:   {} corner mouse-ear disk(s)", placed_ears.len());
         }
         println!(
             "  Oracle:           {} (bounds={}, exclusion={}, flow={}, seam={})",
@@ -4000,6 +4159,16 @@ fn cmd_try(args: &[String]) -> i32 {
     let mut infill: Option<f32> = None;
     let mut walls: Option<u32> = None;
     let mut _fea_flag = false;
+    let mut do_toolpath_exact = false;
+    let mut do_nonlinear = false;
+    let mut do_warp = false;
+    let mut do_gradients = false;
+    let mut do_thermal = false;
+    let mut do_cfd = false;
+    let mut do_magnet = false;
+    let mut do_modal = false;
+    let mut drop_m: Option<f64> = None;
+    let mut montecarlo_n: Option<usize> = None;
     let mut overrides = BTreeMap::new();
     let mut theme = ThemePreset::Graphite;
     let mut width: u32 = 1280;
@@ -4145,6 +4314,64 @@ fn cmd_try(args: &[String]) -> i32 {
                 _fea_flag = true;
                 i += 1;
             }
+            "--toolpath-exact" => {
+                do_toolpath_exact = true;
+                i += 1;
+            }
+            "--nonlinear" => {
+                do_nonlinear = true;
+                i += 1;
+            }
+            "--warp" => {
+                do_warp = true;
+                i += 1;
+            }
+            "--gradients" => {
+                do_gradients = true;
+                i += 1;
+            }
+            "--thermal" => {
+                do_thermal = true;
+                i += 1;
+            }
+            "--cfd" | "--flow" => {
+                do_cfd = true;
+                i += 1;
+            }
+            "--magnet" => {
+                do_magnet = true;
+                i += 1;
+            }
+            "--modal" => {
+                do_modal = true;
+                i += 1;
+            }
+            "--drop" => match take_val("--drop", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(h) if h.is_finite() && h > 0.0 => drop_m = Some(h.clamp(0.1, 10.0)),
+                    _ => {
+                        eprintln!("error: invalid --drop '{v}' (expected positive meters)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--montecarlo" => match take_val("--montecarlo", &mut i) {
+                Ok(v) => match v.parse::<usize>() {
+                    Ok(n) if n >= 100 => montecarlo_n = Some(n.clamp(100, 100_000)),
+                    _ => {
+                        eprintln!("error: invalid --montecarlo '{v}' (expected integer >= 100)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
             "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
                 Ok((k, v)) => {
                     overrides.insert(k, v);
@@ -4288,8 +4515,40 @@ fn cmd_try(args: &[String]) -> i32 {
         }
     };
 
+    let toolpath_exact = do_toolpath_exact
+        .then(|| multiphysics::run_toolpath_exact_fea(&doc, &mesh, load_n));
+    let nonlinear =
+        do_nonlinear.then(|| multiphysics::run_nonlinear_suite(&doc, &mesh, &effective, load_n));
+    let warp_rep = do_warp.then(|| multiphysics::run_warpage(&doc, &mesh));
+    let gradients_rep = do_gradients.then(|| multiphysics::run_gradients(&doc, &mesh, load_n));
+    let thermal_cfd = (do_thermal || do_cfd)
+        .then(|| multiphysics::run_thermal_and_cfd(&doc, &mesh, &effective));
+    let magnet_rep = do_magnet.then(|| multiphysics::run_magnetics(&doc, &effective));
+    let modal_rep = do_modal.then(|| multiphysics::run_modal(&doc, &mesh));
+    let drop_rep = drop_m.map(|h| multiphysics::run_drop_test(&doc, &mesh, &effective, h));
+    let cal_default = parts_proof::default_calibration();
+    let montecarlo_rep =
+        montecarlo_n.map(|n| multiphysics::run_montecarlo(&doc, &effective, &cal_default, n));
+
     let mut rendered_info: Option<(String, usize)> = None;
     if let Some(ref png_path) = out_path {
+        let (render_mode, scalar_vals) = if do_thermal
+            && let Some(ref tc) = thermal_cfd
+        {
+            (RenderMode::Thermal, tc.cht.thermal_field.vertex_stress_01.clone())
+        } else if do_cfd
+            && let Some(ref tc) = thermal_cfd
+        {
+            (RenderMode::FlowVelocity, tc.cfd.velocity_field.vertex_stress_01.clone())
+        } else if do_modal
+            && let Some(ref mr) = modal_rep
+        {
+            (RenderMode::ModalMode, mr.mode_field.vertex_stress_01.clone())
+        } else if let Some(ref tp) = toolpath_exact {
+            (RenderMode::FeaStress, tp.result.per_vertex_stress.vertex_stress_01.clone())
+        } else {
+            (RenderMode::FeaStress, fea.stress_field.vertex_stress_01.clone())
+        };
         let pal = theme.resolve();
         let (bg, grid, edge, accent) = pal.to_viewport_colors();
         let render_opts = HeadlessRenderOpts {
@@ -4297,18 +4556,18 @@ fn cmd_try(args: &[String]) -> i32 {
             height,
             quad: false,
             preset: ViewPreset::Iso,
-            mode: RenderMode::FeaStress,
+            mode: render_mode,
             bg_color: bg,
             grid_color: grid,
             edge_color: edge,
             accent_color: accent,
-            stress_values: Some(Arc::new(fea.stress_field.vertex_stress_01.clone())),
+            stress_values: Some(Arc::new(scalar_vals)),
             ..HeadlessRenderOpts::default()
         };
         let png = match parts_view::render_mesh_png(&mesh, &render_opts) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("error: FEA heatmap render failed: {e}");
+                eprintln!("error: Try It heatmap render failed: {e}");
                 return 2;
             }
         };
@@ -4324,7 +4583,11 @@ fn cmd_try(args: &[String]) -> i32 {
         Some(list) => list.iter().any(|r| r.passed),
         None => fea.passed,
     };
-    let all_passed = xpbd_passed && fea_passed;
+    let multiphysics_passed = thermal_cfd.as_ref().is_none_or(|t| t.passed)
+        && magnet_rep.as_ref().is_none_or(|m| m.passed)
+        && modal_rep.as_ref().is_none_or(|m| m.passed)
+        && montecarlo_rep.as_ref().is_none_or(|m| m.passed);
+    let all_passed = xpbd_passed && fea_passed && multiphysics_passed;
 
     if json {
         let comp_json = comparisons
@@ -4336,6 +4599,7 @@ fn cmd_try(args: &[String]) -> i32 {
             "passed": all_passed,
             "xpbd_passed": xpbd_passed,
             "fea_passed": fea_passed,
+            "multiphysics_passed": multiphysics_passed,
             "provenance": FEA_PROVENANCE_NOTE,
             "config": {
                 "load_n": load_n,
@@ -4352,6 +4616,25 @@ fn cmd_try(args: &[String]) -> i32 {
             "try_it": try_it,
             "fea": fea_summary_json(&fea),
             "orientation_comparison": comp_json,
+            "toolpath_exact": toolpath_exact,
+            "nonlinear": nonlinear,
+            "warp": warp_rep,
+            "gradients": gradients_rep,
+            "thermal": thermal_cfd.as_ref().map(|t| serde_json::json!({
+                "compute_backend": t.compute_backend,
+                "compute_adapter": t.compute_adapter,
+                "gpu_thermal_max_c": t.gpu_thermal_max_c,
+                "cht": t.cht,
+            })),
+            "cfd": thermal_cfd.as_ref().map(|t| serde_json::json!({
+                "compute_backend": t.compute_backend,
+                "gpu_lbm_max_speed_mps": t.gpu_lbm_max_speed_mps,
+                "lbm": t.cfd,
+            })),
+            "magnet": magnet_rep,
+            "modal": modal_rep,
+            "drop": drop_rep,
+            "montecarlo": montecarlo_rep,
             "out": rendered_info.as_ref().map(|(p, _)| p.clone()),
             "bytes": rendered_info.as_ref().map(|(_, b)| *b),
         });
@@ -4445,9 +4728,79 @@ fn cmd_try(args: &[String]) -> i32 {
                 );
             }
         }
+        if let Some(ref tp) = toolpath_exact {
+            println!(
+                "\nToolpath-Exact Anisotropic H8 FEA ({} layers · {} roads · {} seams): {}",
+                tp.sliced_layers,
+                tp.exported_roads,
+                tp.exported_seams,
+                if tp.passed { "PASS" } else { "FAIL" }
+            );
+            println!(
+                "  Stress:    peak {:.2} MPa · seam {:.2} MPa (SF_seam {:.2}× · SF_XY {:.2}× · SF_Z {:.2}×)",
+                tp.result.peak_von_mises_mpa,
+                tp.result.peak_seam_stress_mpa,
+                tp.result.seam_safety_factor,
+                tp.result.xy_safety_factor,
+                tp.result.z_safety_factor
+            );
+        }
+        if let Some(ref nl) = nonlinear {
+            println!("\nNonlinear Solid Mechanics & Contact:\n  {}", nl.summary);
+        }
+        if let Some(ref w) = warp_rep {
+            println!(
+                "\nPrint Thermal Warpage ({:?}): max corner lift {:.3} mm ({})",
+                w.material,
+                w.max_corner_lift_mm,
+                if w.warp_passed { "PASS" } else { "WARN/FAIL" }
+            );
+        }
+        if let Some(ref g) = gradients_rep {
+            println!("\nAdjoint Parametric Gradients:\n  {}", g.summary);
+            for row in g.gradients.iter().take(5) {
+                println!(
+                    "  {:<14} dSF/dp={:+.4}  dMass/dp={:+.3} g  SF/g={:.3}  suggest {:+.2} {}",
+                    row.param_name,
+                    row.d_sf_dp,
+                    row.d_mass_dp,
+                    row.sf_per_gram,
+                    row.suggested_delta,
+                    row.unit
+                );
+            }
+        }
+        if let Some(ref tc) = thermal_cfd {
+            println!(
+                "\nThermal & LBM CFD [{} · {}]: {}",
+                tc.compute_backend,
+                tc.compute_adapter,
+                if tc.passed { "PASS" } else { "FAIL" }
+            );
+            println!("  CHT: {}", tc.cht.summary);
+            println!("  CFD: {}", tc.cfd.summary);
+        }
+        if let Some(ref m) = magnet_rep {
+            println!(
+                "\nMagnetostatics ({} on {}): {} (Hall 5 mT trigger @ {:.2} mm)",
+                m.spec,
+                m.target_face,
+                m.pull.summary,
+                m.hall_trigger_5mt_mm
+            );
+        }
+        if let Some(ref mo) = modal_rep {
+            println!("\nModal Vibration:\n  {}", mo.summary);
+        }
+        if let Some(ref dr) = drop_rep {
+            println!("\n14-Orientation Drop Test:\n  {}", dr.summary);
+        }
+        if let Some(ref mc) = montecarlo_rep {
+            println!("\nMonte Carlo Tolerance Stackup:\n  {}", mc.summary);
+        }
         if let Some((path_str, bytes)) = rendered_info {
             println!(
-                "\nRendered FEA stress PNG: {path_str} ({width}×{height}, {bytes} bytes)"
+                "\nRendered heatmap PNG: {path_str} ({width}×{height}, {bytes} bytes)"
             );
         }
     }
@@ -5501,6 +5854,500 @@ fn cmd_urdf(args: &[String]) -> i32 {
             bundle.mesh_stl_paths.len(),
             out_dir.display()
         );
+    }
+
+    0
+}
+
+fn cmd_optimize(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut vol_frac: f64 = 0.45;
+    let mut mfg_filter = MfgFilter::PrintOverhang {
+        max_angle_deg: 45.0,
+    };
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts optimize <file> [--vol-frac 0.45] [--overhang 45|--cnc-3axis|--free] [--param k=v ...] [--json]"
+                );
+                return 0;
+            }
+            "--vol-frac" => match take_val("--vol-frac", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(vf) if vf.is_finite() && vf > 0.1 && vf <= 0.95 => vol_frac = vf,
+                    _ => {
+                        eprintln!("error: invalid --vol-frac '{v}' (expected 0.15..0.90)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--overhang" => match take_val("--overhang", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(deg) if deg.is_finite() && (15.0..=80.0).contains(&deg) => {
+                        mfg_filter = MfgFilter::PrintOverhang { max_angle_deg: deg };
+                    }
+                    _ => {
+                        eprintln!("error: invalid --overhang '{v}' (expected angle in 15..80 deg)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--cnc-3axis" => {
+                mfg_filter = MfgFilter::CncThreeAxisTop;
+                i += 1;
+            }
+            "--free" => {
+                mfg_filter = MfgFilter::None;
+                i += 1;
+            }
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for optimize");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts optimize <file> [--vol-frac 0.45] [--overhang 45|--cnc-3axis|--free] [--param k=v ...] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let rep = parts_sim::optimize_part_for_doc(&doc, &mesh, vol_frac, mfg_filter);
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "mfg_filter": rep.mfg_filter_name,
+            "nx": rep.nx,
+            "ny": rep.ny,
+            "nz": rep.nz,
+            "initial_compliance": rep.initial_compliance,
+            "final_compliance": rep.final_compliance,
+            "compliance_reduction_pct": rep.compliance_reduction_pct,
+            "target_vol_frac": vol_frac,
+            "achieved_vol_frac": rep.achieved_vol_frac,
+            "overhang_violation_pct": rep.overhang_violation_pct,
+            "iterations": rep.iterations,
+            "graded_infill_count": rep.graded_infill.len(),
+            "recommended_rib_params": rep.recommended_rib_params,
+            "passed": rep.passed,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize optimize report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "SIMP Topology Optimization: {} [{} · {}×{}×{}]",
+            doc.title, rep.mfg_filter_name, rep.nx, rep.ny, rep.nz
+        );
+        println!(
+            "  Compliance:    {:.2} -> {:.2} ({:.1}% reduction in {} iters)",
+            rep.initial_compliance, rep.final_compliance, rep.compliance_reduction_pct, rep.iterations
+        );
+        println!(
+            "  Volume Frac:   {:.3} (target {:.3}) · Overhang violations: {:.1}%",
+            rep.achieved_vol_frac, vol_frac, rep.overhang_violation_pct
+        );
+        println!("  Graded Infill: {} active cells", rep.graded_infill.len());
+        if !rep.recommended_rib_params.is_empty() {
+            println!("  Parametric Rib Recommendations:");
+            for hint in &rep.recommended_rib_params {
+                println!("    - {hint}");
+            }
+        }
+        println!("  Status:        {}", if rep.passed { "PASS" } else { "FAIL" });
+    }
+
+    if rep.passed { 0 } else { 1 }
+}
+
+fn cmd_calibrate_strength(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!(
+            "usage:\n  parts calibrate strength generate [--format step|3mf] [-o <path>]\n  parts calibrate strength record --printer <p> --material <m> --xy-n <F> --z-n <F> [--xy-def <mm>] [--z-def <mm>] [--json] [-o <spool.toml>]"
+        );
+        return 2;
+    };
+    match sub {
+        "-h" | "--help" => {
+            println!(
+                "usage:\n  parts calibrate strength generate [--format step|3mf] [-o <path>]\n  parts calibrate strength record --printer <p> --material <m> --xy-n <F> --z-n <F> [--xy-def <mm>] [--z-def <mm>] [--json] [-o <spool.toml>]"
+            );
+            0
+        }
+        "generate" => cmd_calibrate_strength_generate(&args[1..]),
+        "record" => cmd_calibrate_strength_record(&args[1..]),
+        other => {
+            eprintln!(
+                "error: unknown calibrate strength subcommand '{other}' (expected generate|record)"
+            );
+            2
+        }
+    }
+}
+
+fn cmd_calibrate_strength_generate(args: &[String]) -> i32 {
+    let mut format: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+        match flag {
+            "--format" | "-f" => match take_val("--format", &mut i) {
+                Ok(v) => format = Some(v.to_ascii_lowercase()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("error: unknown option '{other}' for calibrate strength generate");
+                return 2;
+            }
+        }
+    }
+
+    let fmt = format
+        .or_else(|| {
+            out_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "step".into());
+    let out_path = out_path.unwrap_or_else(|| {
+        PathBuf::from("exports").join(format!("strength-coupons.{fmt}"))
+    });
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("error: failed to create output dir: {e}");
+        return 2;
+    }
+
+    let spec = StrengthCouponSpec::default();
+    let res = match fmt.as_str() {
+        "step" | "stp" => {
+            let solids = parts_proof::build_strength_coupon_brep(&spec);
+            parts_geom::export_brep_step(&solids, &out_path)
+        }
+        "3mf" | "stl" => {
+            let mesh = parts_proof::build_strength_coupon_scene(&spec);
+            export_mesh_to_path(&mesh, &fmt, &out_path)
+        }
+        other => Err(format!(
+            "unsupported strength coupon format '{other}' (expected step|3mf|stl)"
+        )),
+    };
+    if let Err(e) = res {
+        eprintln!("error: {e}");
+        return 2;
+    }
+    println!(
+        "Generated 3-point bend strength coupons (XY flat + Z upright, span {:.0}×{:.0}×{:.1} mm, {}) -> {}",
+        spec.span_mm,
+        spec.width_mm,
+        spec.thickness_mm,
+        fmt.to_ascii_uppercase(),
+        out_path.display()
+    );
+    0
+}
+
+fn cmd_calibrate_strength_record(args: &[String]) -> i32 {
+    let mut printer = "Bambu Lab P1S".to_string();
+    let mut material = "PETG".to_string();
+    let mut spool_id = "spool-01".to_string();
+    let mut nozzle_mm = 0.4_f64;
+    let mut layer_mm = 0.20_f64;
+    let mut temp_c = 240.0_f64;
+    let mut date = "2026-12-28".to_string();
+    let mut xy_n: Option<f64> = None;
+    let mut z_n: Option<f64> = None;
+    let mut xy_def: Option<f64> = None;
+    let mut z_def: Option<f64> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+        let parse_pos = |flag_name: &str, v: &str| -> Result<f64, String> {
+            match v.parse::<f64>() {
+                Ok(n) if n.is_finite() && n > 0.0 => Ok(n),
+                _ => Err(format!("invalid {flag_name} '{v}' (expected positive float)")),
+            }
+        };
+
+        match flag {
+            "--printer" => match take_val("--printer", &mut i) {
+                Ok(v) => printer = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--material" => match take_val("--material", &mut i) {
+                Ok(v) => material = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--spool" => match take_val("--spool", &mut i) {
+                Ok(v) => spool_id = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--nozzle" => match take_val("--nozzle", &mut i).and_then(|v| parse_pos("--nozzle", &v)) {
+                Ok(v) => nozzle_mm = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--layer" => match take_val("--layer", &mut i).and_then(|v| parse_pos("--layer", &v)) {
+                Ok(v) => layer_mm = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--temp" => match take_val("--temp", &mut i).and_then(|v| parse_pos("--temp", &v)) {
+                Ok(v) => temp_c = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--date" => match take_val("--date", &mut i) {
+                Ok(v) => date = v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--xy-n" => match take_val("--xy-n", &mut i).and_then(|v| parse_pos("--xy-n", &v)) {
+                Ok(v) => xy_n = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--z-n" => match take_val("--z-n", &mut i).and_then(|v| parse_pos("--z-n", &v)) {
+                Ok(v) => z_n = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--xy-def" => match take_val("--xy-def", &mut i).and_then(|v| parse_pos("--xy-def", &v)) {
+                Ok(v) => xy_def = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--z-def" => match take_val("--z-def", &mut i).and_then(|v| parse_pos("--z-def", &v)) {
+                Ok(v) => z_def = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("error: unknown option '{other}' for calibrate strength record");
+                return 2;
+            }
+        }
+    }
+
+    let (Some(xy_break_n), Some(z_break_n)) = (xy_n, z_n) else {
+        eprintln!(
+            "error: --xy-n <F> and --z-n <F> are required for `parts calibrate strength record`"
+        );
+        return 2;
+    };
+
+    let meas = SpoolStrengthMeasurement {
+        printer,
+        material,
+        spool_id,
+        nozzle_mm,
+        layer_mm,
+        temp_c,
+        measured_date: date,
+        xy_break_n,
+        z_break_n,
+        xy_deflection_mm: xy_def,
+        z_deflection_mm: z_def,
+        coupon: StrengthCouponSpec::default(),
+    };
+    let cal = match parts_proof::fit_spool_strength(&meas) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    if let Some(ref out_p) = out_path
+        && let Err(e) = parts_proof::save_strength_calibration(&cal, out_p)
+    {
+        eprintln!("error: {e}");
+        return 2;
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&cal) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Fitted Spool Strength Calibration [{} · {} · {}]",
+            cal.printer, cal.material, cal.spool_id
+        );
+        println!(
+            "  3-Pt Bend:  XY {:.1} N -> σ_xy = {:.2} MPa · Z {:.1} N -> σ_z = {:.2} MPa",
+            cal.xy_break_n, cal.yield_xy_mpa, cal.z_break_n, cal.yield_z_mpa
+        );
+        println!(
+            "  Modulus:    E_xy = {:.0} MPa · E_z = {:.0} MPa · z/xy ratio = {:.3}",
+            cal.e_xy_mpa, cal.e_z_mpa, cal.anisotropy_ratio_z_over_xy
+        );
+        for w in &cal.warnings {
+            println!("  Warning:    {w}");
+        }
+        if let Some(ref out_p) = out_path {
+            println!("  Saved:      {}", out_p.display());
+        }
     }
 
     0

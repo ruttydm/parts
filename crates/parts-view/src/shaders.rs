@@ -154,7 +154,89 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 2.5) {
+    if (mode >= 5.5) {
+        // Modal Eigenmode Displacement mode:
+        // Diverging Cobalt (-) -> Neutral Silver (0) -> Coral Red (+) across normalized [0, 1]
+        // where t = 0.5 is the nodal zero-displacement line, with a crisp nodal-line highlight
+        // and subtle iso-amplitude contours.
+        let t = clamp(overhang_deg, 0.0, 1.0);
+        let c0 = vec3<f32>(0.114, 0.306, 0.847); // 0.00 (-1.0) deep cobalt   #1d4ed8
+        let c1 = vec3<f32>(0.376, 0.647, 0.980); // 0.25 (-0.5) sky cobalt    #60a5fa
+        let c2 = vec3<f32>(0.765, 0.796, 0.843); // 0.50 ( 0.0) neutral silver #c3cbd7
+        let c3 = vec3<f32>(0.984, 0.443, 0.522); // 0.75 (+0.5) warm coral    #fb7185
+        let c4 = vec3<f32>(0.918, 0.176, 0.278); // 1.00 (+1.0) vivid coral   #ea2d47
+        var ramp = c0;
+        if (t < 0.25) {
+            ramp = mix(c0, c1, t * 4.0);
+        } else if (t < 0.50) {
+            ramp = mix(c1, c2, (t - 0.25) * 4.0);
+        } else if (t < 0.75) {
+            ramp = mix(c2, c3, (t - 0.50) * 4.0);
+        } else {
+            ramp = mix(c3, c4, (t - 0.75) * 4.0);
+        }
+        // Subtle amplitude contours every 0.125 away from the nodal line.
+        let dist_node = abs(t - 0.5);
+        let contour_raw = smoothstep(0.44, 0.47, abs(fract(t * 8.0) - 0.5));
+        let away_from_node = smoothstep(0.035, 0.065, dist_node);
+        let interior = smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(0.985, 1.0, t));
+        var col = ramp * (1.0 - 0.12 * contour_raw * interior * away_from_node);
+        // Clean nodal zero-displacement highlight right at t = 0.5.
+        let nodal = 1.0 - smoothstep(0.010, 0.028, dist_node);
+        let nodal_col = select(vec3<f32>(0.94, 0.96, 0.98), vec3<f32>(0.24, 0.27, 0.32), is_light);
+        albedo_srgb = mix(col, nodal_col, nodal * 0.55);
+    } else if (mode >= 4.5) {
+        // Aerodynamic Flow Velocity mode:
+        // Crisp 4-stop Cobalt -> Cyan -> Mint -> White velocity colormap with subtle
+        // streamline / flow-band contour modulation.
+        let t = clamp(overhang_deg, 0.0, 1.0);
+        let c0 = vec3<f32>(0.063, 0.204, 0.651); // 0.00 deep cobalt #1034a6
+        let c1 = vec3<f32>(0.024, 0.714, 0.831); // 0.33 vivid cyan  #06b6d4
+        let c2 = vec3<f32>(0.369, 0.918, 0.831); // 0.67 bright mint #5eead4
+        let c3 = vec3<f32>(0.973, 0.980, 0.988); // 1.00 aero white  #f8fafc
+        var ramp = c0;
+        if (t < 0.3333333) {
+            ramp = mix(c0, c1, t * 3.0);
+        } else if (t < 0.6666667) {
+            ramp = mix(c1, c2, (t - 0.3333333) * 3.0);
+        } else {
+            ramp = mix(c2, c3, (t - 0.6666667) * 3.0);
+        }
+        // Iso-velocity contour bands + gentle streamline ribbon modulation in active flow.
+        let band_raw = smoothstep(0.43, 0.47, abs(fract(t * 8.0) - 0.5));
+        let interior = smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(0.985, 1.0, t));
+        let stream_phase = (in.world_pos.y * 0.38 + in.world_pos.z * 0.22) + t * 3.14159265;
+        let stream_wave = 0.5 + 0.5 * sin(stream_phase * 2.0);
+        let active_flow = smoothstep(0.06, 0.22, t) * (1.0 - smoothstep(0.90, 0.99, t));
+        let mod_factor = (1.0 - 0.13 * band_raw * interior) * (0.96 + 0.08 * stream_wave * active_flow);
+        albedo_srgb = clamp(ramp * mod_factor, vec3<f32>(0.02), vec3<f32>(0.99));
+    } else if (mode >= 3.5) {
+        // Thermal Distribution mode:
+        // Perceptual 5-stop Inferno / Blackbody colormap (#0d0829 -> #6a176e -> #cc4778 ->
+        // #f89540 -> #fcffa4) with crisp isotherm contour lines.
+        let t = clamp(overhang_deg, 0.0, 1.0);
+        let c0 = vec3<f32>(0.051, 0.031, 0.161); // 0.00 deep indigo        #0d0829
+        let c1 = vec3<f32>(0.416, 0.090, 0.431); // 0.25 purple             #6a176e
+        let c2 = vec3<f32>(0.800, 0.278, 0.471); // 0.50 crimson            #cc4778
+        let c3 = vec3<f32>(0.973, 0.584, 0.251); // 0.75 orange             #f89540
+        let c4 = vec3<f32>(0.988, 1.000, 0.643); // 1.00 incandescent yellow #fcffa4
+        var ramp = c0;
+        if (t < 0.25) {
+            ramp = mix(c0, c1, t * 4.0);
+        } else if (t < 0.50) {
+            ramp = mix(c1, c2, (t - 0.25) * 4.0);
+        } else if (t < 0.75) {
+            ramp = mix(c2, c3, (t - 0.50) * 4.0);
+        } else {
+            ramp = mix(c3, c4, (t - 0.75) * 4.0);
+        }
+        // Crisp isotherm contour lines every 0.125.
+        let iso_raw = smoothstep(0.44, 0.47, abs(fract(t * 8.0) - 0.5));
+        let interior = smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(0.985, 1.0, t));
+        let dark_zone = 1.0 - smoothstep(0.18, 0.35, t);
+        let iso_col = mix(ramp * 0.78, ramp + vec3<f32>(0.16, 0.12, 0.22), dark_zone);
+        albedo_srgb = clamp(mix(ramp, iso_col, iso_raw * interior * 0.85), vec3<f32>(0.02), vec3<f32>(0.99));
+    } else if (mode >= 2.5) {
         // Live 3D FEA Stress Heatmap mode:
         // - Bought hardware: calm neutral brushed titanium so structural stress stands out clearly.
         // - Printed parts: 5-stop engineering Turbo/Viridis-inspired palette with crisp iso-stress
@@ -233,7 +315,7 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     let metal = select(
         0.0,
         smoothstep(0.34, 0.58, luma(albedo_srgb)),
-        is_bought && (shaded_mode || mode >= 2.5),
+        is_bought && (shaded_mode || (mode >= 2.5 && mode < 3.5)),
     );
     if (shaded_mode && !is_bought) {
         // Real PETG is a little chalkier than its swatch colour.
@@ -295,7 +377,8 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // An analysis colour is data: keep it legible on the downward faces it usually lands on.
     let flagged = (mode >= 0.5 && mode < 1.5 && overhang_deg > 30.0)
         || (mode >= 1.5 && mode < 2.5 && abs(diff_tag) > 0.5)
-        || (mode >= 2.5 && !is_bought);
+        || (mode >= 2.5 && mode < 3.5 && !is_bought)
+        || (mode >= 3.5);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));
     }

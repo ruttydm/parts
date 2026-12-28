@@ -26,6 +26,56 @@ pub struct PartsProgram {
     pub build: Option<BuildBlock>,
     pub must_rules: Vec<MustRule>,
     pub unit_errors: Vec<String>,
+    #[serde(default)]
+    pub heat_sources: Vec<HeatDecl>,
+    #[serde(default)]
+    pub fans: Vec<FanDecl>,
+    #[serde(default)]
+    pub magnets: Vec<MagnetDecl>,
+    #[serde(default)]
+    pub motors: Vec<MotorDecl>,
+}
+
+/// v2.0 thermal heat-source declaration (`heat 15 W on pcb_soc.die`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeatDecl {
+    pub power_w: f32,
+    pub target_face: String,
+    pub raw: String,
+    #[serde(default)]
+    pub line: usize,
+}
+
+/// v2.0 forced-air cooling fan declaration (`fan 4010 on pod_housing.intake, flow: 6.5 cfm`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FanDecl {
+    pub spec: String,
+    pub target_face: String,
+    pub flow_cfm: f32,
+    pub raw: String,
+    #[serde(default)]
+    pub line: usize,
+}
+
+/// v2.0 permanent magnet declaration (`magnet "N52 6x3" in mag_lid.magnet`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MagnetDecl {
+    pub spec: String,
+    pub target_face: String,
+    pub raw: String,
+    #[serde(default)]
+    pub line: usize,
+}
+
+/// v2.0 actuator / motor declaration (`motor "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotorDecl {
+    pub spec: String,
+    pub target_face: String,
+    pub torque_nm: f32,
+    pub raw: String,
+    #[serde(default)]
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -832,6 +882,10 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
         build: None,
         must_rules: Vec::new(),
         unit_errors: Vec::new(),
+        heat_sources: Vec::new(),
+        fans: Vec::new(),
+        magnets: Vec::new(),
+        motors: Vec::new(),
     };
 
     let mut check_env = UnitEnv::new();
@@ -894,6 +948,18 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
                 prog.layer_mm = Some(l);
             }
             prog.build = Some(bld);
+        } else if let Some(rest) = text.strip_prefix("heat ") {
+            let decl = parse_heat_decl(rest.trim(), text, line)?;
+            prog.heat_sources.push(decl);
+        } else if let Some(rest) = text.strip_prefix("fan ") {
+            let decl = parse_fan_decl(rest.trim(), text, line, &check_env)?;
+            prog.fans.push(decl);
+        } else if let Some(rest) = text.strip_prefix("magnet ") {
+            let decl = parse_magnet_decl(rest.trim(), text, line)?;
+            prog.magnets.push(decl);
+        } else if let Some(rest) = text.strip_prefix("motor ") {
+            let decl = parse_motor_decl(rest.trim(), text, line, &check_env)?;
+            prog.motors.push(decl);
         } else if let Some(rest) = text.strip_prefix("must ") {
             let expr = rest.trim();
             if let Err(uerr) = validate_must_units(expr, line, &check_env) {
@@ -2650,7 +2716,244 @@ fn validate_must_units(expr: &str, line: usize, env: &UnitEnv) -> Result<(), Str
             ));
         }
     }
+    // v2.0 multi-physics clauses:
+    // - `must keep <face> below <temp> C` / `must keep warp below <val> mm`
+    if let Some(rest) = t.strip_prefix("keep ")
+        && let Some((lhs, rhs)) = rest.split_once(" below ")
+    {
+        let toks: Vec<&str> = rhs.split_whitespace().collect();
+        if toks.len() >= 2 && toks[0].parse::<f32>().is_ok() {
+            let u = toks[1].trim_end_matches([',', ')']);
+            let q = quantity_from_unit(toks[0].parse::<f32>().unwrap_or(1.0), u, line)?;
+            if lhs.trim().eq_ignore_ascii_case("warp") {
+                q.expect_length(line, "`must keep warp below ...`")?;
+            }
+        }
+    }
+    // - `must resonate above <freq> Hz`
+    if let Some(rest) = t.strip_prefix("resonate above ") {
+        let toks: Vec<&str> = rest.split_whitespace().collect();
+        if toks.len() >= 2 && toks[0].parse::<f32>().is_ok() {
+            let u = toks[1].trim_end_matches([',', ')']);
+            let _ = quantity_from_unit(toks[0].parse::<f32>().unwrap_or(1.0), u, line)?;
+        }
+    }
+    // - `must survive drop <h> m ...`
+    if let Some(rest) = t.strip_prefix("survive drop ") {
+        let toks: Vec<&str> = rest.split_whitespace().collect();
+        if toks.len() >= 2 && toks[0].parse::<f32>().is_ok() {
+            let u = toks[1].trim_end_matches([',', ')']);
+            let q = quantity_from_unit(toks[0].parse::<f32>().unwrap_or(1.0), u, line)?;
+            q.expect_length(line, "`must survive drop ...`")?;
+        }
+    }
+    // - `must pull <force> N on <face>`
+    if let Some(rest) = t.strip_prefix("pull ") {
+        let toks: Vec<&str> = rest.split_whitespace().collect();
+        if toks.len() >= 2 && toks[0].parse::<f32>().is_ok() {
+            let candidate = format!("{} {}", toks[0], toks[1]);
+            let q = eval_expr(&candidate, env, line)?;
+            q.expect_force(line, "`must pull ...`")?;
+        }
+    }
+    // - `must assemble <pct>% ...`
+    if let Some(rest) = t.strip_prefix("assemble ") {
+        let first = rest.split_whitespace().next().unwrap_or("");
+        let clean = first.trim_end_matches('%');
+        if !clean.is_empty() && clean.parse::<f32>().is_err() {
+            return Err(format!(
+                "#UNIT! line {line}: expected yield percentage in `must assemble ...`, found `{first}`"
+            ));
+        }
+    }
     Ok(())
+}
+
+// ============================================================================
+// v2.0 Multi-Physics Declaration Parsers (`heat`, `fan`, `magnet`, `motor`)
+// ============================================================================
+
+fn parse_heat_decl(rest: &str, raw: &str, line: usize) -> Result<HeatDecl, String> {
+    // Form: `heat 15 W on pcb_soc.die` (also accepts `mW`, `kW`, `at`, `in`)
+    let (power_part, target_part) = rest
+        .split_once(" on ")
+        .or_else(|| rest.split_once(" in "))
+        .or_else(|| rest.split_once(" at "))
+        .ok_or_else(|| {
+            format!("line {line}: expected `heat <power> W on <face>`, found `{raw}`")
+        })?;
+    let toks: Vec<&str> = power_part.split_whitespace().collect();
+    if toks.is_empty() {
+        return Err(format!("line {line}: missing power in `{raw}`"));
+    }
+    let (num_s, unit_s) = if toks.len() >= 2 {
+        (toks[0], toks[1])
+    } else if let Some(n) = toks[0].strip_suffix("mW") {
+        (n, "mW")
+    } else if let Some(n) = toks[0].strip_suffix("kW") {
+        (n, "kW")
+    } else if let Some(n) = toks[0].strip_suffix('W') {
+        (n, "W")
+    } else {
+        return Err(format!(
+            "#UNIT! line {line}: missing power unit (`W`) in `{raw}`"
+        ));
+    };
+    let val: f32 = num_s
+        .parse()
+        .map_err(|_| format!("line {line}: invalid power `{num_s}` in `{raw}`"))?;
+    let scale = match unit_s {
+        "W" => 1.0,
+        "mW" => 0.001,
+        "kW" => 1000.0,
+        other => {
+            return Err(format!(
+                "#UNIT! line {line}: unsupported heat power unit `{other}` in `{raw}` (use W, mW, kW)"
+            ));
+        }
+    };
+    let target_face = parse_quoted_or_raw(
+        target_part
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim(),
+    );
+    if target_face.is_empty() {
+        return Err(format!("line {line}: missing target face in `{raw}`"));
+    }
+    Ok(HeatDecl {
+        power_w: val * scale,
+        target_face,
+        raw: raw.to_string(),
+        line,
+    })
+}
+
+fn parse_fan_decl(
+    rest: &str,
+    raw: &str,
+    line: usize,
+    env: &UnitEnv,
+) -> Result<FanDecl, String> {
+    // Form: `fan 4010 on pod_housing.intake, flow: 6.5 cfm`
+    let (spec_part, after_on) = rest
+        .split_once(" on ")
+        .or_else(|| rest.split_once(" in "))
+        .ok_or_else(|| {
+            format!("line {line}: expected `fan <spec> on <face>, flow: <val> cfm`, found `{raw}`")
+        })?;
+    let spec = parse_quoted_or_raw(spec_part.trim());
+    let (face_part, meta_part) = after_on.split_once(',').unwrap_or((after_on, ""));
+    let target_face = parse_quoted_or_raw(face_part.trim());
+    let mut flow_cfm = 6.5_f32;
+    if !meta_part.trim().is_empty() {
+        for clause in meta_part.split(',') {
+            let c = clause.trim();
+            if let Some(val_str) = c
+                .strip_prefix("flow:")
+                .or_else(|| c.strip_prefix("airflow:"))
+            {
+                let v = val_str.trim();
+                let toks: Vec<&str> = v.split_whitespace().collect();
+                if let Some(first) = toks.first() {
+                    if let Ok(n) = first.parse::<f32>() {
+                        flow_cfm = n;
+                    } else if let Ok(q) = env.lookup_var(first, line) {
+                        flow_cfm = q.value;
+                    } else {
+                        return Err(format!(
+                            "line {line}: invalid fan flow `{v}` in `{raw}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(FanDecl {
+        spec,
+        target_face,
+        flow_cfm,
+        raw: raw.to_string(),
+        line,
+    })
+}
+
+fn parse_magnet_decl(rest: &str, raw: &str, line: usize) -> Result<MagnetDecl, String> {
+    // Form: `magnet "N52 6x3" in mag_lid.magnet`
+    let (spec_part, target_part) = rest
+        .split_once(" in ")
+        .or_else(|| rest.split_once(" on "))
+        .ok_or_else(|| {
+            format!("line {line}: expected `magnet \"<spec>\" in <face>`, found `{raw}`")
+        })?;
+    let spec = parse_quoted_or_raw(spec_part.trim());
+    let target_face = parse_quoted_or_raw(target_part.split(',').next().unwrap_or("").trim());
+    if spec.is_empty() || target_face.is_empty() {
+        return Err(format!("line {line}: incomplete magnet declaration `{raw}`"));
+    }
+    Ok(MagnetDecl {
+        spec,
+        target_face,
+        raw: raw.to_string(),
+        line,
+    })
+}
+
+fn parse_motor_decl(
+    rest: &str,
+    raw: &str,
+    line: usize,
+    env: &UnitEnv,
+) -> Result<MotorDecl, String> {
+    // Form: `motor "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m`
+    let (spec_part, after_on) = rest
+        .split_once(" on ")
+        .or_else(|| rest.split_once(" in "))
+        .ok_or_else(|| {
+            format!(
+                "line {line}: expected `motor \"<spec>\" on <face>, torque: <val> N*m`, found `{raw}`"
+            )
+        })?;
+    let spec = parse_quoted_or_raw(spec_part.trim());
+    let (face_part, meta_part) = after_on.split_once(',').unwrap_or((after_on, ""));
+    let target_face = parse_quoted_or_raw(face_part.trim());
+    let mut torque_nm = 0.45_f32;
+    if !meta_part.trim().is_empty() {
+        for clause in meta_part.split(',') {
+            let c = clause.trim();
+            if let Some(val_str) = c.strip_prefix("torque:") {
+                let v = val_str.trim();
+                let toks: Vec<&str> = v.split_whitespace().collect();
+                if let Some(first) = toks.first() {
+                    if let Ok(n) = first.parse::<f32>() {
+                        let unit = toks.get(1).copied().unwrap_or("N*m");
+                        let scale = if unit.eq_ignore_ascii_case("Nmm")
+                            || unit.eq_ignore_ascii_case("N*mm")
+                        {
+                            0.001
+                        } else {
+                            1.0
+                        };
+                        torque_nm = n * scale;
+                    } else if let Ok(q) = env.lookup_var(first, line) {
+                        torque_nm = q.value;
+                    } else {
+                        return Err(format!(
+                            "line {line}: invalid motor torque `{v}` in `{raw}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(MotorDecl {
+        spec,
+        target_face,
+        torque_nm,
+        raw: raw.to_string(),
+        line,
+    })
 }
 
 // ============================================================================
@@ -3011,6 +3314,18 @@ pub fn summarize_must(expr: &str) -> String {
         format!("Printability check: {expr}")
     } else if expr.starts_with("hold ") {
         format!("Load strength: {expr}")
+    } else if expr.starts_with("keep warp ") {
+        format!("Print warpage guard: {expr}")
+    } else if expr.starts_with("keep ") {
+        format!("Thermal guard: {expr}")
+    } else if expr.starts_with("resonate ") {
+        format!("Modal resonance guard: {expr}")
+    } else if expr.starts_with("survive drop ") {
+        format!("Drop impact survival: {expr}")
+    } else if expr.starts_with("pull ") {
+        format!("Magnetic pull force: {expr}")
+    } else if expr.starts_with("assemble ") {
+        format!("Monte Carlo assembly yield: {expr}")
     } else {
         expr.to_string()
     }

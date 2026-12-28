@@ -34,7 +34,8 @@ pub struct MeshUploadKey {
     pub hidden_hash: u64,
     pub edge_color_bits: [u32; 4],
     pub stress_rev: u64,
-    pub fea_mode: bool,
+    pub scalar_mode: bool,
+    pub default_scalar_bits: u32,
 }
 
 impl MeshUploadKey {
@@ -44,7 +45,8 @@ impl MeshUploadKey {
         hidden_parts: &[bool],
         edge_color: [f32; 4],
         stress_rev: u64,
-        fea_mode: bool,
+        scalar_mode: bool,
+        default_scalar: f32,
     ) -> Self {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         hidden_parts.hash(&mut h);
@@ -54,7 +56,8 @@ impl MeshUploadKey {
             hidden_hash: h.finish(),
             edge_color_bits: edge_color.map(f32::to_bits),
             stress_rev,
-            fea_mode,
+            scalar_mode,
+            default_scalar_bits: default_scalar.to_bits(),
         }
     }
 }
@@ -140,14 +143,15 @@ pub fn grid_extent_for_bounds(bounds: &Aabb) -> f32 {
 }
 
 /// Packs exploded visible solid mesh geometry into `[f32; 13]` solid vertices and `u32` indices.
-/// When `stress_for_fea` is `Some(vals)`, writes the normalized per-vertex FEA stress value
-/// (`vals.get(orig_vert_idx).copied().unwrap_or(0.0).clamp(0.0, 1.0)`) into the `overhang_deg`
-/// float slot (slot 10) using the original `SceneMesh.vertices` index prior to visibility remapping.
+/// When `scalar_field` is `Some((vals, default_val))`, writes the normalized per-vertex scalar
+/// field value (`vals.get(orig_vert_idx).copied().unwrap_or(default_val).clamp(0.0, 1.0)`) into
+/// the `overhang_deg` float slot (slot 10) using the original `SceneMesh.vertices` index prior to
+/// visibility remapping.
 pub fn pack_solid_vertices(
     mesh: &SceneMesh,
     explode: f32,
     hidden_parts: &[bool],
-    stress_for_fea: Option<&[f32]>,
+    scalar_field: Option<(&[f32], f32)>,
 ) -> (Vec<f32>, Vec<u32>) {
     let part_bought: HashMap<u32, bool> = mesh
         .parts
@@ -182,8 +186,12 @@ pub fn pack_solid_vertices(
                     .copied()
                     .or_else(|| part_bought.get(&v.part_id).copied())
                     .unwrap_or(false);
-                let slot10 = match stress_for_fea {
-                    Some(vals) => vals.get(orig_vert_idx).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                let slot10 = match scalar_field {
+                    Some((vals, default_val)) => vals
+                        .get(orig_vert_idx)
+                        .copied()
+                        .unwrap_or(default_val)
+                        .clamp(0.0, 1.0),
                     None => v.overhang_deg,
                 };
                 solid_floats.extend_from_slice(&[
@@ -220,9 +228,9 @@ pub fn pack_scene_geometry(
     explode: f32,
     hidden_parts: &[bool],
     edge_color: [f32; 4],
-    stress_for_fea: Option<&[f32]>,
+    scalar_field: Option<(&[f32], f32)>,
 ) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
-    let (solid_floats, indices) = pack_solid_vertices(mesh, explode, hidden_parts, stress_for_fea);
+    let (solid_floats, indices) = pack_solid_vertices(mesh, explode, hidden_parts, scalar_field);
 
     let mut edges = Vec::with_capacity(mesh.edges.len());
     for e in &mesh.edges {
@@ -580,6 +588,9 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::DfmOverhang => 1.0,
         crate::RenderMode::SpatialDiff => 2.0,
         crate::RenderMode::FeaStress => 3.0,
+        crate::RenderMode::Thermal => 4.0,
+        crate::RenderMode::FlowVelocity => 5.0,
+        crate::RenderMode::ModalMode => 6.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

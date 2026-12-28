@@ -14,6 +14,11 @@ pub enum UnitDim {
     Angle,
     Force,
     Stress,
+    Power,
+    Flow,
+    Torque,
+    Temperature,
+    Frequency,
 }
 
 impl UnitDim {
@@ -25,6 +30,11 @@ impl UnitDim {
             Self::Angle => "Angle",
             Self::Force => "Force",
             Self::Stress => "Stress",
+            Self::Power => "Power",
+            Self::Flow => "Flow",
+            Self::Torque => "Torque",
+            Self::Temperature => "Temperature",
+            Self::Frequency => "Frequency",
         }
     }
 
@@ -36,6 +46,11 @@ impl UnitDim {
             Self::Angle => "deg",
             Self::Force => "N",
             Self::Stress => "MPa",
+            Self::Power => "W",
+            Self::Flow => "cfm",
+            Self::Torque => "N*m",
+            Self::Temperature => "C",
+            Self::Frequency => "Hz",
         }
     }
 }
@@ -167,8 +182,18 @@ pub fn parse_unit_token(unit: &str) -> Option<(UnitDim, f32)> {
         "MPa" => Some((UnitDim::Stress, 1.0)),
         "GPa" => Some((UnitDim::Stress, 1000.0)),
         "kPa" => Some((UnitDim::Stress, 0.001)),
+        "W" => Some((UnitDim::Power, 1.0)),
+        "mW" => Some((UnitDim::Power, 0.001)),
+        "kW" => Some((UnitDim::Power, 1000.0)),
+        "cfm" | "CFM" => Some((UnitDim::Flow, 1.0)),
+        "Nm" | "N*m" | "N·m" => Some((UnitDim::Torque, 1.0)),
+        "Nmm" | "N*mm" => Some((UnitDim::Torque, 0.001)),
+        "C" | "°C" | "degC" => Some((UnitDim::Temperature, 1.0)),
+        "K" => Some((UnitDim::Temperature, 1.0)),
+        "Hz" => Some((UnitDim::Frequency, 1.0)),
+        "kHz" => Some((UnitDim::Frequency, 1000.0)),
         "%" => Some((UnitDim::Scalar, 0.01)),
-        "scalar" | "ul" | "t" | "count" | "teeth" => Some((UnitDim::Scalar, 1.0)),
+        "scalar" | "ul" | "t" | "count" | "teeth" | "fins" => Some((UnitDim::Scalar, 1.0)),
         _ => None,
     }
 }

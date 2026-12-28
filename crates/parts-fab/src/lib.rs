@@ -16,6 +16,7 @@ pub mod slicer;
 pub mod toolpath;
 pub mod tree_support;
 pub mod urdf;
+pub mod warp_comp;
 
 pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
 pub use dispatch::{
@@ -68,6 +69,12 @@ pub use urdf::{
     RigidInertia, UrdfBundleReport, UrdfJointLimit, UrdfJointSpec, UrdfJointType, UrdfLinkMesh,
     UrdfPackage, UrdfValidationReport, compute_mesh_inertia_kg_m2, export_urdf, infer_urdf_joints,
     material_density_kg_m3, part_density_kg_m3, validate_urdf, write_urdf_bundle,
+};
+pub use warp_comp::{
+    ExportedRoadKind, ExportedRoadSegment, ExportedSeamPoint, ExportedToolpathField, MouseEarDisk,
+    WarpCompensationPlan, WarpCompensationReport, WarpDisplacementSample,
+    apply_inverse_prewarp_to_mesh, build_warp_compensation_plan, extract_toolpath_field,
+    generate_anti_warp_mouse_ears, interpolate_warp_idw, mouse_ears_to_gcode,
 };
 
 use parts_geom::{Aabb, PartKind, SceneMesh, Vec3};
@@ -145,10 +152,13 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
             printed_bounds.include_aabb(p.bounds);
             let mat_l = p.material.to_ascii_lowercase();
             let name_l = p.name.to_ascii_lowercase();
-            let is_sheet = name_l.starts_with("sheet_")
-                || mat_l.contains("sheet")
-                || mat_l.contains("5052");
-            let is_cnc = !is_sheet
+            let is_pcb = name_l.contains("pcb") || mat_l.contains("fr4");
+            let is_sheet = !is_pcb
+                && (name_l.starts_with("sheet_")
+                    || mat_l.contains("sheet")
+                    || mat_l.contains("5052"));
+            let is_cnc = !is_pcb
+                && !is_sheet
                 && (name_l.starts_with("cnc_")
                     || mat_l.contains("6061")
                     || mat_l.contains("7075")
@@ -156,7 +166,19 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
                     || mat_l.contains("steel")
                     || mat_l.contains("brass"));
 
-            if is_cnc {
+            if is_pcb {
+                let solid_mass = p.mass_g;
+                let part_cost = 8.50;
+                fab_metal_cost_eur += part_cost;
+                bom.push(BomRow {
+                    part_name: p.label.clone(),
+                    kind: "PCB".into(),
+                    spec: p.material.clone(),
+                    qty: 1,
+                    mass_g: solid_mass,
+                    est_cost_eur: part_cost,
+                });
+            } else if is_cnc {
                 let solid_mass = p.mass_g;
                 let part_cost = 14.0 + solid_mass * 0.04;
                 fab_metal_cost_eur += part_cost;

@@ -659,6 +659,11 @@ mod tests {
                 }
             }
             assert!(
+                contrast_ratio(p.text, p.raised) >= 4.5,
+                "{}: the active pill is unreadable",
+                p.name
+            );
+            assert!(
                 contrast_ratio(p.on_accent, p.accent) >= 4.5,
                 "{}: Keep label is unreadable on the accent fill",
                 p.name

@@ -1,8 +1,15 @@
 #![forbid(unsafe_code)]
 
+pub mod compute;
 mod engine;
 mod geometry;
 mod shaders;
+
+pub use compute::{
+    ComputeBackend, GpuPhysicsCompute, LBM_D3Q19_WGSL, LbmGpuConfig, LbmGpuResult,
+    THERMAL_JACOBI_WGSL, THERMAL_MASK_AIR, THERMAL_MASK_FIXED_TEMP, THERMAL_MASK_SOLID,
+    ThermalGpuConfig, ThermalGpuResult, run_lbm_d3q19_cpu, run_thermal_jacobi_cpu,
+};
 
 use parts_geom::{Aabb, Mat4, SceneMesh, Vec3};
 use rune::compose::{CacheTrim, Compositor, DeviceKey, Frame};
@@ -17,6 +24,32 @@ pub enum RenderMode {
     DfmOverhang,
     SpatialDiff,
     FeaStress,
+    Thermal,
+    FlowVelocity,
+    ModalMode,
+}
+
+impl RenderMode {
+    /// Returns `true` for scalar-field multi-physics visualization modes that consume normalized
+    /// `[0.0, 1.0]` per-vertex values from `stress_values`.
+    #[inline]
+    pub const fn uses_scalar_field(self) -> bool {
+        matches!(
+            self,
+            Self::FeaStress | Self::Thermal | Self::FlowVelocity | Self::ModalMode
+        )
+    }
+
+    /// Default fallback scalar value when a scalar-field mode is active with `stress_values: None`.
+    /// `ModalMode` defaults to `0.5` (nodal zero-displacement neutral silver); sequential colormaps
+    /// default to `0.0`.
+    #[inline]
+    pub const fn default_scalar(self) -> f32 {
+        match self {
+            Self::ModalMode => 0.5,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +249,19 @@ impl ViewportState {
     pub fn section_plane(&self) -> Option<[f32; 4]> {
         geometry::compute_section_plane(&self.mesh.bounds, self.section_axis, self.section_frac)
     }
+
+    /// Sets normalized `[0.0, 1.0]` per-vertex FEA stress values and marks the viewport dirty.
+    pub fn set_stress_field(&mut self, values: Option<Arc<Vec<f32>>>) {
+        self.stress_values = values;
+        self.stress_rev = self.stress_rev.wrapping_add(1).max(1);
+        self.dirty = true;
+    }
+
+    /// Alias for [`Self::set_stress_field`] covering all multi-physics scalar fields
+    /// (FEA stress, thermal temperature, flow velocity, and modal displacement).
+    pub fn set_scalar_field(&mut self, values: Option<Arc<Vec<f32>>>) {
+        self.set_stress_field(values);
+    }
 }
 
 pub struct CadCompositor<S> {
@@ -330,7 +376,7 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 hidden_parts: &hidden_parts,
                 show_grid,
                 show_edges,
-                stress_values: if mode == RenderMode::FeaStress {
+                stress_values: if mode.uses_scalar_field() {
                     stress_values.as_deref().map(Vec::as_slice)
                 } else {
                     None
@@ -436,6 +482,26 @@ impl Default for HeadlessRenderOpts {
             hidden_parts: Vec::new(),
             stress_values: None,
         }
+    }
+}
+
+impl HeadlessRenderOpts {
+    /// Sets normalized `[0.0, 1.0]` per-vertex scalar field values (FEA stress, thermal
+    /// temperature, flow velocity, or modal displacement).
+    pub fn set_scalar_field(&mut self, values: Option<Arc<Vec<f32>>>) -> &mut Self {
+        self.stress_values = values;
+        self
+    }
+
+    /// Alias for [`Self::set_scalar_field`] matching FEA stress naming.
+    pub fn set_stress_field(&mut self, values: Option<Arc<Vec<f32>>>) -> &mut Self {
+        self.set_scalar_field(values)
+    }
+
+    /// Builder-style helper attaching normalized `[0.0, 1.0]` per-vertex scalar field values.
+    pub fn with_scalar_field(mut self, values: Arc<Vec<f32>>) -> Self {
+        self.stress_values = Some(values);
+        self
     }
 }
 

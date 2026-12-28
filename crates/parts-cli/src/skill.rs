@@ -14,21 +14,21 @@ description: Author, check, render, diff, and iterate on declarative `.parts` CA
 
 # `parts` — Declarative Pure-Rust CAD Skill
 
-`parts` compiles single-file `.parts` models into watertight solids, proves calibrated hardware fits, renders headless `wgpu` PNGs, and exports STEP/3MF/STL.
+Compiles `.parts` files to watertight solids, proves calibrated hardware fits, runs v2.0 multi-physics, renders `wgpu` PNGs, and exports STEP/3MF/STL.
 
 ## Hard Rules
 
-1. **Mandatory units (`#UNIT!`):** Every dimension, angle, force, stress, or ratio MUST carry a unit (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`). Bare numbers are dimensionless scalars only and fail `#UNIT!`.
-2. **Named faces only (`#REF!`):** Address geometry by semantic path (`housing.seat`, `bracket.mounts[left]`, `clamp.insert_bore`), never integer face/edge indices. Ambiguous splits raise `#REF!` with candidate names.
-3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM holes shrink (~0.14 mm on PETG / 0.4 mm nozzle). Bores are checked against a dated printer × nozzle × material calibration coupon (`#CAL!` if missing; `#FIT!` if printed gap violates spec).
+1. **Mandatory units (`#UNIT!`):** Every dimension, angle, force, stress, thermal, flow, torque, or frequency value MUST carry a unit (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare numbers are dimensionless scalars only and fail `#UNIT!`.
+2. **Named faces only (`#REF!`):** Address geometry by semantic path (`housing.seat`, `bracket.mounts[left]`, `clamp.insert_bore`), never integer indices.
+3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM holes shrink (~0.14 mm on PETG / 0.4 mm nozzle). Bores are verified against a dated printer × nozzle × material calibration coupon (`#CAL!` if missing; `#FIT!` if gap fails).
 4. **Diagnostics & exit codes:** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`. Exits: `0` pass, `1` proof fail, `2` syntax/usage error. Never weaken `must` rules.
 
 ## `.parts 1` Syntax Cheatsheet
 
 - **Header:** `parts 1`
-- **Params (live sliders; `Keep` edits one token):** `param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Seat Ø"`
-- **Typed `buy` SKUs (exact solid + cutout + tolerance):** `skf/608-2rs` (bearing), `ruthex/rx-m3x5.7` (M3 insert), `ruthex/rx-m2.5x4` (M2.5 insert), `din912/m4x12`, `din912/m3x10`, `din912/m3x20` (SHCS), `din6325/d3x16-steel` (dowel pin).
-- **Imports:** `use board = import("vendor/rpi5.step")` (exact B-rep; STL/3MF flags `#APPROX!`), `use f = import_2d("mount.dxf")`.
+- **Params:** `param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Seat Ø"`
+- **Typed `buy` SKUs:** `skf/608-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`.
+- **Imports:** `use board = import("vendor/rpi5.step")` (B-rep; STL/3MF flags `#APPROX!`), `use f = import_2d("mount.dxf")`.
 
 ```parts
 part housing {
@@ -36,10 +36,7 @@ part housing {
   color "#5fa39c"
   made by print(walls: 4, infill: 40%, supports: false)
 
-  # 2D profiles (+, -, &) piped via |>
   profile = rect(56 mm, 24 mm) + circle(28 mm) - slot(12 mm, 5 mm) |> round(1.5 mm)
-
-  # 3D ops: extrude, revolve, box, cylinder, shell, bore, pocket, chamfer, fillet, pattern, gear, draft, thread, loft
   solid = extrude(profile, 18 mm)
     |> pocket(rect(16 mm, 10 mm), depth: 4 mm) as recess
     |> shell(wall, open: solid.bottom)
@@ -66,28 +63,42 @@ must fit(bearing in housing.seat, gap: 0.04..0.24 mm)
 must wall >= 1.6 mm
 must hold 35 N radial on housing.seat, safety_factor: 2.0
 must printable(housing, overhang_max: 45 deg)
+
+# v2.0 Multi-Physics
+heat 15 W on pcb_soc.die
+fan 4010 on pod_housing.intake, flow: 6.5 cfm
+magnet "N52 6x3" in mag_lid.magnet
+motor "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m
+must keep pcb_soc.die below 75 C
+must keep warp below 0.25 mm
+must resonate above 180 Hz
+must survive drop 1.5 m onto concrete
+must pull 2.0 N on mag_lid.magnet
+must assemble 99.5% across 15..55 C
 ```
 
 ## Agent Verification Loop
 
 ```bash
-parts notes model.parts --json                                   # 1. Human 3D review pins
-parts check model.parts --strict --json                          # 2. Calibrated proofs (exit 1 on fail)
-parts inspect model.parts --json                                 # 3. Faces, bores, bounds, mass
-parts render model.parts --views quad --changes --dfm -o out.png # 4. Visual quad/DFM/diff PNG
-parts diff model.parts --against base.parts --json               # 5. Added=green, removed=red, shifted=amber
-parts build model.parts --format step|3mf|stl|ap242|dxf|cut-pdf|urdf -o out  # 6. Export CAD/CAM
-parts calibrate generate|record|show [-o cal.toml]               # 7. Coupon & dated cal TOML
-parts check model.parts --cal cal.toml --require-exact --json    # 8. Calibrated & exact check
-parts slice model.parts [--infill gyroid|grid] [--cal cal.toml] -o out.gcode  # 9. Native G-code
-parts slice model.parts --support-style tree --seam-style scarf --reinforce-fea --auto-orient # 10. FEA/tree/scarf
-parts try model.parts --test all --fea [--orientation compare] [-o fea.png] # 11. XPBD + H8 FEA
-parts cnc model.parts [--mode 3plus2] [--material al6061] [--json]          # 12. CNC DFM + ISO 286
-parts fit 20 H7/g6 [--hole 20.01] [--shaft 19.99] [--json]                  # 13. ISO 286-1/2 fits
-parts unfold model.parts [--format dxf|pdf|both] [-o out] [--json]          # 14. Sheet DXF + 1:1 PDF
-parts urdf model.parts [-o urdf_dir] [--json]                               # 15. ROS/Isaac URDF
-parts guide|bom|bundle|dispatch|packs <file>                                # 16. Guide, BOM, LAN, SKUs
-parts mcp # MCP: parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold
+parts notes model.parts --json                                             # 3D review pins
+parts check model.parts --strict --json                                    # Calibrated proofs
+parts inspect model.parts --json                                           # Faces, bores, mass
+parts render model.parts --views quad --changes --dfm [--thermal|--flow|--modal] -o out.png
+parts diff model.parts --against base.parts --json                         # Spatial diff
+parts build model.parts --format step|3mf|stl|ap242|dxf|cut-pdf|urdf -o out
+parts calibrate generate|record|show [-o cal.toml]                         # Hole cal TOML
+parts calibrate strength generate|record --xy-n 64 --z-n 28                # XY/Z bend cal
+parts check model.parts --cal cal.toml --require-exact --json
+parts slice model.parts [--infill gyroid|grid] [--pre-warp] [--mouse-ears] --support-style tree --seam-style scarf --reinforce-fea --auto-orient -o out.gcode
+parts try model.parts --test all --fea [--orientation compare] [--toolpath-exact --nonlinear --warp --gradients]
+parts try model.parts --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json
+parts optimize model.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis|--free] --json
+parts cnc model.parts [--mode 3plus2] [--material al6061] --json
+parts fit 20 H7/g6 [--hole 20.01] [--shaft 19.99] --json
+parts unfold model.parts [--format dxf|pdf|both] -o out --json
+parts urdf model.parts -o urdf_dir --json
+parts guide|bom|bundle|dispatch|packs <file>
+parts mcp # 10 tools: parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics
 ```
 
 ## Example (`bracket.parts`)
@@ -97,21 +108,17 @@ parts 1
 param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Bearing seat Ø"
 param pitch  = 48.0 mm  in 36.0..64.0   step 1.0  "Mount pitch"
 param wall   = 4.0 mm   in 2.0..7.0     step 0.5  "Wall"
-
 buy bearing = "skf/608-2rs"
 buy insert  = "ruthex/rx-m3x5.7"
 buy screw   = "din912/m3x10"
 
 part bracket {
   material "PETG"
-  color "#4e8a84"
   made by print(walls: 4, infill: 40%, supports: false)
-
   base   = rect(pitch + 18 mm, 16 mm) |> round(2 mm)
   solid  = extrude(base, 14 mm) |> chamfer(solid.outer_edges, 0.5 mm)
   seat   = bore(bore_d, fit: press(0.04..0.24 mm)) in solid.front
   mounts = pattern(linear, count: 2, pitch: pitch) { seat insert in solid.top }
-
   bed on solid.bottom
   seam away from solid.front
 }

@@ -4630,3 +4630,1501 @@ pub fn build_servo_bracket(params: &ServoBracketParams) -> SceneMesh {
     pb.finish(&mut scene);
     scene.finish()
 }
+
+// ============================================================================
+// SHOWCASE MODEL 6 (v2.0 Flagship): Forced-Air Cooled Robotic Actuator Pod
+// ============================================================================
+
+const COLOR_POD_PA12CF: [f32; 3] = [0.22, 0.24, 0.28];
+const COLOR_POD_LID: [f32; 3] = [0.25, 0.52, 0.58];
+const COLOR_POD_PCB: [f32; 3] = [0.13, 0.44, 0.25];
+const COLOR_POD_DIE: [f32; 3] = [0.16, 0.18, 0.22];
+const COLOR_POD_FAN: [f32; 3] = [0.17, 0.19, 0.23];
+const COLOR_POD_HUB: [f32; 3] = [0.28, 0.31, 0.36];
+const COLOR_POD_MAGNET: [f32; 3] = [0.84, 0.87, 0.91];
+
+const DENSITY_PCB_FR4: f32 = 1.90;
+const DENSITY_FAN_PBT: f32 = 1.35;
+const DENSITY_NDFEB_N52: f32 = 7.50;
+
+/// Parametric engineering dimensions for the 6th flagship v2.0 model:
+/// Forced-Air Cooled Robotic Actuator Pod (PA12-CF housing + 6061-T6 finned heatsink +
+/// 15 W FR4/Si SoC PCB + 4010 axial fan + compliant magnetic quick-access lid + N52 magnet + 4× M3 SHCS).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ActuatorPodParams {
+    pub wall_mm: f32,
+    pub fin_count: u32,
+    pub fin_height_mm: f32,
+    pub fan_cfm: f32,
+    pub magnet_gap_mm: f32,
+    pub flange_t_mm: f32,
+    pub load_torque_nm: f32,
+}
+
+impl Default for ActuatorPodParams {
+    fn default() -> Self {
+        Self {
+            wall_mm: 3.2,
+            fin_count: 6,
+            fin_height_mm: 14.0,
+            fan_cfm: 6.5,
+            magnet_gap_mm: 0.40,
+            flange_t_mm: 4.5,
+            load_torque_nm: 0.45,
+        }
+    }
+}
+
+fn sorted_unique(mut vals: Vec<f32>) -> Vec<f32> {
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let mut out: Vec<f32> = Vec::with_capacity(vals.len());
+    for v in vals {
+        if out.last().is_none_or(|&prev| (v - prev).abs() > 1e-3) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+type Ring2D = Vec<(f32, f32)>;
+
+/// Build CCW perimeter points for the rectangle spanned by sorted `u_nodes` and `v_nodes`,
+/// plus corresponding radially-projected circle points centered at `(cu, cv)` with radius `r`.
+fn rect_and_circle_rings(
+    u_nodes: &[f32],
+    v_nodes: &[f32],
+    cu: f32,
+    cv: f32,
+    r: f32,
+) -> (Ring2D, Ring2D) {
+    let nu = u_nodes.len();
+    let nv = v_nodes.len();
+    let mut outer = Vec::with_capacity(2 * (nu + nv - 2));
+    // Bottom edge: u_nodes[0..nu-1] at v_nodes[0]
+    for &u in &u_nodes[..nu - 1] {
+        outer.push((u, v_nodes[0]));
+    }
+    // Right edge: v_nodes[0..nv-1] at u_nodes[nu-1]
+    for &v in &v_nodes[..nv - 1] {
+        outer.push((u_nodes[nu - 1], v));
+    }
+    // Top edge: u_nodes[nu-1..0] at v_nodes[nv-1]
+    for &u in u_nodes[1..].iter().rev() {
+        outer.push((u, v_nodes[nv - 1]));
+    }
+    // Left edge: v_nodes[nv-1..0] at u_nodes[0]
+    for &v in v_nodes[1..].iter().rev() {
+        outer.push((u_nodes[0], v));
+    }
+
+    let inner: Vec<(f32, f32)> = outer
+        .iter()
+        .map(|&(u, v)| {
+            let ang = (v - cv).atan2(u - cu);
+            (cu + r * ang.cos(), cv + r * ang.sin())
+        })
+        .collect();
+
+    (outer, inner)
+}
+
+/// Emit a flat planar rectangular face with a circular cutout in an arbitrary 3D plane defined by
+/// `map_pt(u, v) -> Vec3`. If `flip` is false, quads are wound CCW in `(u, v)`; if `flip` is true,
+/// winding is reversed.
+#[allow(clippy::too_many_arguments)]
+fn emit_punctured_rect<F>(
+    pb: &mut PartBuilder,
+    face_id: u32,
+    outer: &[(f32, f32)],
+    inner: &[(f32, f32)],
+    flip: bool,
+    map_pt: F,
+) where
+    F: Fn(f32, f32) -> Vec3,
+{
+    let n = outer.len();
+    for k in 0..n {
+        let kn = (k + 1) % n;
+        let o0 = map_pt(outer[k].0, outer[k].1);
+        let o1 = map_pt(outer[kn].0, outer[kn].1);
+        let i1 = map_pt(inner[kn].0, inner[kn].1);
+        let i0 = map_pt(inner[k].0, inner[k].1);
+        if !flip {
+            pb.push_quad_flat(face_id, o0, o1, i1, i0);
+        } else {
+            pb.push_quad_flat(face_id, o0, i0, i1, o1);
+        }
+    }
+}
+
+/// Emit a smooth inward cylindrical bore connecting two coaxial circle rings (`ring_a` -> `ring_b`).
+/// `axis_pt_a` / `axis_pt_b` are the circle centers on each plane (used to orient inward normals).
+#[allow(clippy::too_many_arguments)]
+fn emit_bore_tube<Fa, Fb>(
+    pb: &mut PartBuilder,
+    face_id: u32,
+    ring: &[(f32, f32)],
+    center_uv: (f32, f32),
+    map_a: Fa,
+    map_b: Fb,
+) where
+    Fa: Fn(f32, f32) -> Vec3,
+    Fb: Fn(f32, f32) -> Vec3,
+{
+    let ca = map_a(center_uv.0, center_uv.1);
+    let cb = map_b(center_uv.0, center_uv.1);
+    let n = ring.len();
+    for k in 0..n {
+        let kn = (k + 1) % n;
+        let a0 = map_a(ring[k].0, ring[k].1);
+        let a1 = map_a(ring[kn].0, ring[kn].1);
+        let b1 = map_b(ring[kn].0, ring[kn].1);
+        let b0 = map_b(ring[k].0, ring[k].1);
+        let na0 = ca.sub(a0).normalize();
+        let na1 = ca.sub(a1).normalize();
+        let nb0 = cb.sub(b0).normalize();
+        let nb1 = cb.sub(b1).normalize();
+        let tri_n = a1.sub(a0).cross(b1.sub(a0));
+        if tri_n.dot(na0) >= 0.0 {
+            pb.push_quad_smooth(face_id, a0, a1, b1, b0, na0, na1, nb1, nb0);
+        } else {
+            pb.push_quad_smooth(face_id, a0, b0, b1, a1, na0, nb0, nb1, na1);
+        }
+    }
+}
+
+fn emit_m3_shcs_bolt(
+    scene: &mut SceneBuilder,
+    name: &str,
+    label: &str,
+    bx: f32,
+    by: f32,
+    seat_z: f32,
+) {
+    let mut pb = scene.start_part(
+        name,
+        label,
+        "12.9 Oxide Steel",
+        PartKind::Bought {
+            sku: "din912/m3x10".into(),
+        },
+        COLOR_BOLT_OXIDE,
+        Vec3::new(0.0, 0.0, 24.0),
+        DENSITY_STEEL,
+    );
+    let f_head = pb.add_face(
+        format!("{name}.head"),
+        SurfaceKind::Cylinder {
+            radius: 2.70,
+            axis: Vec3::Z,
+        },
+        COLOR_BOLT_OXIDE,
+        None,
+        DiffTag::Unchanged,
+    );
+    let f_shank = pb.add_face(
+        format!("{name}.shank"),
+        SurfaceKind::Cylinder {
+            radius: 1.46,
+            axis: Vec3::Z,
+        },
+        COLOR_BOLT_OXIDE,
+        None,
+        DiffTag::Unchanged,
+    );
+    let origin = Vec3::new(bx, by, seat_z);
+    // DIN 912 M3×10 SHCS: Ø2.92 mm shank (length 10 mm), Ø5.4 mm × 3.0 mm head with chamfers
+    let prof = [
+        (-10.0, 0.0),
+        (-10.0, 1.24),
+        (-9.75, 1.46),
+        (0.0, 1.46),
+        (0.0, 2.70),
+        (2.75, 2.70),
+        (3.00, 2.45),
+        (3.00, 0.0),
+    ];
+    pb.push_revolved_loop(
+        origin,
+        Vec3::Z,
+        &prof,
+        &[f_shank, f_shank, f_shank, f_head, f_head, f_head, f_head, f_head],
+        &[false, true, true, false, true, true, false, false],
+        32,
+    );
+    pb.finish(scene);
+}
+
+/// Build the 6th flagship v2.0 model: Forced-Air Cooled Robotic Actuator Pod
+/// (`pod_housing`, `al_heatsink`, `pcb_soc`, `intake_fan`, `mag_lid`, `lid_magnet`, + 4× M3 SHCS).
+/// Guaranteed 100% watertight manifold topology and zero BVH volumetric clashes across the full
+/// parametric range.
+pub fn build_actuator_pod(params: &ActuatorPodParams) -> SceneMesh {
+    let wall = params.wall_mm.clamp(2.0, 5.5);
+    let fin_count = params.fin_count.clamp(3, 12) as usize;
+    let fin_height = params.fin_height_mm.clamp(6.0, 18.0);
+    let flange_t = params.flange_t_mm.clamp(2.5, 8.0);
+
+    let half_l = 44.0_f32; // 88 mm overall housing length (X)
+    let half_w = 32.0_f32; // 64 mm overall housing width (Y)
+    let body_h = 38.0_f32; // + 3.8 mm mag_lid + 0.2 mm gap = 42.0 mm total height (Z)
+    let x_in = half_l - wall;
+    let y_in = half_w - wall;
+    let z_floor = wall;
+
+    let intake_r = 14.5_f32; // Ø29 mm circular 4010 intake aperture (clears wall up to 5.5 mm)
+    let intake_cz = 21.5_f32;
+
+    // 4× M3 mounting tabs on ±Y flanks (`x ∈ [-36, -22]` & `[+22, +36]`, `y ∈ [±32, ±43]`)
+    let tab_x_pairs = [(-36.0_f32, -22.0_f32), (22.0_f32, 36.0_f32)];
+    let tab_y_outer = half_w + 11.0; // 43.0 mm
+    let bolt_x = 29.0_f32;
+    let bolt_y = 37.5_f32;
+    let m3_bore_r = 1.70_f32; // Ø3.40 mm vertical M3 clearance bore
+
+    // 4 horizontal exhaust slots on +X wall (`y ∈ [-18, +18]`, 4 × 3 mm tall slots)
+    let slot_y0 = -18.0_f32;
+    let slot_y1 = 18.0_f32;
+    let slot_z_ranges: [(f32, f32); 4] = [(11.0, 14.0), (17.0, 20.0), (23.0, 26.0), (29.0, 32.0)];
+
+    // 4 interior PCB standoffs (`z = z_floor .. 7.6`, supporting PCB at `z = 7.8`)
+    let standoff_top_z = 7.6_f32;
+    let st_x_pairs = [(-24.0_f32, -19.0_f32), (19.0_f32, 24.0_f32)];
+    let st_y_pairs = [(-20.0_f32, -15.0_f32), (15.0_f32, 20.0_f32)];
+
+    let mut scene = SceneBuilder::new("Forced-Air Cooled Robotic Actuator Pod");
+
+    // ------------------------------------------------------------------------
+    // Part 0: PA12-CF Forced-Air Actuator Pod Housing (`pod_housing`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "pod_housing",
+            "PA12-CF Actuator Pod Housing",
+            "PA12-CF",
+            PartKind::Printed,
+            COLOR_POD_PA12CF,
+            Vec3::ZERO,
+            DENSITY_PA12_CF,
+        );
+
+        let f_wall = pb.add_face(
+            "pod_housing.wall",
+            SurfaceKind::Plane,
+            COLOR_POD_PA12CF,
+            Some(wall),
+            DiffTag::Unchanged,
+        );
+        let f_bottom = pb.add_face(
+            "pod_housing.bottom",
+            SurfaceKind::Plane,
+            COLOR_POD_PA12CF,
+            Some(wall),
+            DiffTag::Unchanged,
+        );
+        let f_inner = pb.add_face(
+            "pod_housing.inner",
+            SurfaceKind::Plane,
+            [0.19, 0.21, 0.25],
+            Some(wall),
+            DiffTag::Unchanged,
+        );
+        let f_intake = pb.add_face(
+            "pod_housing.intake",
+            SurfaceKind::Cylinder {
+                radius: intake_r,
+                axis: Vec3::X,
+            },
+            [0.18, 0.20, 0.24],
+            Some(wall),
+            DiffTag::Unchanged,
+        );
+        let f_exhaust = pb.add_face(
+            "pod_housing.exhaust",
+            SurfaceKind::Plane,
+            [0.18, 0.20, 0.24],
+            Some(wall),
+            DiffTag::Unchanged,
+        );
+        let f_flange = pb.add_face(
+            "pod_housing.flange",
+            SurfaceKind::Plane,
+            [0.25, 0.27, 0.31],
+            Some(flange_t),
+            DiffTag::Unchanged,
+        );
+        let f_mount_fl = pb.add_face(
+            "pod_housing.mount[fl]",
+            SurfaceKind::Cylinder {
+                radius: m3_bore_r,
+                axis: Vec3::Z,
+            },
+            [0.25, 0.27, 0.31],
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+        let f_mount_fr = pb.add_face(
+            "pod_housing.mount[fr]",
+            SurfaceKind::Cylinder {
+                radius: m3_bore_r,
+                axis: Vec3::Z,
+            },
+            [0.25, 0.27, 0.31],
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+        let f_mount_rl = pb.add_face(
+            "pod_housing.mount[rl]",
+            SurfaceKind::Cylinder {
+                radius: m3_bore_r,
+                axis: Vec3::Z,
+            },
+            [0.25, 0.27, 0.31],
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+        let f_mount_rr = pb.add_face(
+            "pod_housing.mount[rr]",
+            SurfaceKind::Cylinder {
+                radius: m3_bore_r,
+                axis: Vec3::Z,
+            },
+            [0.25, 0.27, 0.31],
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+
+        // Unified shared Cartesian grids (guaranteed 1:1 edge matching everywhere -> 0 T-junctions!)
+        let x_grid = sorted_unique(vec![
+            -half_l, -x_in, -36.0, -32.5, -29.0, -25.5, -24.0, -22.0, -19.0, 0.0, 19.0, 22.0, 24.0,
+            25.5, 29.0, 32.5, 36.0, x_in, half_l,
+        ]);
+        let y_grid = sorted_unique(vec![
+            -half_w, -y_in, -20.0, -18.0, -15.0, -10.0, 0.0, 10.0, 15.0, 18.0, 20.0, y_in, half_w,
+        ]);
+        let z_grid = sorted_unique(vec![
+            0.0, z_floor, flange_t, 11.0, 14.0, 17.0, 20.0, 23.0, 26.0, 29.0, 32.0, body_h,
+        ]);
+
+        let y_inner_nodes: Vec<f32> = y_grid
+            .iter()
+            .copied()
+            .filter(|&y| y >= -y_in - 1e-3 && y <= y_in + 1e-3)
+            .collect();
+        let z_inner_nodes: Vec<f32> = z_grid
+            .iter()
+            .copied()
+            .filter(|&z| z >= z_floor - 1e-3 && z <= body_h + 1e-3)
+            .collect();
+
+        // 1. Exterior bottom face (`z = 0`, normal `-Z`)
+        for ix in 0..x_grid.len() - 1 {
+            let (x0, x1) = (x_grid[ix], x_grid[ix + 1]);
+            for iy in 0..y_grid.len() - 1 {
+                let (y0, y1) = (y_grid[iy], y_grid[iy + 1]);
+                pb.push_quad_flat(
+                    f_bottom,
+                    Vec3::new(x0, y0, 0.0),
+                    Vec3::new(x0, y1, 0.0),
+                    Vec3::new(x1, y1, 0.0),
+                    Vec3::new(x1, y0, 0.0),
+                );
+            }
+        }
+
+        // 2. Top open rim (`z = body_h`, normal `+Z`, hollow cavity skipped)
+        for ix in 0..x_grid.len() - 1 {
+            let (x0, x1) = (x_grid[ix], x_grid[ix + 1]);
+            let xm = 0.5 * (x0 + x1);
+            for iy in 0..y_grid.len() - 1 {
+                let (y0, y1) = (y_grid[iy], y_grid[iy + 1]);
+                let ym = 0.5 * (y0 + y1);
+                if xm > -x_in && xm < x_in && ym > -y_in && ym < y_in {
+                    continue;
+                }
+                pb.push_quad_flat(
+                    f_wall,
+                    Vec3::new(x0, y0, body_h),
+                    Vec3::new(x1, y0, body_h),
+                    Vec3::new(x1, y1, body_h),
+                    Vec3::new(x0, y1, body_h),
+                );
+            }
+        }
+
+        // 3. Interior cavity floor (`z = z_floor`, normal `+Z`) + 4 integrated PCB standoffs
+        for ix in 0..x_grid.len() - 1 {
+            let (x0, x1) = (x_grid[ix], x_grid[ix + 1]);
+            let xm = 0.5 * (x0 + x1);
+            if xm <= -x_in || xm >= x_in {
+                continue;
+            }
+            for iy in 0..y_grid.len() - 1 {
+                let (y0, y1) = (y_grid[iy], y_grid[iy + 1]);
+                let ym = 0.5 * (y0 + y1);
+                if ym <= -y_in || ym >= y_in {
+                    continue;
+                }
+                let in_st_x = st_x_pairs.iter().any(|&(a, b)| xm > a && xm < b);
+                let in_st_y = st_y_pairs.iter().any(|&(a, b)| ym > a && ym < b);
+                if in_st_x && in_st_y {
+                    // Raised standoff top cap at z = standoff_top_z
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(x0, y0, standoff_top_z),
+                        Vec3::new(x1, y0, standoff_top_z),
+                        Vec3::new(x1, y1, standoff_top_z),
+                        Vec3::new(x0, y1, standoff_top_z),
+                    );
+                } else {
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(x0, y0, z_floor),
+                        Vec3::new(x1, y0, z_floor),
+                        Vec3::new(x1, y1, z_floor),
+                        Vec3::new(x0, y1, z_floor),
+                    );
+                }
+            }
+        }
+        // Standoff vertical perimeter walls connecting `z_floor` to `standoff_top_z`
+        for &(sx0, sx1) in &st_x_pairs {
+            let sub_x: Vec<f32> = x_grid
+                .iter()
+                .copied()
+                .filter(|&x| x >= sx0 - 1e-3 && x <= sx1 + 1e-3)
+                .collect();
+            for &(sy0, sy1) in &st_y_pairs {
+                let sub_y: Vec<f32> = y_grid
+                    .iter()
+                    .copied()
+                    .filter(|&y| y >= sy0 - 1e-3 && y <= sy1 + 1e-3)
+                    .collect();
+                // -Y and +Y walls
+                for ix in 0..sub_x.len() - 1 {
+                    let (a, b) = (sub_x[ix], sub_x[ix + 1]);
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(a, sy0, z_floor),
+                        Vec3::new(b, sy0, z_floor),
+                        Vec3::new(b, sy0, standoff_top_z),
+                        Vec3::new(a, sy0, standoff_top_z),
+                    );
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(a, sy1, z_floor),
+                        Vec3::new(a, sy1, standoff_top_z),
+                        Vec3::new(b, sy1, standoff_top_z),
+                        Vec3::new(b, sy1, z_floor),
+                    );
+                }
+                // -X and +X walls
+                for iy in 0..sub_y.len() - 1 {
+                    let (a, b) = (sub_y[iy], sub_y[iy + 1]);
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(sx0, a, z_floor),
+                        Vec3::new(sx0, a, standoff_top_z),
+                        Vec3::new(sx0, b, standoff_top_z),
+                        Vec3::new(sx0, b, z_floor),
+                    );
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(sx1, a, z_floor),
+                        Vec3::new(sx1, b, z_floor),
+                        Vec3::new(sx1, b, standoff_top_z),
+                        Vec3::new(sx1, a, standoff_top_z),
+                    );
+                }
+            }
+        }
+
+        // 4. Exterior & Interior `±Y` side walls (skipping flange ear openings on `y = ±half_w`)
+        for ix in 0..x_grid.len() - 1 {
+            let (x0, x1) = (x_grid[ix], x_grid[ix + 1]);
+            let xm = 0.5 * (x0 + x1);
+            let in_tab_x = tab_x_pairs.iter().any(|&(a, b)| xm > a && xm < b);
+            for iz in 0..z_grid.len() - 1 {
+                let (z0, z1) = (z_grid[iz], z_grid[iz + 1]);
+                let zm = 0.5 * (z0 + z1);
+                let skip_ext = in_tab_x && zm < flange_t;
+                if !skip_ext {
+                    // Exterior -Y wall (normal -Y)
+                    pb.push_quad_flat(
+                        f_wall,
+                        Vec3::new(x0, -half_w, z0),
+                        Vec3::new(x1, -half_w, z0),
+                        Vec3::new(x1, -half_w, z1),
+                        Vec3::new(x0, -half_w, z1),
+                    );
+                    // Exterior +Y wall (normal +Y)
+                    pb.push_quad_flat(
+                        f_wall,
+                        Vec3::new(x0, half_w, z0),
+                        Vec3::new(x0, half_w, z1),
+                        Vec3::new(x1, half_w, z1),
+                        Vec3::new(x1, half_w, z0),
+                    );
+                }
+                if xm > -x_in && xm < x_in && zm > z_floor {
+                    // Interior -Y wall (normal +Y)
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(x0, -y_in, z0),
+                        Vec3::new(x0, -y_in, z1),
+                        Vec3::new(x1, -y_in, z1),
+                        Vec3::new(x1, -y_in, z0),
+                    );
+                    // Interior +Y wall (normal -Y)
+                    pb.push_quad_flat(
+                        f_inner,
+                        Vec3::new(x0, y_in, z0),
+                        Vec3::new(x1, y_in, z0),
+                        Vec3::new(x1, y_in, z1),
+                        Vec3::new(x0, y_in, z1),
+                    );
+                }
+            }
+        }
+
+        // 5. `-X` Wall with Circular 4010 Fan Intake Bore (`pod_housing.intake`)
+        let (in_outer_yz, in_circle_yz) =
+            rect_and_circle_rings(&y_inner_nodes, &z_inner_nodes, 0.0, intake_cz, intake_r);
+        // Exterior -X punctured center (normal -X: +Y × +Z = +X, so flip = true gives -X!)
+        emit_punctured_rect(&mut pb, f_wall, &in_outer_yz, &in_circle_yz, true, |y, z| {
+            Vec3::new(-half_l, y, z)
+        });
+        // Interior -X punctured center (normal +X: flip = false)
+        emit_punctured_rect(&mut pb, f_inner, &in_outer_yz, &in_circle_yz, false, |y, z| {
+            Vec3::new(-x_in, y, z)
+        });
+        // Smooth cylindrical intake aperture tunnel
+        emit_bore_tube(
+            &mut pb,
+            f_intake,
+            &in_circle_yz,
+            (0.0, intake_cz),
+            |y, z| Vec3::new(-half_l, y, z),
+            |y, z| Vec3::new(-x_in, y, z),
+        );
+        // Exterior -X outer border strips around `[-y_in, +y_in] × [z_floor, body_h]`
+        for iy in 0..y_grid.len() - 1 {
+            let (y0, y1) = (y_grid[iy], y_grid[iy + 1]);
+            let ym = 0.5 * (y0 + y1);
+            for iz in 0..z_grid.len() - 1 {
+                let (z0, z1) = (z_grid[iz], z_grid[iz + 1]);
+                let zm = 0.5 * (z0 + z1);
+                if ym > -y_in && ym < y_in && zm > z_floor {
+                    continue;
+                }
+                pb.push_quad_flat(
+                    f_wall,
+                    Vec3::new(-half_l, y0, z0),
+                    Vec3::new(-half_l, y0, z1),
+                    Vec3::new(-half_l, y1, z1),
+                    Vec3::new(-half_l, y1, z0),
+                );
+            }
+        }
+
+        // 6. `+X` Wall with 4 Slotted Exhaust Vents (`pod_housing.exhaust`)
+        let is_slot_cell = |ym: f32, zm: f32| -> bool {
+            ym > slot_y0
+                && ym < slot_y1
+                && slot_z_ranges.iter().any(|&(za, zb)| zm > za && zm < zb)
+        };
+        for iy in 0..y_grid.len() - 1 {
+            let (y0, y1) = (y_grid[iy], y_grid[iy + 1]);
+            let ym = 0.5 * (y0 + y1);
+            for iz in 0..z_grid.len() - 1 {
+                let (z0, z1) = (z_grid[iz], z_grid[iz + 1]);
+                let zm = 0.5 * (z0 + z1);
+                let slot = is_slot_cell(ym, zm);
+                if !slot {
+                    // Exterior +X wall (normal +X)
+                    pb.push_quad_flat(
+                        f_wall,
+                        Vec3::new(half_l, y0, z0),
+                        Vec3::new(half_l, y1, z0),
+                        Vec3::new(half_l, y1, z1),
+                        Vec3::new(half_l, y0, z1),
+                    );
+                    if ym > -y_in && ym < y_in && zm > z_floor {
+                        // Interior +X wall (normal -X)
+                        pb.push_quad_flat(
+                            f_inner,
+                            Vec3::new(x_in, y0, z0),
+                            Vec3::new(x_in, y0, z1),
+                            Vec3::new(x_in, y1, z1),
+                            Vec3::new(x_in, y1, z0),
+                        );
+                    }
+                }
+            }
+        }
+        // Exhaust slot tunnel walls connecting `x = x_in` to `x = half_l`
+        let slot_y_nodes: Vec<f32> = y_grid
+            .iter()
+            .copied()
+            .filter(|&y| y >= slot_y0 - 1e-3 && y <= slot_y1 + 1e-3)
+            .collect();
+        for &(za, zb) in &slot_z_ranges {
+            let slot_z_nodes: Vec<f32> = z_grid
+                .iter()
+                .copied()
+                .filter(|&z| z >= za - 1e-3 && z <= zb + 1e-3)
+                .collect();
+            // Slot floor (`z = za`, normal `+Z`) & ceiling (`z = zb`, normal `-Z`)
+            for iy in 0..slot_y_nodes.len() - 1 {
+                let (y0, y1) = (slot_y_nodes[iy], slot_y_nodes[iy + 1]);
+                pb.push_quad_flat(
+                    f_exhaust,
+                    Vec3::new(x_in, y0, za),
+                    Vec3::new(half_l, y0, za),
+                    Vec3::new(half_l, y1, za),
+                    Vec3::new(x_in, y1, za),
+                );
+                pb.push_quad_flat(
+                    f_exhaust,
+                    Vec3::new(x_in, y0, zb),
+                    Vec3::new(x_in, y1, zb),
+                    Vec3::new(half_l, y1, zb),
+                    Vec3::new(half_l, y0, zb),
+                );
+            }
+            // Slot left (`y = slot_y0`, normal `+Y`) & right (`y = slot_y1`, normal `-Y`)
+            for iz in 0..slot_z_nodes.len() - 1 {
+                let (z0, z1) = (slot_z_nodes[iz], slot_z_nodes[iz + 1]);
+                pb.push_quad_flat(
+                    f_exhaust,
+                    Vec3::new(x_in, slot_y0, z0),
+                    Vec3::new(x_in, slot_y0, z1),
+                    Vec3::new(half_l, slot_y0, z1),
+                    Vec3::new(half_l, slot_y0, z0),
+                );
+                pb.push_quad_flat(
+                    f_exhaust,
+                    Vec3::new(x_in, slot_y1, z0),
+                    Vec3::new(half_l, slot_y1, z0),
+                    Vec3::new(half_l, slot_y1, z1),
+                    Vec3::new(x_in, slot_y1, z1),
+                );
+            }
+        }
+
+        // 7. 4× M3 Bolted Mounting Flange Tabs (`pod_housing.flange` + `pod_housing.mount[*]`)
+        let z_tab_nodes: Vec<f32> = z_grid
+            .iter()
+            .copied()
+            .filter(|&z| z <= flange_t + 1e-3)
+            .collect();
+        let tab_specs = [
+            (-36.0_f32, -22.0_f32, -tab_y_outer, -half_w, -bolt_x, -bolt_y, false, f_mount_fl),
+            (22.0_f32, 36.0_f32, -tab_y_outer, -half_w, bolt_x, -bolt_y, false, f_mount_fr),
+            (-36.0_f32, -22.0_f32, half_w, tab_y_outer, -bolt_x, bolt_y, true, f_mount_rl),
+            (22.0_f32, 36.0_f32, half_w, tab_y_outer, bolt_x, bolt_y, true, f_mount_rr),
+        ];
+        for (tx0, tx1, ty0, ty1, cx, cy, is_pos_y, f_mount) in tab_specs {
+            let x_tab: Vec<f32> = x_grid
+                .iter()
+                .copied()
+                .filter(|&x| x >= tx0 - 1e-3 && x <= tx1 + 1e-3)
+                .collect();
+            let y_tab = vec![
+                ty0,
+                ty0 + 0.25 * (ty1 - ty0),
+                ty0 + 0.50 * (ty1 - ty0),
+                ty0 + 0.75 * (ty1 - ty0),
+                ty1,
+            ];
+            let (t_outer, t_inner) = rect_and_circle_rings(&x_tab, &y_tab, cx, cy, m3_bore_r);
+            // Top face (`z = flange_t`, normal `+Z`)
+            emit_punctured_rect(&mut pb, f_flange, &t_outer, &t_inner, false, |x, y| {
+                Vec3::new(x, y, flange_t)
+            });
+            // Bottom face (`z = 0`, normal `-Z`)
+            emit_punctured_rect(&mut pb, f_bottom, &t_outer, &t_inner, true, |x, y| {
+                Vec3::new(x, y, 0.0)
+            });
+            // Vertical M3 clearance bore
+            emit_bore_tube(
+                &mut pb,
+                f_mount,
+                &t_inner,
+                (cx, cy),
+                |x, y| Vec3::new(x, y, 0.0),
+                |x, y| Vec3::new(x, y, flange_t),
+            );
+            // Outer Y end wall of tab
+            let y_tip = if is_pos_y { ty1 } else { ty0 };
+            for ix in 0..x_tab.len() - 1 {
+                let (xa, xb) = (x_tab[ix], x_tab[ix + 1]);
+                for iz in 0..z_tab_nodes.len() - 1 {
+                    let (za, zb) = (z_tab_nodes[iz], z_tab_nodes[iz + 1]);
+                    if is_pos_y {
+                        pb.push_quad_flat(
+                            f_flange,
+                            Vec3::new(xa, y_tip, za),
+                            Vec3::new(xa, y_tip, zb),
+                            Vec3::new(xb, y_tip, zb),
+                            Vec3::new(xb, y_tip, za),
+                        );
+                    } else {
+                        pb.push_quad_flat(
+                            f_flange,
+                            Vec3::new(xa, y_tip, za),
+                            Vec3::new(xb, y_tip, za),
+                            Vec3::new(xb, y_tip, zb),
+                            Vec3::new(xa, y_tip, zb),
+                        );
+                    }
+                }
+            }
+            // Left (`x = tx0`, normal `-X`) & Right (`x = tx1`, normal `+X`) vertical side walls
+            for iy in 0..y_tab.len() - 1 {
+                let (ya, yb) = (y_tab[iy], y_tab[iy + 1]);
+                for iz in 0..z_tab_nodes.len() - 1 {
+                    let (za, zb) = (z_tab_nodes[iz], z_tab_nodes[iz + 1]);
+                    pb.push_quad_flat(
+                        f_flange,
+                        Vec3::new(tx0, ya, za),
+                        Vec3::new(tx0, ya, zb),
+                        Vec3::new(tx0, yb, zb),
+                        Vec3::new(tx0, yb, za),
+                    );
+                    pb.push_quad_flat(
+                        f_flange,
+                        Vec3::new(tx1, ya, za),
+                        Vec3::new(tx1, yb, za),
+                        Vec3::new(tx1, yb, zb),
+                        Vec3::new(tx1, ya, zb),
+                    );
+                }
+            }
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 1: CNC 6061-T6 Finned Aluminum Heatsink (`al_heatsink`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "al_heatsink",
+            "CNC 6061-T6 Finned Heatsink",
+            "6061-T6 Aluminum",
+            PartKind::Printed,
+            COLOR_AL_6061_CNC,
+            Vec3::new(0.0, 0.0, 16.0),
+            DENSITY_AL_6061,
+        );
+        let f_base = pb.add_face(
+            "al_heatsink.base",
+            SurfaceKind::Plane,
+            COLOR_AL_6061_CNC,
+            Some(3.0),
+            DiffTag::Unchanged,
+        );
+        let f_fins = pb.add_face(
+            "al_heatsink.fins",
+            SurfaceKind::Plane,
+            [0.82, 0.85, 0.90],
+            Some(1.4),
+            DiffTag::Unchanged,
+        );
+
+        let hs_hx = 20.0_f32;
+        let hs_hy = 20.0_f32;
+        let z_bot = 12.2_f32;
+        let z_base_top = 15.2_f32;
+        let z_fin_top = z_base_top + fin_height;
+        let fin_t = (24.0 / (fin_count as f32 * 2.0 - 1.0)).clamp(1.2, 2.2);
+
+        // Evenly distribute `fin_count` fins across `[-hs_hy, +hs_hy]`
+        let span_y = 2.0 * hs_hy;
+        let gap_y = (span_y - fin_count as f32 * fin_t) / (fin_count as f32 - 1.0).max(1.0);
+        let mut hs_y = Vec::with_capacity(fin_count * 2);
+        let mut is_fin_strip = Vec::with_capacity(fin_count * 2 - 1);
+        for k in 0..fin_count {
+            let y0 = -hs_hy + k as f32 * (fin_t + gap_y);
+            let y1 = if k + 1 == fin_count { hs_hy } else { y0 + fin_t };
+            if k == 0 {
+                hs_y.push(y0);
+            }
+            hs_y.push(y1);
+            is_fin_strip.push(true);
+            if k + 1 < fin_count {
+                let next_y0 = -hs_hy + (k + 1) as f32 * (fin_t + gap_y);
+                hs_y.push(next_y0);
+                is_fin_strip.push(false);
+            }
+        }
+
+        // Bottom (`z_bot`, normal `-Z`) & ±X base end walls (`z_bot..z_base_top`)
+        for iy in 0..hs_y.len() - 1 {
+            let (y0, y1) = (hs_y[iy], hs_y[iy + 1]);
+            pb.push_quad_flat(
+                f_base,
+                Vec3::new(-hs_hx, y0, z_bot),
+                Vec3::new(-hs_hx, y1, z_bot),
+                Vec3::new(hs_hx, y1, z_bot),
+                Vec3::new(hs_hx, y0, z_bot),
+            );
+            pb.push_quad_flat(
+                f_base,
+                Vec3::new(-hs_hx, y0, z_bot),
+                Vec3::new(-hs_hx, y0, z_base_top),
+                Vec3::new(-hs_hx, y1, z_base_top),
+                Vec3::new(-hs_hx, y1, z_bot),
+            );
+            pb.push_quad_flat(
+                f_base,
+                Vec3::new(hs_hx, y0, z_bot),
+                Vec3::new(hs_hx, y1, z_bot),
+                Vec3::new(hs_hx, y1, z_base_top),
+                Vec3::new(hs_hx, y0, z_base_top),
+            );
+            if is_fin_strip[iy] {
+                // Fin extruded from z_base_top to z_fin_top
+                pb.push_quad_flat(
+                    f_fins,
+                    Vec3::new(-hs_hx, y0, z_fin_top),
+                    Vec3::new(hs_hx, y0, z_fin_top),
+                    Vec3::new(hs_hx, y1, z_fin_top),
+                    Vec3::new(-hs_hx, y1, z_fin_top),
+                );
+                // Fin ±Y flanks
+                pb.push_quad_flat(
+                    f_fins,
+                    Vec3::new(-hs_hx, y0, z_base_top),
+                    Vec3::new(hs_hx, y0, z_base_top),
+                    Vec3::new(hs_hx, y0, z_fin_top),
+                    Vec3::new(-hs_hx, y0, z_fin_top),
+                );
+                pb.push_quad_flat(
+                    f_fins,
+                    Vec3::new(-hs_hx, y1, z_base_top),
+                    Vec3::new(-hs_hx, y1, z_fin_top),
+                    Vec3::new(hs_hx, y1, z_fin_top),
+                    Vec3::new(hs_hx, y1, z_base_top),
+                );
+                // Fin ±X end caps
+                pb.push_quad_flat(
+                    f_fins,
+                    Vec3::new(-hs_hx, y0, z_base_top),
+                    Vec3::new(-hs_hx, y0, z_fin_top),
+                    Vec3::new(-hs_hx, y1, z_fin_top),
+                    Vec3::new(-hs_hx, y1, z_base_top),
+                );
+                pb.push_quad_flat(
+                    f_fins,
+                    Vec3::new(hs_hx, y0, z_base_top),
+                    Vec3::new(hs_hx, y1, z_base_top),
+                    Vec3::new(hs_hx, y1, z_fin_top),
+                    Vec3::new(hs_hx, y0, z_fin_top),
+                );
+            } else {
+                // Base channel floor between fins
+                pb.push_quad_flat(
+                    f_base,
+                    Vec3::new(-hs_hx, y0, z_base_top),
+                    Vec3::new(hs_hx, y0, z_base_top),
+                    Vec3::new(hs_hx, y1, z_base_top),
+                    Vec3::new(-hs_hx, y1, z_base_top),
+                );
+            }
+        }
+        // Outer ±Y base plate walls (`z_bot..z_base_top`)
+        pb.push_quad_flat(
+            f_base,
+            Vec3::new(-hs_hx, -hs_hy, z_bot),
+            Vec3::new(hs_hx, -hs_hy, z_bot),
+            Vec3::new(hs_hx, -hs_hy, z_base_top),
+            Vec3::new(-hs_hx, -hs_hy, z_base_top),
+        );
+        pb.push_quad_flat(
+            f_base,
+            Vec3::new(-hs_hx, hs_hy, z_bot),
+            Vec3::new(-hs_hx, hs_hy, z_base_top),
+            Vec3::new(hs_hx, hs_hy, z_base_top),
+            Vec3::new(hs_hx, hs_hy, z_bot),
+        );
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 2: Internal FR4 Electronics PCB + 15 W SoC Die (`pcb_soc`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "pcb_soc",
+            "Actuator Control PCB + 15W SoC",
+            "FR4 PCB / Silicon",
+            PartKind::Printed,
+            COLOR_POD_PCB,
+            Vec3::new(0.0, 0.0, 8.0),
+            DENSITY_PCB_FR4,
+        );
+        let f_board = pb.add_face(
+            "pcb_soc.board",
+            SurfaceKind::Plane,
+            COLOR_POD_PCB,
+            Some(1.6),
+            DiffTag::Unchanged,
+        );
+        let f_die = pb.add_face(
+            "pcb_soc.die",
+            SurfaceKind::Plane,
+            COLOR_POD_DIE,
+            Some(2.6),
+            DiffTag::Unchanged,
+        );
+
+        let px = [-26.0_f32, -7.5, 7.5, 26.0];
+        let py = [-22.0_f32, -7.5, 7.5, 22.0];
+        let z0 = 7.8_f32;
+        let z1 = 9.4_f32;
+        let z_die = 12.0_f32;
+
+        // PCB bottom & top (with center cell extruded up to 15×15 mm SoC die!)
+        for ix in 0..3 {
+            for iy in 0..3 {
+                let (xa, xb) = (px[ix], px[ix + 1]);
+                let (ya, yb) = (py[iy], py[iy + 1]);
+                pb.push_quad_flat(
+                    f_board,
+                    Vec3::new(xa, ya, z0),
+                    Vec3::new(xa, yb, z0),
+                    Vec3::new(xb, yb, z0),
+                    Vec3::new(xb, ya, z0),
+                );
+                if ix == 1 && iy == 1 {
+                    // SoC die top + 4 side walls
+                    pb.push_quad_flat(
+                        f_die,
+                        Vec3::new(xa, ya, z_die),
+                        Vec3::new(xb, ya, z_die),
+                        Vec3::new(xb, yb, z_die),
+                        Vec3::new(xa, yb, z_die),
+                    );
+                    pb.push_quad_flat(
+                        f_die,
+                        Vec3::new(xa, ya, z1),
+                        Vec3::new(xb, ya, z1),
+                        Vec3::new(xb, ya, z_die),
+                        Vec3::new(xa, ya, z_die),
+                    );
+                    pb.push_quad_flat(
+                        f_die,
+                        Vec3::new(xa, yb, z1),
+                        Vec3::new(xa, yb, z_die),
+                        Vec3::new(xb, yb, z_die),
+                        Vec3::new(xb, yb, z1),
+                    );
+                    pb.push_quad_flat(
+                        f_die,
+                        Vec3::new(xa, ya, z1),
+                        Vec3::new(xa, ya, z_die),
+                        Vec3::new(xa, yb, z_die),
+                        Vec3::new(xa, yb, z1),
+                    );
+                    pb.push_quad_flat(
+                        f_die,
+                        Vec3::new(xb, ya, z1),
+                        Vec3::new(xb, yb, z1),
+                        Vec3::new(xb, yb, z_die),
+                        Vec3::new(xb, ya, z_die),
+                    );
+                } else {
+                    pb.push_quad_flat(
+                        f_board,
+                        Vec3::new(xa, ya, z1),
+                        Vec3::new(xb, ya, z1),
+                        Vec3::new(xb, yb, z1),
+                        Vec3::new(xa, yb, z1),
+                    );
+                }
+            }
+        }
+        // PCB outer perimeter sides
+        for ix in 0..3 {
+            let (xa, xb) = (px[ix], px[ix + 1]);
+            pb.push_quad_flat(
+                f_board,
+                Vec3::new(xa, py[0], z0),
+                Vec3::new(xb, py[0], z0),
+                Vec3::new(xb, py[0], z1),
+                Vec3::new(xa, py[0], z1),
+            );
+            pb.push_quad_flat(
+                f_board,
+                Vec3::new(xa, py[3], z0),
+                Vec3::new(xa, py[3], z1),
+                Vec3::new(xb, py[3], z1),
+                Vec3::new(xb, py[3], z0),
+            );
+        }
+        for iy in 0..3 {
+            let (ya, yb) = (py[iy], py[iy + 1]);
+            pb.push_quad_flat(
+                f_board,
+                Vec3::new(px[0], ya, z0),
+                Vec3::new(px[0], ya, z1),
+                Vec3::new(px[0], yb, z1),
+                Vec3::new(px[0], yb, z0),
+            );
+            pb.push_quad_flat(
+                f_board,
+                Vec3::new(px[3], ya, z0),
+                Vec3::new(px[3], yb, z0),
+                Vec3::new(px[3], yb, z1),
+                Vec3::new(px[3], ya, z1),
+            );
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 3: Bought 4010 Axial Cooling Fan (`intake_fan`, SKU `"sunon/mf40101v1"`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "intake_fan",
+            "Sunon 4010 Axial Cooling Fan",
+            "PBT Glass-Filled",
+            PartKind::Bought {
+                sku: "sunon/mf40101v1".into(),
+            },
+            COLOR_POD_FAN,
+            Vec3::new(-28.0, 0.0, 0.0),
+            DENSITY_FAN_PBT,
+        );
+        let f_shroud = pb.add_face(
+            "intake_fan.shroud",
+            SurfaceKind::Plane,
+            COLOR_POD_FAN,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_bore = pb.add_face(
+            "intake_fan.bore",
+            SurfaceKind::Cylinder {
+                radius: 17.0,
+                axis: Vec3::X,
+            },
+            COLOR_POD_FAN,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_hub = pb.add_face(
+            "intake_fan.hub",
+            SurfaceKind::Cylinder {
+                radius: 7.5,
+                axis: Vec3::X,
+            },
+            COLOR_POD_HUB,
+            None,
+            DiffTag::Unchanged,
+        );
+
+        let fx0 = -half_l - 10.15; // -54.15 mm
+        let fx1 = -half_l - 0.15; // -44.15 mm (0.15 mm clearance from pod_housing)
+        let fy_nodes: Vec<f32> = (0..=8).map(|i| -20.0 + 5.0 * i as f32).collect();
+        let fz_nodes: Vec<f32> = (0..=8).map(|i| 1.5 + 5.0 * i as f32).collect();
+        let (fo, fi) = rect_and_circle_rings(&fy_nodes, &fz_nodes, 0.0, intake_cz, 17.0);
+
+        emit_punctured_rect(&mut pb, f_shroud, &fo, &fi, true, |y, z| Vec3::new(fx0, y, z));
+        emit_punctured_rect(&mut pb, f_shroud, &fo, &fi, false, |y, z| Vec3::new(fx1, y, z));
+        emit_bore_tube(
+            &mut pb,
+            f_bore,
+            &fi,
+            (0.0, intake_cz),
+            |y, z| Vec3::new(fx0, y, z),
+            |y, z| Vec3::new(fx1, y, z),
+        );
+        // Fan outer square shroud walls
+        for iy in 0..fy_nodes.len() - 1 {
+            let (ya, yb) = (fy_nodes[iy], fy_nodes[iy + 1]);
+            // Bottom (z = 1.5, normal -Z) & Top (z = 41.5, normal +Z)
+            pb.push_quad_flat(
+                f_shroud,
+                Vec3::new(fx0, ya, 1.5),
+                Vec3::new(fx0, yb, 1.5),
+                Vec3::new(fx1, yb, 1.5),
+                Vec3::new(fx1, ya, 1.5),
+            );
+            pb.push_quad_flat(
+                f_shroud,
+                Vec3::new(fx0, ya, 41.5),
+                Vec3::new(fx1, ya, 41.5),
+                Vec3::new(fx1, yb, 41.5),
+                Vec3::new(fx0, yb, 41.5),
+            );
+        }
+        for iz in 0..fz_nodes.len() - 1 {
+            let (za, zb) = (fz_nodes[iz], fz_nodes[iz + 1]);
+            // -Y & +Y outer walls
+            pb.push_quad_flat(
+                f_shroud,
+                Vec3::new(fx0, -20.0, za),
+                Vec3::new(fx1, -20.0, za),
+                Vec3::new(fx1, -20.0, zb),
+                Vec3::new(fx0, -20.0, zb),
+            );
+            pb.push_quad_flat(
+                f_shroud,
+                Vec3::new(fx0, 20.0, za),
+                Vec3::new(fx0, 20.0, zb),
+                Vec3::new(fx1, 20.0, zb),
+                Vec3::new(fx1, 20.0, za),
+            );
+        }
+        // Central brushless motor rotor hub
+        let hub_prof = [(-4.2, 0.0), (-4.2, 7.5), (4.2, 7.5), (4.2, 0.0)];
+        pb.push_revolved_loop(
+            Vec3::new(0.5 * (fx0 + fx1), 0.0, intake_cz),
+            Vec3::X,
+            &hub_prof,
+            &[f_hub; 4],
+            &[false, true, false, false],
+            32,
+        );
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 4: Magnetic Quick-Access Inspection Lid (`mag_lid`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "mag_lid",
+            "PA12-CF Magnetic Inspection Lid",
+            "PA12-CF",
+            PartKind::Printed,
+            COLOR_POD_LID,
+            Vec3::new(0.0, 0.0, 26.0),
+            DENSITY_PA12_CF,
+        );
+        let f_top = pb.add_face(
+            "mag_lid.top",
+            SurfaceKind::Plane,
+            COLOR_POD_LID,
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+        let f_bottom = pb.add_face(
+            "mag_lid.bottom",
+            SurfaceKind::Plane,
+            COLOR_POD_LID,
+            Some(2.0),
+            DiffTag::Unchanged,
+        );
+        let f_side = pb.add_face(
+            "mag_lid.side",
+            SurfaceKind::Plane,
+            COLOR_POD_LID,
+            Some(3.8),
+            DiffTag::Unchanged,
+        );
+        let f_snap = pb.add_face(
+            "mag_lid.snap_lip",
+            SurfaceKind::Plane,
+            [0.21, 0.45, 0.51],
+            Some(2.6),
+            DiffTag::Unchanged,
+        );
+        let mag_r = 3.12_f32; // Ø6.24 mm drawn press pocket for Ø6×3 mm N52 magnet
+        let f_mag_pocket = pb.add_face(
+            "mag_lid.magnet",
+            SurfaceKind::Cylinder {
+                radius: mag_r,
+                axis: Vec3::Z,
+            },
+            [0.20, 0.43, 0.49],
+            Some(2.0),
+            DiffTag::Unchanged,
+        );
+
+        let z_lid_bot = body_h + 0.20; // 38.20 mm
+        let z_lid_top = body_h + 4.00; // 42.00 mm
+        let z_mag_floor = z_lid_top - 3.15; // 38.85 mm
+        let z_boss_bot = z_lid_bot - 1.40; // 36.80 mm (gives 2.05 mm solid floor under magnet!)
+        let z_snap_bot = z_lid_bot - 4.80; // 33.40 mm
+
+        let mag_cx = -31.0_f32;
+        let mag_cy = 0.0_f32;
+        let lx = sorted_unique(vec![
+            -half_l, -37.0, -34.0, -31.0, -28.0, -25.0, 33.0, 35.6, half_l,
+        ]);
+        let ly = sorted_unique(vec![-half_w, -8.0, -6.0, -3.0, 0.0, 3.0, 6.0, 8.0, half_w]);
+
+        let mag_x_nodes: Vec<f32> = lx
+            .iter()
+            .copied()
+            .filter(|x| (-37.0 - 1e-3..=-25.0 + 1e-3).contains(x))
+            .collect();
+        let mag_y_nodes: Vec<f32> = ly
+            .iter()
+            .copied()
+            .filter(|y| (-6.0 - 1e-3..=6.0 + 1e-3).contains(y))
+            .collect();
+        let (mo, mi) = rect_and_circle_rings(&mag_x_nodes, &mag_y_nodes, mag_cx, mag_cy, mag_r);
+
+        // Top face around magnet pocket + punctured pocket surround
+        for ix in 0..lx.len() - 1 {
+            let (xa, xb) = (lx[ix], lx[ix + 1]);
+            let xm = 0.5 * (xa + xb);
+            for iy in 0..ly.len() - 1 {
+                let (ya, yb) = (ly[iy], ly[iy + 1]);
+                let ym = 0.5 * (ya + yb);
+                let in_mag_zone = xm > -37.0 && xm < -25.0 && ym > -6.0 && ym < 6.0;
+                if !in_mag_zone {
+                    pb.push_quad_flat(
+                        f_top,
+                        Vec3::new(xa, ya, z_lid_top),
+                        Vec3::new(xb, ya, z_lid_top),
+                        Vec3::new(xb, yb, z_lid_top),
+                        Vec3::new(xa, yb, z_lid_top),
+                    );
+                }
+                let in_snap_zone = xm > 33.0 && xm < 35.6 && ym > -8.0 && ym < 8.0;
+                if in_mag_zone {
+                    // Magnet boss bottom cap at z_boss_bot
+                    pb.push_quad_flat(
+                        f_bottom,
+                        Vec3::new(xa, ya, z_boss_bot),
+                        Vec3::new(xa, yb, z_boss_bot),
+                        Vec3::new(xb, yb, z_boss_bot),
+                        Vec3::new(xb, ya, z_boss_bot),
+                    );
+                } else if in_snap_zone {
+                    // Compliant snap-fit tongue bottom tip at z_snap_bot
+                    pb.push_quad_flat(
+                        f_snap,
+                        Vec3::new(xa, ya, z_snap_bot),
+                        Vec3::new(xa, yb, z_snap_bot),
+                        Vec3::new(xb, yb, z_snap_bot),
+                        Vec3::new(xb, ya, z_snap_bot),
+                    );
+                } else {
+                    pb.push_quad_flat(
+                        f_bottom,
+                        Vec3::new(xa, ya, z_lid_bot),
+                        Vec3::new(xa, yb, z_lid_bot),
+                        Vec3::new(xb, yb, z_lid_bot),
+                        Vec3::new(xb, ya, z_lid_bot),
+                    );
+                }
+            }
+        }
+        // Punctured magnet top ring + cylindrical recess + pocket floor
+        emit_punctured_rect(&mut pb, f_top, &mo, &mi, false, |x, y| {
+            Vec3::new(x, y, z_lid_top)
+        });
+        emit_bore_tube(
+            &mut pb,
+            f_mag_pocket,
+            &mi,
+            (mag_cx, mag_cy),
+            |x, y| Vec3::new(x, y, z_mag_floor),
+            |x, y| Vec3::new(x, y, z_lid_top),
+        );
+        let floor_c = Vec3::new(mag_cx, mag_cy, z_mag_floor);
+        for k in 0..mi.len() {
+            let kn = (k + 1) % mi.len();
+            pb.push_tri_flat(
+                f_mag_pocket,
+                floor_c,
+                Vec3::new(mi[k].0, mi[k].1, z_mag_floor),
+                Vec3::new(mi[kn].0, mi[kn].1, z_mag_floor),
+            );
+        }
+
+        // Magnet boss vertical walls (`z_boss_bot..z_lid_bot`)
+        for ix in 0..mag_x_nodes.len() - 1 {
+            let (xa, xb) = (mag_x_nodes[ix], mag_x_nodes[ix + 1]);
+            pb.push_quad_flat(
+                f_bottom,
+                Vec3::new(xa, -6.0, z_boss_bot),
+                Vec3::new(xb, -6.0, z_boss_bot),
+                Vec3::new(xb, -6.0, z_lid_bot),
+                Vec3::new(xa, -6.0, z_lid_bot),
+            );
+            pb.push_quad_flat(
+                f_bottom,
+                Vec3::new(xa, 6.0, z_boss_bot),
+                Vec3::new(xa, 6.0, z_lid_bot),
+                Vec3::new(xb, 6.0, z_lid_bot),
+                Vec3::new(xb, 6.0, z_boss_bot),
+            );
+        }
+        for iy in 0..mag_y_nodes.len() - 1 {
+            let (ya, yb) = (mag_y_nodes[iy], mag_y_nodes[iy + 1]);
+            pb.push_quad_flat(
+                f_bottom,
+                Vec3::new(-37.0, ya, z_boss_bot),
+                Vec3::new(-37.0, ya, z_lid_bot),
+                Vec3::new(-37.0, yb, z_lid_bot),
+                Vec3::new(-37.0, yb, z_boss_bot),
+            );
+            pb.push_quad_flat(
+                f_bottom,
+                Vec3::new(-25.0, ya, z_boss_bot),
+                Vec3::new(-25.0, yb, z_boss_bot),
+                Vec3::new(-25.0, yb, z_lid_bot),
+                Vec3::new(-25.0, ya, z_lid_bot),
+            );
+        }
+
+        // Compliant snap-fit tongue vertical walls (`z_snap_bot..z_lid_bot`)
+        let snap_y_nodes: Vec<f32> = ly
+            .iter()
+            .copied()
+            .filter(|y| (-8.0 - 1e-3..=8.0 + 1e-3).contains(y))
+            .collect();
+        pb.push_quad_flat(
+            f_snap,
+            Vec3::new(33.0, -8.0, z_snap_bot),
+            Vec3::new(35.6, -8.0, z_snap_bot),
+            Vec3::new(35.6, -8.0, z_lid_bot),
+            Vec3::new(33.0, -8.0, z_lid_bot),
+        );
+        pb.push_quad_flat(
+            f_snap,
+            Vec3::new(33.0, 8.0, z_snap_bot),
+            Vec3::new(33.0, 8.0, z_lid_bot),
+            Vec3::new(35.6, 8.0, z_lid_bot),
+            Vec3::new(35.6, 8.0, z_snap_bot),
+        );
+        for iy in 0..snap_y_nodes.len() - 1 {
+            let (ya, yb) = (snap_y_nodes[iy], snap_y_nodes[iy + 1]);
+            pb.push_quad_flat(
+                f_snap,
+                Vec3::new(33.0, ya, z_snap_bot),
+                Vec3::new(33.0, ya, z_lid_bot),
+                Vec3::new(33.0, yb, z_lid_bot),
+                Vec3::new(33.0, yb, z_snap_bot),
+            );
+            pb.push_quad_flat(
+                f_snap,
+                Vec3::new(35.6, ya, z_snap_bot),
+                Vec3::new(35.6, yb, z_snap_bot),
+                Vec3::new(35.6, yb, z_lid_bot),
+                Vec3::new(35.6, ya, z_lid_bot),
+            );
+        }
+
+        // Lid outer perimeter walls (`z_lid_bot..z_lid_top`)
+        for ix in 0..lx.len() - 1 {
+            let (xa, xb) = (lx[ix], lx[ix + 1]);
+            pb.push_quad_flat(
+                f_side,
+                Vec3::new(xa, -half_w, z_lid_bot),
+                Vec3::new(xb, -half_w, z_lid_bot),
+                Vec3::new(xb, -half_w, z_lid_top),
+                Vec3::new(xa, -half_w, z_lid_top),
+            );
+            pb.push_quad_flat(
+                f_side,
+                Vec3::new(xa, half_w, z_lid_bot),
+                Vec3::new(xa, half_w, z_lid_top),
+                Vec3::new(xb, half_w, z_lid_top),
+                Vec3::new(xb, half_w, z_lid_bot),
+            );
+        }
+        for iy in 0..ly.len() - 1 {
+            let (ya, yb) = (ly[iy], ly[iy + 1]);
+            pb.push_quad_flat(
+                f_side,
+                Vec3::new(-half_l, ya, z_lid_bot),
+                Vec3::new(-half_l, ya, z_lid_top),
+                Vec3::new(-half_l, yb, z_lid_top),
+                Vec3::new(-half_l, yb, z_lid_bot),
+            );
+            pb.push_quad_flat(
+                f_side,
+                Vec3::new(half_l, ya, z_lid_bot),
+                Vec3::new(half_l, yb, z_lid_bot),
+                Vec3::new(half_l, yb, z_lid_top),
+                Vec3::new(half_l, ya, z_lid_top),
+            );
+        }
+
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 5: Bought N52 Ø6×3 mm Neodymium Disc Magnet (`lid_magnet`, SKU `"kj/d42-n52"`)
+    // ------------------------------------------------------------------------
+    {
+        let mut pb = scene.start_part(
+            "lid_magnet",
+            "K&J N52 Ø6×3 mm Neodymium Magnet",
+            "NdFeB N52 (NiCuNi)",
+            PartKind::Bought {
+                sku: "kj/d42-n52".into(),
+            },
+            COLOR_POD_MAGNET,
+            Vec3::new(0.0, 0.0, 34.0),
+            DENSITY_NDFEB_N52,
+        );
+        let f_outer = pb.add_face(
+            "lid_magnet.outer",
+            SurfaceKind::Cylinder {
+                radius: 2.98,
+                axis: Vec3::Z,
+            },
+            COLOR_POD_MAGNET,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_pole_top = pb.add_face(
+            "lid_magnet.pole_top",
+            SurfaceKind::Plane,
+            COLOR_POD_MAGNET,
+            None,
+            DiffTag::Unchanged,
+        );
+        let f_pole_bot = pb.add_face(
+            "lid_magnet.pole_bottom",
+            SurfaceKind::Plane,
+            COLOR_POD_MAGNET,
+            None,
+            DiffTag::Unchanged,
+        );
+        let mag_z0 = body_h + 4.00 - 3.05; // 38.95 mm (0.10 mm above pocket floor 38.85 mm)
+        let mag_prof = [
+            (0.0, 0.0),
+            (0.0, 2.80),
+            (0.18, 2.98),
+            (2.82, 2.98),
+            (3.00, 2.80),
+            (3.00, 0.0),
+        ];
+        pb.push_revolved_loop(
+            Vec3::new(-31.0, 0.0, mag_z0),
+            Vec3::Z,
+            &mag_prof,
+            &[f_pole_bot, f_outer, f_outer, f_outer, f_pole_top, f_pole_top],
+            &[false, true, true, true, false, false],
+            32,
+        );
+        pb.finish(&mut scene);
+    }
+
+    // ------------------------------------------------------------------------
+    // Parts 6..9: 4× DIN 912 M3×10 Socket Head Cap Screws on Mounting Flange
+    // ------------------------------------------------------------------------
+    let bolt_seat_z = flange_t + 0.08;
+    emit_m3_shcs_bolt(&mut scene, "bolt_fl", "M3×10 SHCS (Front-Left)", -bolt_x, -bolt_y, bolt_seat_z);
+    emit_m3_shcs_bolt(&mut scene, "bolt_fr", "M3×10 SHCS (Front-Right)", bolt_x, -bolt_y, bolt_seat_z);
+    emit_m3_shcs_bolt(&mut scene, "bolt_rl", "M3×10 SHCS (Rear-Left)", -bolt_x, bolt_y, bolt_seat_z);
+    emit_m3_shcs_bolt(&mut scene, "bolt_rr", "M3×10 SHCS (Rear-Right)", bolt_x, bolt_y, bolt_seat_z);
+
+    scene.finish()
+}

@@ -26,7 +26,7 @@ pub use brep::{
     FaceLineage, FaceLoop, PmiKind, RefError, StepPmiAnnotation, TopologyReport,
     adaptive_circle_segments,
 };
-pub use models::ServoBracketParams;
+pub use models::{ActuatorPodParams, ServoBracketParams};
 pub use nurbs::{
     IntersectionCurve, NurbsCurve, NurbsSurface, RadiusLaw, SurfaceCurvature, TrimLoop2D,
     TrimmedNurbsFace, VariableFilletPatch, Vec3d, corner_blend_patch, intersect_surfaces,
@@ -634,6 +634,10 @@ pub fn build_servo_bracket_ap242(
     Vec<StepStyleColor>,
 ) {
     models::build_servo_bracket_ap242(params)
+}
+
+pub fn build_actuator_pod(params: &ActuatorPodParams) -> SceneMesh {
+    models::build_actuator_pod(params)
 }
 
 pub fn load_external_cad(path: &Path) -> Result<SceneMesh, String> {
@@ -1245,6 +1249,65 @@ END-ISO-10303-21;
         assert!(
             reimported.watertight,
             "reimported STEP geared latch must stay watertight"
+        );
+    }
+
+    #[test]
+    fn actuator_pod_is_watertight_clash_free_with_named_faces_across_params() {
+        let def = ActuatorPodParams::default();
+        let mesh = build_actuator_pod(&def);
+        assert_eq!(mesh.parts.len(), 10);
+        for p in &mesh.parts {
+            assert!(
+                p.watertight,
+                "actuator pod part '{}' must be watertight (vol={})",
+                p.name, p.volume_mm3
+            );
+            assert!(p.volume_mm3 > 10.0, "part '{}' volume too small", p.name);
+        }
+        assert!(mesh.watertight, "entire actuator pod must be watertight");
+        let clashes = check_part_interference(&mesh);
+        assert!(
+            clashes.is_empty(),
+            "actuator pod must have 0 BVH clashes, found: {clashes:?}"
+        );
+        for path in [
+            "pod_housing.intake",
+            "pod_housing.exhaust",
+            "pod_housing.flange",
+            "pod_housing.wall",
+            "pod_housing.mount[fl]",
+            "al_heatsink.fins",
+            "al_heatsink.base",
+            "pcb_soc.die",
+            "intake_fan.shroud",
+            "intake_fan.hub",
+            "mag_lid.top",
+            "mag_lid.snap_lip",
+            "mag_lid.magnet",
+            "lid_magnet.outer",
+            "bolt_fl.head",
+        ] {
+            let f = mesh
+                .face_by_path(path)
+                .unwrap_or_else(|| panic!("missing actuator pod face '{path}'"));
+            assert!(f.area_mm2 > 0.1, "face '{path}' has zero area");
+        }
+
+        // Sweep parameter extremes (thick wall, tall 12 fins, thick flange)
+        let extreme = ActuatorPodParams {
+            wall_mm: 5.5,
+            fin_count: 12,
+            fin_height_mm: 18.0,
+            flange_t_mm: 8.0,
+            ..def
+        };
+        let em = build_actuator_pod(&extreme);
+        assert!(em.watertight, "extreme actuator pod must remain watertight");
+        let eclashes = check_part_interference(&em);
+        assert!(
+            eclashes.is_empty(),
+            "extreme actuator pod must have 0 BVH clashes, found: {eclashes:?}"
         );
     }
 }

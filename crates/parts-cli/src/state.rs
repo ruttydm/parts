@@ -1,3 +1,4 @@
+use crate::multiphysics;
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::{
     AssemblyGuide, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
@@ -9,12 +10,17 @@ use parts_geom::{
 };
 use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{
-    CalibrationProfile, CncDfmConfig, CncDfmReport, CncMachineMode, CncMaterial, ProofReport,
+    CalibrationProfile, CncDfmConfig, CncDfmReport, CncMachineMode, CncMaterial, MonteCarloReport,
+    ProofReport, Severity,
 };
 use parts_sim::{
-    DeclaredLoadVerdict, FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs,
-    SimReport, TryItSuiteReport,
+    ChtReport, DeclaredLoadVerdict, DropTestReport, FeaConfig, FeaResult, FilamentKind,
+    LbmDuctReport, MagnetPullReport, ModalVibrationReport, ModelGradientReport, PrintOrientation,
+    SimInputs, SimReport, TryItSuiteReport, WarpReport,
 };
+
+/// Alias for [`parts_sim::ModalVibrationReport`] exposed on [`AppState`].
+pub type ModalReport = ModalVibrationReport;
 use parts_view::{RenderMode, SectionAxis, ViewPreset, ViewportState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -90,6 +96,90 @@ impl Tab {
     }
 }
 
+/// A v2.0 `must` rule that a physics solver answers, taken apart.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PhysicsRule {
+    /// `must keep pcb_soc.die below 75 C`
+    Temperature { face: String, max_c: f64 },
+    /// `must keep warp below 0.25 mm`
+    Warp { max_mm: f64 },
+    /// `must resonate above 180 Hz`
+    Resonance { min_hz: f64 },
+    /// `must survive drop 1.5 m onto concrete`
+    Drop { height_m: f64 },
+    /// `must pull 2.0 N on mag_lid.magnet`
+    Pull { face: String, min_n: f64 },
+    /// `must assemble 99.5% across 15..55 C`
+    Assembly {
+        min_yield_pct: f64,
+        range: Option<String>,
+    },
+}
+
+impl PhysicsRule {
+    /// Whether a rule is about physics at all, including the ones [`Self::parse`] can't answer.
+    pub fn covers(raw: &str) -> bool {
+        let mut words = raw.split_whitespace();
+        words.next() == Some("must")
+            && matches!(
+                words.next(),
+                Some("keep" | "resonate" | "survive" | "pull" | "assemble")
+            )
+    }
+
+    /// `None` for every other rule, and for a unit or a surface the solvers don't model.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let rule = raw.split('#').next()?;
+        let words: Vec<&str> = rule.split_whitespace().collect();
+        let number = |word: &str| word.parse::<f64>().ok().filter(|v| v.is_finite());
+        match words[..] {
+            ["must", "keep", "warp", "below", max, unit] => Some(Self::Warp {
+                max_mm: number(max)? * mm_per(unit)?,
+            }),
+            ["must", "keep", face, "below", max, "C" | "°C"] => Some(Self::Temperature {
+                face: face.to_string(),
+                max_c: number(max)?,
+            }),
+            ["must", "resonate", "above", min, "Hz"] => Some(Self::Resonance {
+                min_hz: number(min)?,
+            }),
+            ["must", "survive", "drop", height, unit]
+            | ["must", "survive", "drop", height, unit, "onto", "concrete"] => {
+                let height_m = number(height)? * mm_per(unit)? / 1000.0;
+                // Outside this range the solver would quietly drop it from somewhere else.
+                (0.1..=5.0)
+                    .contains(&height_m)
+                    .then_some(Self::Drop { height_m })
+            }
+            ["must", "pull", min, "N", "on", face] => Some(Self::Pull {
+                face: face.to_string(),
+                min_n: number(min)?,
+            }),
+            ["must", "assemble", min, ref rest @ ..] => {
+                let range = match rest {
+                    [] => None,
+                    ["across", range, "C" | "°C"] => Some(range.to_string()),
+                    _ => return None,
+                };
+                Some(Self::Assembly {
+                    min_yield_pct: number(min.strip_suffix('%')?)?,
+                    range,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn mm_per(unit: &str) -> Option<f64> {
+    match unit {
+        "mm" => Some(1.0),
+        "cm" => Some(10.0),
+        "m" => Some(1000.0),
+        _ => None,
+    }
+}
+
 /// Where the Build It scrubber stands: a layer of the build plate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlateLayer {
@@ -149,6 +239,14 @@ pub struct AppState {
     pub creep_hours: f32,
     pub fea_result: Option<FeaResult>,
     pub try_it_suite: Option<TryItSuiteReport>,
+    pub cht_report: Option<ChtReport>,
+    pub cfd_report: Option<LbmDuctReport>,
+    pub modal_report: Option<ModalReport>,
+    pub drop_report: Option<DropTestReport>,
+    pub mc_report: Option<MonteCarloReport>,
+    pub mag_report: Option<MagnetPullReport>,
+    pub gradients_report: Option<ModelGradientReport>,
+    pub warp_report: Option<WarpReport>,
     pub xpbd_frame_idx: usize,
     pub orient_rec: Option<OrientationRecommendation>,
     pub fea_reinforce_enabled: bool,
@@ -182,7 +280,7 @@ impl AppState {
         let fea_material = FilamentKind::from_material_str(&doc.material);
         let empty_params = BTreeMap::new();
         let mut state = Self {
-            active_sample: sample_idx.min(4),
+            active_sample: sample_idx.min(5),
             external_path: None,
             doc: doc.clone(),
             source_error,
@@ -225,6 +323,14 @@ impl AppState {
             creep_hours: 0.0,
             fea_result: None,
             try_it_suite: None,
+            cht_report: None,
+            cfd_report: None,
+            modal_report: None,
+            drop_report: None,
+            mc_report: None,
+            mag_report: None,
+            gradients_report: None,
+            warp_report: None,
             xpbd_frame_idx: 0,
             orient_rec: None,
             fea_reinforce_enabled: false,
@@ -270,6 +376,9 @@ impl AppState {
             {
                 return Ok(Self::new_with_sample(4, theme_preset));
             }
+            if lower == "actuator-pod" || lower == "actuator-pod.parts" || lower == "pod" {
+                return Ok(Self::new_with_sample(5, theme_preset));
+            }
         }
         let path = resolve_existing_path(target)?;
         let (mut doc, sidecar, file_mtime) = load_doc_from_path(&path)?;
@@ -294,6 +403,12 @@ impl AppState {
         {
             doc.model_kind = ModelKind::ServoBracket;
         }
+        if file_name == "actuator-pod.parts"
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::ActuatorPod;
+        }
         let (active_sample, external_path) = match (&doc.model_kind, file_name.as_str()) {
             (ModelKind::BearingBlock, "bearing-block.parts") => (0, None),
             (ModelKind::CableClip, "cable-clip.parts") => (1, None),
@@ -303,7 +418,8 @@ impl AppState {
             (ModelKind::ServoBracket, "servo-bracket.parts") | (_, "servo-bracket.parts") => {
                 (4, None)
             }
-            _ => (5, Some(path)),
+            (ModelKind::ActuatorPod, "actuator-pod.parts") | (_, "actuator-pod.parts") => (5, None),
+            _ => (6, Some(path)),
         };
         let mut slice_options = SliceOptions::for_doc(&doc);
         slice_options.vertical_bore_undersize_mm = cal
@@ -356,6 +472,14 @@ impl AppState {
             creep_hours: 0.0,
             fea_result: None,
             try_it_suite: None,
+            cht_report: None,
+            cfd_report: None,
+            modal_report: None,
+            drop_report: None,
+            mc_report: None,
+            mag_report: None,
+            gradients_report: None,
+            warp_report: None,
             xpbd_frame_idx: 0,
             orient_rec: None,
             fea_reinforce_enabled: false,
@@ -463,6 +587,7 @@ impl AppState {
                 self.build_oracle = None;
                 self.fea_result = None;
                 self.try_it_suite = None;
+                self.clear_physics_reports();
                 self.xpbd_frame_idx = 0;
                 self.orient_rec = None;
                 self.assembly_guide = None;
@@ -504,7 +629,8 @@ impl AppState {
                     }
                     vp.dirty = true;
                 }
-                if self.render_mode() == RenderMode::FeaStress
+                let mode = self.render_mode();
+                if mode == RenderMode::FeaStress
                     || self.tab == Tab::TryIt
                     || self.fea_reinforce_enabled
                 {
@@ -512,8 +638,17 @@ impl AppState {
                 } else {
                     self.slice_options.stress_zones.clear();
                 }
+                match mode {
+                    RenderMode::Thermal => self.refresh_thermal_cfd(true),
+                    RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
+                    RenderMode::ModalMode => self.refresh_modal(),
+                    _ => {}
+                }
                 if self.tab == Tab::TryIt {
                     self.refresh_try_it();
+                }
+                if self.tab == Tab::Code {
+                    self.solve_declared_rules();
                 }
                 if self.tab == Tab::BuildIt {
                     self.refresh_slicer_preview();
@@ -674,6 +809,20 @@ impl AppState {
                 (
                     "nurbs_shroud.port",
                     "Check trimmed-NURBS lofted cable shroud Ø10 mm pass-through cutout.",
+                ),
+            ],
+            ModelKind::ActuatorPod => &[
+                (
+                    "pcb_soc.die",
+                    "Verify 15 W SoC die stays < 75 °C under 6.5 CFM 4010 forced-air cooling.",
+                ),
+                (
+                    "mag_lid.magnet",
+                    "Confirm N52 Ø6×3 mm recessed magnet pocket holds ≥ 2.0 N keeper pull.",
+                ),
+                (
+                    "pod_housing.flange",
+                    "Check 4× M3 mounting tabs carry 0.45 N·m torque and survive 1.5 m drop.",
                 ),
             ],
             ModelKind::Declarative | ModelKind::External(_) => &[],
@@ -1197,11 +1346,11 @@ impl AppState {
         if idx == self.active_sample {
             return;
         }
-        if idx == 5 {
+        if idx == 6 {
             if let Some(path) = self.external_path.clone()
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
-                self.active_sample = 5;
+                self.active_sample = 6;
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -1215,6 +1364,7 @@ impl AppState {
                 self.fea_material = FilamentKind::from_material_str(&self.doc.material);
                 self.fea_result = None;
                 self.try_it_suite = None;
+                self.clear_physics_reports();
                 self.xpbd_frame_idx = 0;
                 self.orient_rec = None;
                 self.assembly_guide = None;
@@ -1238,7 +1388,7 @@ impl AppState {
             }
             return;
         }
-        let sample_idx = idx.min(4);
+        let sample_idx = idx.min(5);
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -1254,6 +1404,7 @@ impl AppState {
         self.fea_material = FilamentKind::from_material_str(&self.doc.material);
         self.fea_result = None;
         self.try_it_suite = None;
+        self.clear_physics_reports();
         self.xpbd_frame_idx = 0;
         self.orient_rec = None;
         self.assembly_guide = None;
@@ -1299,10 +1450,280 @@ impl AppState {
             vp.mode = mode;
             vp.dirty = true;
         }
-        if mode == RenderMode::FeaStress && self.fea_result.is_none() {
-            self.refresh_fea();
+        match mode {
+            RenderMode::FeaStress => {
+                if let Some(ref fea) = self.fea_result {
+                    self.upload_scalar_field(fea.stress_field.vertex_stress_01.clone());
+                } else {
+                    self.refresh_fea();
+                }
+            }
+            RenderMode::Thermal => {
+                if let Some(ref cht) = self.cht_report {
+                    self.upload_scalar_field(cht.thermal_field.vertex_stress_01.clone());
+                } else {
+                    self.refresh_thermal_cfd(true);
+                }
+            }
+            RenderMode::FlowVelocity => {
+                if let Some(ref cfd) = self.cfd_report {
+                    self.upload_scalar_field(cfd.velocity_field.vertex_stress_01.clone());
+                } else {
+                    self.refresh_thermal_cfd(false);
+                }
+            }
+            RenderMode::ModalMode => {
+                if let Some(ref modal) = self.modal_report {
+                    self.upload_scalar_field(modal.mode_field.vertex_stress_01.clone());
+                } else {
+                    self.refresh_modal();
+                }
+            }
+            _ => {}
         }
         self.measure_changes();
+    }
+
+    fn upload_scalar_field(&mut self, values: Vec<f32>) {
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_scalar_field(Some(Arc::new(values)));
+        }
+    }
+
+    pub fn refresh_thermal_cfd(&mut self, show_thermal: bool) {
+        let effective = self.effective_params();
+        let bundle = multiphysics::run_thermal_and_cfd(&self.doc, &self.mesh, &effective);
+        let field = if show_thermal {
+            bundle.cht.thermal_field.vertex_stress_01.clone()
+        } else {
+            bundle.cfd.velocity_field.vertex_stress_01.clone()
+        };
+        if (show_thermal && self.render_mode() == RenderMode::Thermal)
+            || (!show_thermal && self.render_mode() == RenderMode::FlowVelocity)
+        {
+            self.upload_scalar_field(field);
+        }
+        self.cht_report = Some(bundle.cht);
+        self.cfd_report = Some(bundle.cfd);
+    }
+
+    pub fn refresh_modal(&mut self) {
+        let rep = multiphysics::run_modal(&self.doc, &self.mesh);
+        if self.render_mode() == RenderMode::ModalMode {
+            self.upload_scalar_field(rep.mode_field.vertex_stress_01.clone());
+        }
+        self.modal_report = Some(rep);
+    }
+
+    /// Drops every multi-physics result; the solid they were solved on is gone.
+    fn clear_physics_reports(&mut self) {
+        self.cht_report = None;
+        self.cfd_report = None;
+        self.modal_report = None;
+        self.drop_report = None;
+        self.mc_report = None;
+        self.mag_report = None;
+        self.gradients_report = None;
+        self.warp_report = None;
+    }
+
+    /// Solves what the Try It bench reads out, keeping every result that is still current.
+    pub fn refresh_multiphysics_summaries(&mut self) {
+        self.solve_modal();
+        self.solve_montecarlo();
+        let pod = matches!(self.doc.model_kind, ModelKind::ActuatorPod);
+        let cooled = pod || !self.doc.heat_sources.is_empty() || !self.doc.fans.is_empty();
+        if cooled {
+            self.solve_thermal();
+        }
+        if pod || !self.doc.magnets.is_empty() {
+            self.solve_magnet();
+        }
+        if cooled || self.declares(|rule| matches!(rule, PhysicsRule::Drop { .. })) {
+            self.solve_drop();
+        }
+        if self.gradients_report.is_none() {
+            self.refresh_gradients();
+        }
+    }
+
+    /// Solves only what the file's own `must` rules ask about, so the Code tab can answer them.
+    fn solve_declared_rules(&mut self) {
+        for rule in self.physics_rules() {
+            match rule {
+                PhysicsRule::Temperature { .. } => {
+                    if !self.doc.heat_sources.is_empty() {
+                        self.solve_thermal();
+                    }
+                }
+                PhysicsRule::Warp { .. } => {
+                    if self.warp_report.is_none() {
+                        self.warp_report = Some(multiphysics::run_warpage(&self.doc, &self.mesh));
+                    }
+                }
+                PhysicsRule::Resonance { .. } => self.solve_modal(),
+                PhysicsRule::Drop { .. } => self.solve_drop(),
+                PhysicsRule::Pull { .. } => self.solve_magnet(),
+                PhysicsRule::Assembly { .. } => self.solve_montecarlo(),
+            }
+        }
+    }
+
+    fn solve_modal(&mut self) {
+        if self.modal_report.is_none() {
+            self.modal_report = Some(multiphysics::run_modal(&self.doc, &self.mesh));
+        }
+    }
+
+    fn solve_montecarlo(&mut self) {
+        if self.mc_report.is_none() {
+            let effective = self.effective_params();
+            self.mc_report = Some(multiphysics::run_montecarlo(
+                &self.doc, &effective, &self.cal, 1_000,
+            ));
+        }
+    }
+
+    fn solve_thermal(&mut self) {
+        if self.cht_report.is_none() {
+            let effective = self.effective_params();
+            let bundle = multiphysics::run_thermal_and_cfd(&self.doc, &self.mesh, &effective);
+            self.cht_report = Some(bundle.cht);
+            self.cfd_report = Some(bundle.cfd);
+        }
+    }
+
+    fn solve_magnet(&mut self) {
+        if self.mag_report.is_none() {
+            let effective = self.effective_params();
+            self.mag_report = Some(multiphysics::run_magnetics(&self.doc, &effective).pull);
+        }
+    }
+
+    fn solve_drop(&mut self) {
+        if self.drop_report.is_none() {
+            let effective = self.effective_params();
+            self.drop_report = Some(multiphysics::run_drop_test(
+                &self.doc,
+                &self.mesh,
+                &effective,
+                self.drop_height_m(),
+            ));
+        }
+    }
+
+    /// Which parameter buys the most margin at the load on the bench.
+    fn refresh_gradients(&mut self) {
+        self.gradients_report = Some(multiphysics::run_gradients(
+            &self.doc,
+            &self.mesh,
+            self.sim_inputs.load_n,
+        ));
+    }
+
+    /// The multi-physics rules this file declares, in file order.
+    pub fn physics_rules(&self) -> Vec<PhysicsRule> {
+        let rules = self.doc.must_rules.iter();
+        rules.filter_map(|r| PhysicsRule::parse(&r.raw)).collect()
+    }
+
+    fn declares(&self, wanted: fn(&PhysicsRule) -> bool) -> bool {
+        self.physics_rules().iter().any(wanted)
+    }
+
+    /// The height the drop test runs at: the first one the file declares, or 1.5 m.
+    pub fn drop_height_m(&self) -> f64 {
+        self.physics_rules()
+            .iter()
+            .find_map(|rule| match rule {
+                PhysicsRule::Drop { height_m } => Some(*height_m),
+                _ => None,
+            })
+            .unwrap_or(1.5)
+    }
+
+    /// Answers one multi-physics rule from the solved reports, with the number behind the answer.
+    /// `None` when nothing has been solved for it, or it names something the solvers don't cover:
+    /// unknown never reads as a pass.
+    pub fn judge_rule(&self, rule: &PhysicsRule) -> Option<(Severity, String)> {
+        // A missed rule fails, unless the proof engine has already called the same face a near
+        // miss: the badge and the check beside it say one thing.
+        let verdict = |holds: bool, near: bool| match (holds, near) {
+            (true, _) => Severity::Pass,
+            (false, true) => Severity::Warn,
+            (false, false) => Severity::Fail,
+        };
+        let near_miss = |face: &str, unit: &str| {
+            self.proof.checks.iter().any(|c| {
+                c.severity == Severity::Warn
+                    && c.face.as_deref() == Some(face)
+                    && c.limit.trim_end().ends_with(unit)
+            })
+        };
+        match rule {
+            PhysicsRule::Temperature { face, max_c } => {
+                let cht = self.cht_report.as_ref()?;
+                // The solver follows the first heat source and the housing wall around it.
+                let source = self.doc.heat_sources.first()?;
+                let temp_c = if source.target_face == *face {
+                    cht.max_soc_c
+                } else if face.ends_with(".wall") {
+                    cht.max_wall_c
+                } else {
+                    return None;
+                };
+                Some((
+                    verdict(temp_c <= *max_c, near_miss(face, "°C")),
+                    format!("{temp_c:.1} °C"),
+                ))
+            }
+            PhysicsRule::Warp { max_mm } => {
+                let lift_mm = f64::from(self.warp_report.as_ref()?.max_corner_lift_mm);
+                Some((
+                    verdict(lift_mm <= *max_mm, false),
+                    format!("{lift_mm:.2} mm"),
+                ))
+            }
+            PhysicsRule::Resonance { min_hz } => {
+                let hz = self.modal_report.as_ref()?.fundamental_hz;
+                Some((verdict(hz >= *min_hz, false), format!("{hz:.0} Hz")))
+            }
+            PhysicsRule::Drop { height_m } => {
+                let drop = self.drop_report.as_ref()?;
+                if (height_m - self.drop_height_m()).abs() > 1e-6 {
+                    return None;
+                }
+                // Between 1× and the engine's own floor the bosses hold, but only just.
+                Some((
+                    verdict(drop.passed, drop.boss_shear_sf >= 1.0),
+                    format!("{:.2}×", drop.boss_shear_sf),
+                ))
+            }
+            PhysicsRule::Pull { face, min_n } => {
+                let mag = self.mag_report.as_ref()?;
+                if self.doc.magnets.first()?.target_face != *face {
+                    return None;
+                }
+                Some((
+                    verdict(mag.pull_force_n >= *min_n, near_miss(face, " N")),
+                    format!("{:.1} N", mag.pull_force_n),
+                ))
+            }
+            PhysicsRule::Assembly {
+                min_yield_pct,
+                range,
+            } => {
+                let mc = self.mc_report.as_ref()?;
+                if range.as_ref().is_some_and(|range| !mc.name.contains(range)) {
+                    return None;
+                }
+                let severity = match verdict(mc.assembly_yield_pct >= *min_yield_pct, false) {
+                    Severity::Pass if mc.cpk < 1.0 => Severity::Warn,
+                    severity => severity,
+                };
+                Some((severity, format!("{:.1}%", mc.assembly_yield_pct)))
+            }
+        }
     }
 
     pub fn render_mode(&self) -> RenderMode {
@@ -1383,11 +1804,16 @@ impl AppState {
             || self.fea_reinforce_enabled
         {
             self.refresh_fea();
+            self.gradients_report = None;
+            if self.tab == Tab::TryIt {
+                self.refresh_gradients();
+            }
             if self.fea_reinforce_enabled && self.tab == Tab::BuildIt {
                 self.refresh_slicer_preview();
             }
         } else {
             self.fea_result = None;
+            self.gradients_report = None;
         }
     }
 
@@ -1405,6 +1831,8 @@ impl AppState {
                 }
                 if self.try_it_suite.is_none() {
                     self.refresh_try_it();
+                } else {
+                    self.refresh_multiphysics_summaries();
                 }
             }
             Tab::BuildIt => {
@@ -1415,7 +1843,8 @@ impl AppState {
                 self.refresh_slicer_preview();
                 self.refresh_guide();
             }
-            Tab::View | Tab::Code => {}
+            Tab::Code => self.solve_declared_rules(),
+            Tab::View => {}
         }
     }
 
@@ -1430,7 +1859,9 @@ impl AppState {
             target_voxels_longest: 16,
         };
         let res = parts_sim::solve_h8_mesh_fea(&self.doc, &self.mesh, &cfg);
-        if let Ok(mut vp) = self.viewport.lock() {
+        if self.render_mode() == RenderMode::FeaStress
+            && let Ok(mut vp) = self.viewport.lock()
+        {
             vp.stress_values = Some(Arc::new(res.stress_field.vertex_stress_01.clone()));
             vp.stress_rev = vp.stress_rev.wrapping_add(1);
             vp.dirty = true;
@@ -1456,6 +1887,7 @@ impl AppState {
             self.xpbd_frame_idx = 0;
         }
         self.try_it_suite = Some(report);
+        self.refresh_multiphysics_summaries();
     }
 
     pub fn refresh_guide(&mut self) {
@@ -1910,6 +2342,7 @@ impl AppState {
                 ModelKind::ElectronicsEnclosure => "electronics-enclosure".into(),
                 ModelKind::GearedLatch => "geared-latch".into(),
                 ModelKind::ServoBracket => "servo-bracket".into(),
+                ModelKind::ActuatorPod => "actuator-pod".into(),
                 ModelKind::Declarative | ModelKind::External(_) => "model".into(),
             })
     }
@@ -2100,6 +2533,7 @@ impl AppState {
             ModelKind::ElectronicsEnclosure => "electronics-enclosure.parts".into(),
             ModelKind::GearedLatch => "geared-latch.parts".into(),
             ModelKind::ServoBracket => "servo-bracket.parts".into(),
+            ModelKind::ActuatorPod => "actuator-pod.parts".into(),
             ModelKind::Declarative => "design.parts".into(),
             ModelKind::External(_) => "external.cad".into(),
         }
@@ -2428,6 +2862,10 @@ pub fn load_doc_from_path(
             face_source_lines: BTreeMap::new(),
             unit_errors: Vec::new(),
             ref_errors: Vec::new(),
+            heat_sources: Vec::new(),
+            fans: Vec::new(),
+            magnets: Vec::new(),
+            motors: Vec::new(),
         };
         return Ok((doc, sidecar, mtime));
     }
@@ -2470,6 +2908,12 @@ fn load_sample_doc(
             ModelKind::ServoBracket,
             "Precision CNC Servo Bracket",
         ),
+        5 => (
+            "samples/actuator-pod.parts",
+            parts_lang::sample_actuator_pod_source(),
+            ModelKind::ActuatorPod,
+            "Forced-Air Robotic Actuator Pod",
+        ),
         _ => (
             "samples/bearing-block.parts",
             parts_lang::sample_bearing_block_source(),
@@ -2500,6 +2944,12 @@ fn load_sample_doc(
         {
             doc.model_kind = ModelKind::ServoBracket;
         }
+        if sample_idx == 5
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::ActuatorPod;
+        }
         return (doc, None, sidecar, mtime);
     }
 
@@ -2523,6 +2973,12 @@ fn load_sample_doc(
             {
                 doc.model_kind = ModelKind::ServoBracket;
             }
+            if sample_idx == 5
+                && let ModelKind::External(ref p) = doc.model_kind
+                && !p.is_file()
+            {
+                doc.model_kind = ModelKind::ActuatorPod;
+            }
             (doc, None, SidecarView::default(), None)
         }
         Err(err) => {
@@ -2541,6 +2997,10 @@ fn load_sample_doc(
                 face_source_lines: BTreeMap::new(),
                 unit_errors: Vec::new(),
                 ref_errors: Vec::new(),
+                heat_sources: Vec::new(),
+                fans: Vec::new(),
+                magnets: Vec::new(),
+                motors: Vec::new(),
             };
             (fallback, Some(err), SidecarView::default(), None)
         }
@@ -3061,5 +3521,66 @@ mod tests {
         let lighter = source.replace("must hold 120 N", "must hold 20 N");
         state.reload_source_str(&lighter).expect("valid source");
         assert_eq!(state.sim_inputs.load_n, 120.0);
+    }
+
+    #[test]
+    fn physics_rules_are_read_with_their_units() {
+        let read = PhysicsRule::parse;
+        assert_eq!(
+            read("must keep pcb_soc.die below 75 C"),
+            Some(PhysicsRule::Temperature {
+                face: "pcb_soc.die".into(),
+                max_c: 75.0
+            })
+        );
+        assert_eq!(
+            read("must keep warp below 0.25 mm  # after cooling"),
+            Some(PhysicsRule::Warp { max_mm: 0.25 })
+        );
+        assert_eq!(
+            read("must survive drop 150 cm"),
+            Some(PhysicsRule::Drop { height_m: 1.5 })
+        );
+        assert_eq!(
+            read("must assemble 99.5% across 15..55 C"),
+            Some(PhysicsRule::Assembly {
+                min_yield_pct: 99.5,
+                range: Some("15..55".into())
+            })
+        );
+        for unanswered in [
+            "must wall >= 2.0 mm",
+            "must keep pcb_soc.die below 348 K",
+            "must resonate above 180",
+            "must survive drop 40 m onto concrete",
+            "must pull 2.0 kg on mag_lid.magnet",
+            "must assemble most of the time",
+        ] {
+            assert_eq!(read(unanswered), None, "{unanswered}");
+        }
+        assert!(PhysicsRule::covers("must keep pcb_soc.die below 348 K"));
+        assert!(!PhysicsRule::covers("must wall >= 2.0 mm"));
+    }
+
+    #[test]
+    fn physics_results_follow_the_model_and_the_load() {
+        let mut state = AppState::new_with_sample(5, ThemePreset::Graphite);
+        state.set_tab(Tab::Code);
+        let die = PhysicsRule::parse("must keep pcb_soc.die below 75 C").expect("a rule");
+        let (severity, cool) = state.judge_rule(&die).expect("solved for the Code tab");
+        assert_eq!(severity, Severity::Pass);
+
+        // Less air over fewer, shorter fins: the badge moves with the parameters.
+        state.set_param_exact("fan_cfm", 2.0);
+        state.set_param_exact("fin_count", 3.0);
+        let (severity, hot) = state.judge_rule(&die).expect("solved again");
+        assert_ne!(cool, hot);
+        assert_ne!(severity, Severity::Pass, "{hot}");
+
+        // Another model never inherits this one's results.
+        state.set_tab(Tab::View);
+        state.switch_model(0);
+        assert!(state.cht_report.is_none() && state.warp_report.is_none());
+        assert_eq!(state.judge_rule(&die), None);
     }
 }

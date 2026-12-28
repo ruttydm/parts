@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.68
+pitch = 0.42
+distance = 158.0
+
+[[pins]]
+id = "pin-1"
+face = "pcb_soc.die"
+author = "Rutger"
+text = "Verify 15 W SoC die stays strictly below 75 C under 6.5 CFM 4010 forced-air cooling across 6× 6061-T6 heatsink fins."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "mag_lid.magnet"
+author = "Rutger"
+text = "Confirm N52 Ø6×3 mm recessed magnet pocket holds >= 2.0 N keeper pull force across 0.40 mm air gap with snap-lip latch retention."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "pod_housing.flange"
+author = "Rutger"
+text = "Check 4× M3×10 bolted mounting tabs clear PA12-CF sidewalls, carry 0.45 N*m NEMA 17 torque, and survive 1.5 m concrete drop."
+resolved = false

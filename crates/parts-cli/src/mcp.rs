@@ -1,21 +1,22 @@
 #![forbid(unsafe_code)]
 
-//! Eight-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Ten-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
-//! `parts_try`, `parts_cnc`, and `parts_unfold` directly over newline-delimited stdin/stdout
-//! with zero external transport dependencies.
+//! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, and `parts_multiphysics`
+//! directly over newline-delimited stdin/stdout with zero external transport dependencies.
 
 use crate::cli::{
     FEA_PROVENANCE_NOTE, OrientationArg, fea_summary_json, load_git_head_mesh,
     load_model_for_cli_at, parse_cnc_fit_arg, parse_cnc_material, parse_cnc_mode,
     parse_filament_kind, parse_print_orientation, parse_sheet_material, resolve_model_disk_path,
 };
+use crate::multiphysics;
 use crate::theme::ThemePreset;
 use parts_geom::{SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{CncDfmConfig, CncMachineMode};
-use parts_sim::{FeaConfig, FilamentKind, PrintOrientation, SimInputs};
+use parts_sim::{FeaConfig, FilamentKind, MfgFilter, PrintOrientation, SimInputs};
 use parts_view::{HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -134,7 +135,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 8 MCP verbs.
+/// Returns the JSON Schema definitions for all 10 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -213,6 +214,18 @@ pub fn tool_definitions() -> Value {
                     "fea": {
                         "type": "boolean",
                         "description": "Run live orthotropic H8 FEA and render 3D von Mises stress heatmap (default: false)."
+                    },
+                    "thermal": {
+                        "type": "boolean",
+                        "description": "Run coupled 3D FVM Conjugate Heat Transfer and render temperature heatmap (default: false)."
+                    },
+                    "flow": {
+                        "type": "boolean",
+                        "description": "Run 3D D3Q19 LBM CFD and render airflow velocity field (default: false)."
+                    },
+                    "modal": {
+                        "type": "boolean",
+                        "description": "Run Lanczos modal vibration analysis and render fundamental mode shape (default: false)."
                     },
                     "latch": {
                         "type": "number",
@@ -419,6 +432,95 @@ pub fn tool_definitions() -> Value {
                 "required": ["file"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "parts_optimize",
+            "description": "Run manufacturing-aware SIMP topology & graded-infill optimization with print overhang (`45°`) or 3-axis CNC filters and parametric rib recommendations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`bearing-block`, `actuator-pod`, etc.)."
+                    },
+                    "vol_frac": {
+                        "type": "number",
+                        "description": "Target physical volume fraction in 0.15..0.90 (default: 0.45)."
+                    },
+                    "mfg_filter": {
+                        "type": "string",
+                        "enum": ["overhang", "cnc-3axis", "free"],
+                        "description": "Manufacturing constraint filter (default: `overhang`)."
+                    },
+                    "overhang_deg": {
+                        "type": "number",
+                        "description": "Max self-supporting overhang angle in degrees when `mfg_filter` is `overhang` (default: 45.0)."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_multiphysics",
+            "description": "Run v2.0 multi-physics solvers: adjoint parametric gradients, coupled FVM CHT thermal + D3Q19 LBM CFD (wgpu compute), Biot-Savart magnetics, Lanczos modal + Klipper Input Shaper, 14-orientation drop test, Monte Carlo stackup, toolpath-exact FEA, nonlinear snap-fit/hinge/buckling/flange, and print warpage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`actuator-pod`, `cable-clip`, `bearing-block`, etc.)."
+                    },
+                    "load_n": {
+                        "type": "number",
+                        "description": "Optional applied load in Newtons (defaults to model `must hold` load or 35 N)."
+                    },
+                    "gradients": {
+                        "type": "boolean",
+                        "description": "Run adjoint parametric sensitivity ranking (`dSF/dp`, `dMass/dp`, `sf_per_gram`)."
+                    },
+                    "thermal": {
+                        "type": "boolean",
+                        "description": "Run coupled 3D FVM Conjugate Heat Transfer + wgpu thermal kernel."
+                    },
+                    "cfd": {
+                        "type": "boolean",
+                        "description": "Run 3D D3Q19 LBM duct CFD + wgpu LBM kernel."
+                    },
+                    "magnet": {
+                        "type": "boolean",
+                        "description": "Run Biot-Savart / method-of-images magnet pull force & Hall trigger gap."
+                    },
+                    "modal": {
+                        "type": "boolean",
+                        "description": "Run Lanczos modal vibration (`f1..f10`) + Klipper Input Shaper tuning."
+                    },
+                    "drop_m": {
+                        "type": "number",
+                        "description": "Optional drop height in meters for 14-orientation Velocity-Verlet drop test (e.g. 1.5)."
+                    },
+                    "montecarlo_n": {
+                        "type": "integer",
+                        "description": "Optional Monte Carlo tolerance + CTE stackup sample count (e.g. 1000)."
+                    },
+                    "toolpath_exact": {
+                        "type": "boolean",
+                        "description": "Slice via `parts-fab` and run toolpath-exact anisotropic H8 FEA."
+                    },
+                    "nonlinear": {
+                        "type": "boolean",
+                        "description": "Run Riks snap-fit + J2 plasticity, TPU hinge, buckling, and VDI 2230 bolted flange contact."
+                    },
+                    "warp": {
+                        "type": "boolean",
+                        "description": "Predict layer-by-layer thermal print warpage and corner lift."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -452,6 +554,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_try" => call_parts_try(args),
         "parts_cnc" => call_parts_cnc(args),
         "parts_unfold" => call_parts_unfold(args),
+        "parts_optimize" => call_parts_optimize(args),
+        "parts_multiphysics" => call_parts_multiphysics(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -584,6 +688,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     let dfm = optional_bool(args, "dfm")?.unwrap_or(false);
     let changes = optional_bool(args, "changes")?.unwrap_or(false);
     let fea = optional_bool(args, "fea")?.unwrap_or(false);
+    let thermal = optional_bool(args, "thermal")?.unwrap_or(false);
+    let flow = optional_bool(args, "flow")?.unwrap_or(false);
+    let modal = optional_bool(args, "modal")?.unwrap_or(false);
     let latch_deg = optional_f32(args, "latch")?.unwrap_or(0.0).clamp(0.0, 115.0);
     let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
     let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
@@ -622,7 +729,13 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         ))
     })?;
 
-    let mode = if fea {
+    let mode = if thermal {
+        RenderMode::Thermal
+    } else if flow {
+        RenderMode::FlowVelocity
+    } else if modal {
+        RenderMode::ModalMode
+    } else if fea {
         RenderMode::FeaStress
     } else if changes {
         RenderMode::SpatialDiff
@@ -633,7 +746,23 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     };
 
     let loaded = load_model_at(&file, &overrides, latch_deg).map_err(err_json)?;
-    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::FeaStress {
+    let mut effective = loaded.doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::Thermal {
+        let bundle = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
+        let sv = Some(Arc::new(bundle.cht.thermal_field.vertex_stress_01.clone()));
+        (loaded.mesh, sv, None)
+    } else if mode == RenderMode::FlowVelocity {
+        let bundle = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
+        let sv = Some(Arc::new(bundle.cfd.velocity_field.vertex_stress_01.clone()));
+        (loaded.mesh, sv, None)
+    } else if mode == RenderMode::ModalMode {
+        let rep = multiphysics::run_modal(&loaded.doc, &loaded.mesh);
+        let sv = Some(Arc::new(rep.mode_field.vertex_stress_01.clone()));
+        (loaded.mesh, sv, None)
+    } else if mode == RenderMode::FeaStress {
         let fea_cfg = FeaConfig {
             material: FilamentKind::from_material_str(&loaded.doc.material),
             ..FeaConfig::default()
@@ -683,6 +812,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::DfmOverhang => "dfm",
         RenderMode::SpatialDiff => "changes",
         RenderMode::FeaStress => "fea",
+        RenderMode::Thermal => "thermal",
+        RenderMode::FlowVelocity => "flow",
+        RenderMode::ModalMode => "modal",
     };
 
     Ok(json!({
@@ -1164,6 +1296,250 @@ fn call_parts_unfold(args: &Map<String, Value>) -> Result<Value, Value> {
     }))
 }
 
+fn call_parts_optimize(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let vol_frac = optional_f32(args, "vol_frac")?
+        .map(f64::from)
+        .unwrap_or(0.45)
+        .clamp(0.15, 0.90);
+    let mfg_str = optional_str(args, "mfg_filter")?.unwrap_or_else(|| "overhang".into());
+    let overhang_deg = optional_f32(args, "overhang_deg")?
+        .map(f64::from)
+        .unwrap_or(45.0)
+        .clamp(15.0, 80.0);
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let mfg_filter = match mfg_str.to_ascii_lowercase().as_str() {
+        "overhang" | "print" => MfgFilter::PrintOverhang {
+            max_angle_deg: overhang_deg,
+        },
+        "cnc-3axis" | "cnc" | "3axis" => MfgFilter::CncThreeAxisTop,
+        "free" | "none" => MfgFilter::None,
+        other => {
+            return Err(err_json(format!(
+                "unknown mfg_filter '{other}' (expected overhang|cnc-3axis|free)"
+            )));
+        }
+    };
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let report = parts_sim::optimize_part_for_doc(&loaded.doc, &loaded.mesh, vol_frac, mfg_filter);
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "passed": report.passed,
+        "mfg_filter": report.mfg_filter_name,
+        "nx": report.nx,
+        "ny": report.ny,
+        "nz": report.nz,
+        "iterations": report.iterations,
+        "initial_compliance": report.initial_compliance,
+        "final_compliance": report.final_compliance,
+        "compliance_reduction_pct": report.compliance_reduction_pct,
+        "target_vol_frac": vol_frac,
+        "achieved_vol_frac": report.achieved_vol_frac,
+        "overhang_violation_pct": report.overhang_violation_pct,
+        "graded_infill_cells": report.graded_infill.len(),
+        "recommended_rib_params": report.recommended_rib_params,
+    }))
+}
+
+fn call_parts_multiphysics(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let load_n_opt = optional_f32(args, "load_n")?.map(|n| n.max(0.1));
+    let mut want_gradients = optional_bool(args, "gradients")?.unwrap_or(false);
+    let mut want_thermal = optional_bool(args, "thermal")?.unwrap_or(false);
+    let mut want_cfd = optional_bool(args, "cfd")?.unwrap_or(false);
+    let mut want_magnet = optional_bool(args, "magnet")?.unwrap_or(false);
+    let mut want_modal = optional_bool(args, "modal")?.unwrap_or(false);
+    let drop_m = optional_f32(args, "drop_m")?.map(f64::from);
+    let mc_n = args
+        .get("montecarlo_n")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(100, 100_000));
+    let want_toolpath = optional_bool(args, "toolpath_exact")?.unwrap_or(false);
+    let want_nonlinear = optional_bool(args, "nonlinear")?.unwrap_or(false);
+    let want_warp = optional_bool(args, "warp")?.unwrap_or(false);
+    let overrides = parse_params_map(args.get("params"))?;
+
+    // If caller invoked `parts_multiphysics` with only `file`, run core v2.0 suite automatically.
+    let any_explicit = want_gradients
+        || want_thermal
+        || want_cfd
+        || want_magnet
+        || want_modal
+        || drop_m.is_some()
+        || mc_n.is_some()
+        || want_toolpath
+        || want_nonlinear
+        || want_warp;
+    if !any_explicit {
+        want_gradients = true;
+        want_thermal = true;
+        want_cfd = true;
+        want_magnet = true;
+        want_modal = true;
+    }
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let mut effective = loaded.doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+    let load_n = load_n_opt.unwrap_or_else(|| {
+        parts_proof::extract_must_hold_rules(&loaded.doc)
+            .first()
+            .map(|r| r.force_n)
+            .unwrap_or(35.0)
+    });
+
+    let mut all_passed = true;
+    let gradients_val = if want_gradients {
+        let g = multiphysics::run_gradients(&loaded.doc, &loaded.mesh, load_n);
+        serde_json::to_value(&g).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let thermal_cfd = if want_thermal || want_cfd {
+        let tc = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
+        all_passed &= tc.passed;
+        Some(tc)
+    } else {
+        None
+    };
+
+    let magnet_val = if want_magnet {
+        let m = multiphysics::run_magnetics(&loaded.doc, &effective);
+        all_passed &= m.passed;
+        serde_json::to_value(&m).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let modal_val = if want_modal {
+        let m = multiphysics::run_modal(&loaded.doc, &loaded.mesh);
+        all_passed &= m.passed;
+        json!({
+            "fundamental_hz": m.fundamental_hz,
+            "min_required_hz": m.min_required_hz,
+            "frequencies_hz": m.frequencies_hz,
+            "klipper_shaper": m.klipper_shaper,
+            "klipper_shaper_freq_hz": m.klipper_shaper_freq_hz,
+            "klipper_max_accel_mm_s2": m.klipper_max_accel_mm_s2,
+            "passed": m.passed,
+            "summary": m.summary,
+        })
+    } else {
+        Value::Null
+    };
+
+    let drop_val = if let Some(h) = drop_m {
+        let d = multiphysics::run_drop_test(&loaded.doc, &loaded.mesh, &effective, h);
+        all_passed &= d.passed;
+        serde_json::to_value(&d).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let mc_val = if let Some(n) = mc_n {
+        let cal = parts_proof::default_calibration();
+        let mc = multiphysics::run_montecarlo(&loaded.doc, &effective, &cal, n);
+        all_passed &= mc.passed;
+        serde_json::to_value(&mc).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let toolpath_val = if want_toolpath {
+        let tp = multiphysics::run_toolpath_exact_fea(&loaded.doc, &loaded.mesh, load_n);
+        all_passed &= tp.passed;
+        json!({
+            "sliced_layers": tp.sliced_layers,
+            "exported_roads": tp.exported_roads,
+            "exported_seams": tp.exported_seams,
+            "xy_safety_factor": tp.result.xy_safety_factor,
+            "z_safety_factor": tp.result.z_safety_factor,
+            "seam_safety_factor": tp.result.seam_safety_factor,
+            "peak_von_mises_mpa": tp.result.peak_von_mises_mpa,
+            "peak_seam_stress_mpa": tp.result.peak_seam_stress_mpa,
+            "seam_initiation_detected": tp.result.seam_initiation_detected,
+            "passed": tp.passed,
+            "provenance": tp.result.provenance,
+        })
+    } else {
+        Value::Null
+    };
+
+    let nonlinear_val = if want_nonlinear {
+        let nl = multiphysics::run_nonlinear_suite(&loaded.doc, &loaded.mesh, &effective, load_n);
+        all_passed &= nl.passed;
+        serde_json::to_value(&nl).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let warp_val = if want_warp {
+        let w = multiphysics::run_warpage(&loaded.doc, &loaded.mesh);
+        json!({
+            "material": w.material,
+            "max_corner_lift_mm": w.max_corner_lift_mm,
+            "bow_mm": w.bow_mm,
+            "peak_peel_stress_mpa": w.peak_peel_stress_mpa,
+            "bed_adhesion_mpa": w.bed_adhesion_mpa,
+            "peel_risk_corners": w.peel_risk_corners.len(),
+            "warp_passed": w.warp_passed,
+            "summary": w.summary,
+        })
+    } else {
+        Value::Null
+    };
+
+    let thermal_val = thermal_cfd.as_ref().map(|tc| {
+        json!({
+            "compute_backend": tc.compute_backend,
+            "compute_adapter": tc.compute_adapter,
+            "gpu_thermal_max_c": tc.gpu_thermal_max_c,
+            "max_soc_c": tc.cht.max_soc_c,
+            "max_wall_c": tc.cht.max_wall_c,
+            "heatsink_base_c": tc.cht.heatsink_base_c,
+            "fin_efficiency": tc.cht.fin_efficiency,
+            "h_conv_w_m2k": tc.cht.h_conv_w_m2k,
+            "passed": tc.cht.passed,
+            "summary": tc.cht.summary,
+        })
+    });
+    let cfd_val = thermal_cfd.as_ref().map(|tc| {
+        json!({
+            "compute_backend": tc.compute_backend,
+            "gpu_lbm_max_speed_mps": tc.gpu_lbm_max_speed_mps,
+            "mean_velocity_mps": tc.cfd.mean_velocity_mps,
+            "max_velocity_mps": tc.cfd.max_velocity_mps,
+            "pressure_drop_pa": tc.cfd.pressure_drop_pa,
+            "reynolds_number": tc.cfd.reynolds_number,
+            "converged": tc.cfd.converged,
+            "summary": tc.cfd.summary,
+        })
+    });
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "passed": all_passed,
+        "gradients": gradients_val,
+        "thermal": thermal_val,
+        "cfd": cfd_val,
+        "magnet": magnet_val,
+        "modal": modal_val,
+        "drop": drop_val,
+        "montecarlo": mc_val,
+        "toolpath_exact": toolpath_val,
+        "nonlinear": nonlinear_val,
+        "warp": warp_val,
+    }))
+}
+
 // ============================================================================
 // Model Loading & JSON Argument Helpers
 // ============================================================================
@@ -1328,7 +1704,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 8 verbs
+        // tools/list returns exact 10 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -1345,7 +1721,9 @@ mod tests {
                 "parts_notes",
                 "parts_try",
                 "parts_cnc",
-                "parts_unfold"
+                "parts_unfold",
+                "parts_optimize",
+                "parts_multiphysics"
             ]
         );
     }

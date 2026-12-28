@@ -517,6 +517,7 @@ fn hash_builtin_request(
         ModelKind::ElectronicsEnclosure => h.write_str("electronics_enclosure"),
         ModelKind::GearedLatch => h.write_str("geared_latch"),
         ModelKind::ServoBracket => h.write_str("servo_bracket"),
+        ModelKind::ActuatorPod => h.write_str("actuator_pod"),
         ModelKind::Declarative => h.write_str("declarative"),
         ModelKind::External(p) => {
             h.write_str("external");

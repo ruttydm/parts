@@ -34,6 +34,10 @@ fn dummy_doc(name: &str) -> PartDoc {
         face_source_lines: BTreeMap::new(),
         unit_errors: Vec::new(),
         ref_errors: Vec::new(),
+        heat_sources: Vec::new(),
+        fans: Vec::new(),
+        magnets: Vec::new(),
+        motors: Vec::new(),
     }
 }
 

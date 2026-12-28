@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod mcp;
+pub mod multiphysics;
 pub mod skill;
 pub mod state;
 pub mod theme;

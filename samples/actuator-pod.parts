@@ -1,0 +1,50 @@
+parts 1
+
+# Forced-Air Cooled Robotic Actuator Pod (v2.0 Multi-Physics Flagship)
+name     = "Forced-Air Robotic Actuator Pod"
+model    = "actuator_pod"
+printer  = "Bambu Lab P1S + 3-Axis CNC"
+material = "PA12-CF"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric engineering dimensions (live sliders; Keep surgically rewrites one token)
+param wall        = 3.2 mm   in 2.0..5.5   step 0.2  "Housing wall"
+param fin_count   = 6 fins   in 3..12      step 1    "Heatsink fins"
+param fin_height  = 14.0 mm  in 6.0..18.0  step 1.0  "Fin height"
+param fan_cfm     = 6.5 cfm  in 2.0..12.0  step 0.5  "4010 fan airflow"
+param magnet_gap  = 0.40 mm  in 0.10..2.00 step 0.05 "Magnet air gap"
+param flange_t    = 4.5 mm   in 2.5..8.0   step 0.5  "Mounting flange"
+param load_torque = 0.45 N*m in 0.10..2.00 step 0.05 "Actuator torque"
+
+# Off-the-shelf hardware (exact solids + BOM costing)
+buy fan    = "sunon/mf40101v1" x 1 @ 4.80 "Sunon 4010 Axial Cooling Fan"
+buy magnet = "kj/d42-n52"      x 1 @ 0.65 "K&J N52 Ø6×3 mm Neodymium Magnet"
+buy bolts  = "din912/m3x10"    x 4 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# v2.0 Multi-Physics boundary declarations (CFD/CHT, Magnetics, Drivetrain)
+heat   15 W on pcb_soc.die
+fan    4010 on pod_housing.intake, flow: 6.5 cfm
+magnet "N52 6x3" in mag_lid.magnet
+motor  "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m
+
+# Multi-physics physical & manufacturing proofs
+must watertight(pod_housing, al_heatsink, pcb_soc, mag_lid)
+must no_clash(pod_housing, al_heatsink, pcb_soc, intake_fan, mag_lid, lid_magnet, bolts)
+must wall >= 2.0 mm
+must hold 45 N radial on pod_housing.flange, safety_factor: 2.0
+must keep pcb_soc.die below 75 C
+must keep pod_housing.wall below 60 C
+must keep warp below 0.25 mm
+must resonate above 180 Hz
+must survive drop 1.5 m onto concrete
+must pull 2.0 N on mag_lid.magnet
+must assemble 99.5% across 15..55 C
+
+build actuator_pod {
+  step "Seat 15 W control PCB"    install pcb_soc     into pod_housing.inner  tool: "by hand"
+  step "Bond 6061-T6 heatsink"    install al_heatsink into pcb_soc.die        tool: "thermal pad"
+  step "Mount 4010 cooling fan"   install fan         into pod_housing.intake tool: "2.5 mm hex key"
+  step "Press N52 latch magnet"   install magnet      into mag_lid.magnet     tool: "arbor press"
+  step "Fasten pod to actuator"   fasten  bolts       into pod_housing.flange tool: "2.5 mm hex key"
+}

@@ -9,7 +9,7 @@
 //! - measurements are never cut off with an ellipsis: they shorten to their leading quantity or
 //!   wrap.
 
-use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, Tab};
+use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, PhysicsRule, Tab};
 use crate::theme::{Palette, ToolpathInks, blend};
 use parts_fab::{
     BedExclusionZone, BomRow, InfillPattern, LayerToolpath, OrientationRecommendation,
@@ -56,7 +56,7 @@ const DIFF_TEXT_X: f32 = 94.0;
 const TOP_BAR_H: f32 = 42.0;
 const STATUS_BAR_H: f32 = 26.0;
 /// What the fullest test bench needs, from its title down to the scale under both safety factors.
-const BENCH_H: f32 = 412.0;
+const BENCH_H: f32 = 514.0;
 /// Label column shared by the slicer settings, so their controls start on one line.
 const SETTING_LABEL_W: f32 = 66.0;
 /// Advance of one monospace character as a fraction of its size, for fit decisions made before
@@ -100,11 +100,28 @@ impl Frame {
     }
 
     /// Height the proof audit may take in the Try It tab. Its rows scroll, so it gives way until
-    /// the bench beside the viewport shows both safety factors.
+    /// the bench beside the viewport shows both safety factors and the physics under them.
     fn audit_h(self) -> f32 {
         let h = self.content_h();
         let most = h * if self.compact { 0.40 } else { 0.46 };
-        (h - BENCH_H).clamp(h * 0.28, most)
+        (h - BENCH_H).clamp(h * 0.25, most)
+    }
+
+    fn bench_w(self) -> f32 {
+        if self.compact { 320.0 } else { 384.0 }
+    }
+
+    /// The Try It bench closes up before it scrolls: first its gaps, then its secondary words.
+    fn bench_gap(self) -> f32 {
+        match self.content_h() {
+            h if h >= 700.0 => 10.0,
+            h if h >= 600.0 => 8.0,
+            _ => 6.0,
+        }
+    }
+
+    fn short(self) -> bool {
+        self.content_h() < 600.0
     }
 
     /// Width of the plate in the Build It tab; the summary beside it takes the rest.
@@ -112,7 +129,7 @@ impl Frame {
         (self.content_w() * if self.compact { 0.52 } else { 0.58 }).round()
     }
 
-    /// Side padding of the Build It summary.
+    /// Side padding of the Build It summary and the Try It bench.
     fn summary_pad(self) -> f32 {
         if self.compact { 18.0 } else { 24.0 }
     }
@@ -422,7 +439,7 @@ fn proof_pill(s: &AppState, p: &Palette) -> El {
         .h(26.0)
         .px(9.0)
         .gap(6.0)
-        .on_press(|st: &mut AppState| st.tab = Tab::TryIt)
+        .on_press(|st: &mut AppState| st.set_tab(Tab::TryIt))
         .help("Open the proof audit");
 
     if s.proof.fail_count > 0 {
@@ -464,9 +481,9 @@ fn sidebar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
         .px(8.0)
-        .pt(4.0)
-        .pb(6.0)
-        .gap(6.0)
+        .pt(3.0)
+        .pb(4.0)
+        .gap(4.0)
         .child(models_section(s, p))
         .child(parts_section(s, p))
         .child(checks_section(s, p, frame))
@@ -504,6 +521,10 @@ fn models_section(s: &AppState, p: &Palette) -> El {
             "Precision CNC Servo Bracket".to_string(),
             "servo-bracket.parts".to_string(),
         ),
+        (
+            "Forced-Air Robotic Actuator Pod".to_string(),
+            "actuator-pod.parts".to_string(),
+        ),
     ];
     if let Some(ext) = &s.external_path {
         let name = ext
@@ -525,11 +546,11 @@ fn models_section(s: &AppState, p: &Palette) -> El {
                 .truncate_middle(),
         );
         let mut line = list_row(format!("model_pick_{idx}"), active, p)
-            .min_h(if active { 22.0 } else { 19.0 })
+            .min_h(if active { 22.0 } else { 17.0 })
             .on_press(move |st: &mut AppState| st.switch_model(idx));
         if active {
             lines = lines.child(text(file).font(META).color(p.text_dim).truncate_middle());
-            line = line.py(2.0);
+            line = line.py(1.0);
         } else {
             line = line.help(file);
         }
@@ -606,6 +627,7 @@ enum Process {
     Cnc,
     Sheet,
     Print,
+    Pcb,
     Buy,
 }
 
@@ -642,7 +664,9 @@ impl Process {
         let named: Vec<String> = names.iter().flat_map(|name| words(name)).collect();
         let any = |set: &[&str]| made_of.iter().any(|w| set.contains(&w.as_str()));
         let says = |word: &str| made_of.iter().chain(&named).any(|w| w == word);
-        if any(&POLYMERS) {
+        if any(&["fr4", "pcb", "pcba"]) || material.to_lowercase().contains("fr-4") {
+            Self::Pcb
+        } else if any(&POLYMERS) {
             Self::Print
         } else if any(&["5052"]) || (any(&METALS) && says("sheet")) {
             Self::Sheet
@@ -658,6 +682,7 @@ impl Process {
             Self::Cnc => "CNC",
             Self::Sheet => "Sheet",
             Self::Print => "Print",
+            Self::Pcb => "PCB",
             Self::Buy => "Buy",
         }
     }
@@ -780,7 +805,7 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
 
         sec = sec.child(
             list_row(format!("check_row_{idx}"), false, p)
-                .py(if passed { 3.5 } else { 4.0 })
+                .py(if passed { 2.5 } else { 3.5 })
                 .items_start()
                 .help(chk.title.clone())
                 .on_press(move |st: &mut AppState| match &face {
@@ -790,7 +815,7 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
                             st.tab = Tab::View;
                         }
                     }
-                    None => st.tab = Tab::TryIt,
+                    None => st.set_tab(Tab::TryIt),
                 })
                 .child(el().pt(1.0).child(severity_glyph(chk.severity, 13.0, p)))
                 .child(lines),
@@ -1029,6 +1054,24 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
             RenderMode::FeaStress,
             "3D von Mises stress heatmap (F)",
         ),
+        (
+            "mode_thermal",
+            "Thermal",
+            RenderMode::Thermal,
+            "3D CHT temperature heatmap",
+        ),
+        (
+            "mode_flow",
+            "Flow",
+            RenderMode::FlowVelocity,
+            "3D LBM airflow velocity field",
+        ),
+        (
+            "mode_modal",
+            "Modal",
+            RenderMode::ModalMode,
+            "Fundamental Lanczos vibration mode",
+        ),
     ];
 
     let mut dock = hud(p)
@@ -1038,7 +1081,7 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
         let active = mode == target;
         dock = dock.child(
             hud_button(key, active, p)
-                .px(10.0)
+                .px(8.0)
                 .help(help)
                 .on_press(move |st: &mut AppState| st.set_render_mode(target))
                 .child(text(label).font(META_STRONG).color(if active {
@@ -1279,6 +1322,23 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             ("High", amber),
             ("Peak", red),
         ],
+        RenderMode::Thermal => &[
+            ("Ambient", Color::srgb_u8(20, 12, 46)),
+            ("Warm", Color::srgb_u8(168, 42, 108)),
+            ("Hot", Color::srgb_u8(242, 118, 34)),
+            ("Peak °C", Color::srgb_u8(252, 248, 178)),
+        ],
+        RenderMode::FlowVelocity => &[
+            ("Stagnant", Color::srgb_u8(12, 34, 92)),
+            ("Mid m/s", Color::srgb_u8(18, 148, 168)),
+            ("Fast", Color::srgb_u8(94, 214, 152)),
+            ("Peak", Color::srgb_u8(232, 250, 224)),
+        ],
+        RenderMode::ModalMode => &[
+            ("−Disp", Color::srgb_u8(46, 104, 214)),
+            ("Node 0", neutral),
+            ("+Disp", Color::srgb_u8(226, 66, 52)),
+        ],
     };
     let mut keys = row().gap(14.0).items_center();
     for (label, color) in entries {
@@ -1467,7 +1527,7 @@ fn face_sheet(s: &AppState, face: &FaceMeta, p: &Palette) -> El {
                         .grow(1.0)
                         .h(27.0)
                         .center()
-                        .on_press(|st: &mut AppState| st.tab = Tab::Code)
+                        .on_press(|st: &mut AppState| st.set_tab(Tab::Code))
                         .child(text("Show in code").font(META_STRONG).color(p.text_muted)),
                 ),
         );
@@ -2320,6 +2380,20 @@ struct MustResult {
 
 /// Finds the proof result that answers one `must` line, with the number behind it.
 fn must_result(line: &str, s: &AppState) -> MustResult {
+    if PhysicsRule::covers(line) {
+        let answer = PhysicsRule::parse(line).and_then(|rule| s.judge_rule(&rule));
+        return match answer {
+            Some((severity, evidence)) => MustResult {
+                severity: Some(severity),
+                evidence,
+            },
+            None => MustResult {
+                severity: None,
+                evidence: "no solver covers this rule".to_string(),
+            },
+        };
+    }
+
     let lower = line.to_ascii_lowercase();
     let checks = &s.proof.checks;
 
@@ -2440,10 +2514,15 @@ fn tokenize_parts_line(line: &str, p: &Palette) -> Vec<Span> {
     let number = blend(p.text, p.warn, 0.4);
     let mut spans = Vec::new();
     let bytes = line.as_bytes();
+    let first = bytes.len() - line.trim_start().len();
     let mut i = 0;
+    // Set by a number and kept across the space after it, where its unit stands.
+    let mut counted = false;
 
     while i < bytes.len() {
         let b = bytes[i];
+        let after_number = counted;
+        counted &= b == b' ';
         if b == b'#' || (b == b'/' && bytes.get(i + 1) == Some(&b'/')) {
             spans.push(Span::new(i, bytes.len()).color(p.text_dim));
             break;
@@ -2478,6 +2557,7 @@ fn tokenize_parts_line(line: &str, p: &Palette) -> Vec<Span> {
             if i > unit {
                 spans.push(Span::new(unit, i).color(p.text_dim));
             }
+            counted = i == unit;
             continue;
         }
         if b.is_ascii_alphabetic() || b == b'_' {
@@ -2485,16 +2565,28 @@ fn tokenize_parts_line(line: &str, p: &Palette) -> Vec<Span> {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
+            if after_number && line[start..].starts_with("N*m") {
+                i = start + "N*m".len();
+            }
             let word = &line[start..i];
-            if matches!(
-                word,
-                "parts" | "param" | "buy" | "must" | "part" | "profile"
-            ) {
+            // `heat`, `fan`, `magnet` and `motor` open a declaration; anywhere else on a line
+            // they are the names of parts and faces. The new units only follow a number.
+            let declares = start == first && matches!(word, "heat" | "fan" | "magnet" | "motor");
+            let measures =
+                after_number && matches!(word, "W" | "cfm" | "Hz" | "C" | "N*m" | "m" | "fins");
+            if declares
+                || matches!(
+                    word,
+                    "parts" | "param" | "buy" | "must" | "part" | "profile"
+                )
+            {
                 spans.push(Span::new(start, i).color(keyword));
-            } else if matches!(
-                word,
-                "in" | "step" | "x" | "mm" | "deg" | "N" | "MPa" | "g" | "eur" | "EUR"
-            ) {
+            } else if measures
+                || matches!(
+                    word,
+                    "in" | "step" | "x" | "mm" | "deg" | "N" | "MPa" | "g" | "eur" | "EUR"
+                )
+            {
                 spans.push(Span::new(start, i).color(p.text_dim));
             }
             continue;
@@ -2549,7 +2641,6 @@ impl SimTarget for AppState {
 }
 
 fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
-    let bench_w = if frame.compact { 320.0 } else { 384.0 };
     col()
         .key("tab_body_try")
         .grow(1.0)
@@ -2567,7 +2658,7 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .h_full()
                         .child(viewport_stage(s, p, frame, false)),
                 )
-                .child(test_bench(s, p, frame).w(bench_w)),
+                .child(test_bench(s, p, frame).w(frame.bench_w())),
         )
         .child(proof_audit(s, p, frame))
 }
@@ -2582,14 +2673,29 @@ fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severity) {
             s.sim.safety_factor_xy.min(s.sim.safety_factor_z),
         ),
     };
+    // The worst answer among the physics rules the file declares.
+    let physics = s
+        .physics_rules()
+        .iter()
+        .filter_map(|rule| s.judge_rule(rule))
+        .map(|(severity, _)| severity)
+        .max_by_key(|severity| match severity {
+            Severity::Pass => 0,
+            Severity::Warn => 1,
+            Severity::Fail => 2,
+        });
     if s.sim.swept_collision {
         ("Collision", Severity::Fail)
     } else if !holds {
         ("Overloaded", Severity::Fail)
     } else if s.try_it_suite.as_ref().is_some_and(|suite| !suite.passed) {
         ("Motion fails", Severity::Fail)
+    } else if physics == Some(Severity::Fail) {
+        ("Misses a rule", Severity::Fail)
     } else if margin < target {
         ("Below target", Severity::Warn)
+    } else if physics == Some(Severity::Warn) {
+        ("Near a limit", Severity::Warn)
     } else {
         ("Within limits", Severity::Pass)
     }
@@ -2599,6 +2705,10 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
     let target = s.sim_target();
     let (status, severity) = bench_verdict(s, target);
 
+    let articulated = matches!(
+        s.doc.model_kind,
+        ModelKind::CableClip | ModelKind::GearedLatch
+    );
     let mut inputs = row().w_full().gap(24.0).child(bench_input(
         "load",
         BenchInput {
@@ -2607,14 +2717,11 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
             unit: "N",
             range: [10.0, s.max_load_n()],
             step: 5.0,
+            inline: frame.short() && !articulated,
         },
         p,
         AppState::set_load_n,
     ));
-    let articulated = matches!(
-        s.doc.model_kind,
-        ModelKind::CableClip | ModelKind::GearedLatch
-    );
     if articulated {
         let swing_label = if s.doc.model_kind == ModelKind::GearedLatch {
             "Cam angle"
@@ -2629,6 +2736,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
                 unit: "°",
                 range: [0.0, 95.0],
                 step: 5.0,
+                inline: false,
             },
             p,
             AppState::set_latch_angle,
@@ -2642,12 +2750,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
             fea.safety_factor_xy,
             fea.safety_factor_z,
             fea.critical_face.clone(),
-            // A narrow bench keeps the method and drops the size of the mesh.
-            if frame.compact {
-                "H8 FEA".to_string()
-            } else {
-                format!("H8 FEA · {} elems", fea.element_count)
-            },
+            format!("H8 FEA · {} elems", fea.element_count),
         ),
         None => (
             s.sim.peak_stress_mpa,
@@ -2665,38 +2768,12 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
     let yield_xy_mpa = mat_props.yield_xy_mpa as f32;
     let yield_z_mpa = mat_props.yield_z_mpa as f32;
 
-    let heatmap = s.render_mode() == RenderMode::FeaStress;
     let stress_header = row()
         .w_full()
-        .h(24.0)
-        .items_center()
+        .items_baseline()
         .justify_between()
-        .child(
-            row()
-                .gap(8.0)
-                .items_baseline()
-                .child(text("Anisotropic stress").font(TITLE).color(p.text))
-                .child(text(source).font(META).color(p.text_dim)),
-        )
-        .child(
-            switch(
-                "btn_try_fea_stress",
-                "3D stress",
-                "Colour the model by von Mises stress (F)",
-                heatmap,
-                p,
-                |st| {
-                    let next = if st.render_mode() == RenderMode::FeaStress {
-                        RenderMode::Shaded
-                    } else {
-                        RenderMode::FeaStress
-                    };
-                    st.set_render_mode(next);
-                },
-            )
-            .h(24.0)
-            .mr(-8.0),
-        );
+        .child(text("Anisotropic stress").font(TITLE).color(p.text))
+        .child(text(source).font(META).color(p.text_dim));
 
     let pill_pad = if frame.compact { 7.0 } else { 8.0 };
     let orient = |key: &'static str, label: &'static str, orient: PrintOrientation| {
@@ -2799,8 +2876,16 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         .find(|top| highest <= *top * 0.98)
         .unwrap_or(100.0);
     let gauge = |title: &'static str, axis: &'static str, factor: f32, yield_mpa: f32| {
-        safety_gauge(title, axis, factor, yield_mpa, target, scale, p)
+        // Without the scale under the gauges, each one names the target its mark stands for.
+        let note = if frame.short() {
+            format!("{axis} min {target:.1}×")
+        } else {
+            format!("{axis} yield {yield_mpa:.0} MPa")
+        };
+        safety_gauge(title, axis, note, factor, target, scale, p)
     };
+    let scale_row = (!frame.short()).then(|| safety_scale(target, scale, p).mt(-4.0));
+    let pad = if frame.short() { 10.0 } else { 12.0 };
 
     col()
         .key("try_bench_pane")
@@ -2809,10 +2894,10 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         .fill(p.sidebar)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
-        .px(if frame.compact { 18.0 } else { 24.0 })
-        .pt(12.0)
-        .pb(12.0)
-        .gap(10.0)
+        .px(frame.summary_pad())
+        .pt(pad)
+        .pb(pad)
+        .gap(frame.bench_gap())
         .child(
             row()
                 .w_full()
@@ -2829,7 +2914,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
                 ),
         )
         .child(inputs)
-        .children(motion_summary(s, articulated, p))
+        .children(motion_summary(s, articulated, frame, p))
         .child(hairline(p))
         .child(stress_header)
         .child(fea_controls)
@@ -2842,14 +2927,238 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .gap(7.0)
                 .child(gauge("Along layers", "XY", sf_xy, yield_xy_mpa))
                 .child(gauge("Across layers", "Z", sf_z, yield_z_mpa))
-                .child(safety_scale(target, scale, p).mt(-4.0)),
+                .children(scale_row),
         )
+        .child(hairline(p))
+        .child(physics_section(s, p, frame))
+}
+
+/// The solved fields beyond strength: which one colours the model, and the figure each one gives.
+fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
+    let mode = s.render_mode();
+    let pad = if frame.compact { 7.0 } else { 9.0 };
+    let field = |key: &'static str, label: &'static str, help: &'static str, field: RenderMode| {
+        let active = mode == field;
+        // Pressing the lit field again gives the material view back.
+        choice(key, label, active, p, move |st| {
+            let lit = st.render_mode() == field;
+            st.set_render_mode(if lit { RenderMode::Shaded } else { field });
+        })
+        .px(pad)
+        .help(if active {
+            "Back to the material view"
+        } else {
+            help
+        })
+    };
+    let header = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            text(if frame.compact {
+                "Physics"
+            } else {
+                "Multi-physics"
+            })
+            .font(TITLE)
+            .color(p.text),
+        )
+        .child(
+            segmented("try_field_toggle", p)
+                .child(field(
+                    "btn_try_fea_stress",
+                    "Stress",
+                    "Colour the model by von Mises stress (F)",
+                    RenderMode::FeaStress,
+                ))
+                .child(field(
+                    "try_field_thermal",
+                    "Thermal",
+                    "Colour the model by temperature",
+                    RenderMode::Thermal,
+                ))
+                .child(field(
+                    "try_field_flow",
+                    "Flow",
+                    "Colour the model by air speed",
+                    RenderMode::FlowVelocity,
+                ))
+                .child(field(
+                    "try_field_modal",
+                    "Modal",
+                    "Colour the model by its first vibration mode",
+                    RenderMode::ModalMode,
+                )),
+        );
+    col()
+        .key("try_physics")
+        .w_full()
+        .gap(if frame.short() { 5.0 } else { 7.0 })
+        .child(header)
+        .children(physics_readouts(s, p, frame))
+        .children(top_lever(s, p, frame))
+}
+
+/// One solved figure on the bench, with what it depends on under it.
+struct PhysicsFigure {
+    label: String,
+    value: String,
+    note: String,
+    help: String,
+    severity: Severity,
+}
+
+/// Only results that stand on something the file declares, or that every solid has.
+fn physics_figures(s: &AppState, frame: Frame) -> Vec<PhysicsFigure> {
+    // A figure takes the colour of the rule it answers. One without a rule is only a figure.
+    let judged = |about: fn(&PhysicsRule) -> bool| {
+        s.physics_rules()
+            .iter()
+            .filter(|rule| about(rule))
+            .filter_map(|rule| s.judge_rule(rule))
+            .map(|(severity, _)| severity)
+            .find(|severity| *severity != Severity::Pass)
+            .unwrap_or(Severity::Pass)
+    };
+    let mut figures = Vec::new();
+    if let Some(cht) = s
+        .cht_report
+        .as_ref()
+        .filter(|_| !s.doc.heat_sources.is_empty())
+    {
+        figures.push(PhysicsFigure {
+            label: "Thermal".into(),
+            value: format!("{:.1} °C", cht.max_soc_c),
+            note: format!("wall {:.0} °C", cht.max_wall_c),
+            help: typographic(&cht.summary),
+            severity: judged(|r| matches!(r, PhysicsRule::Temperature { .. })),
+        });
+    }
+    if let Some(modal) = &s.modal_report {
+        let shaper = modal.klipper_shaper.as_str();
+        figures.push(PhysicsFigure {
+            label: "Modal f₁".into(),
+            value: format!("{:.0} Hz", modal.fundamental_hz),
+            note: if frame.compact {
+                shaper.to_string()
+            } else {
+                format!("Klipper {shaper}")
+            },
+            help: typographic(&modal.summary),
+            severity: judged(|r| matches!(r, PhysicsRule::Resonance { .. })),
+        });
+    }
+    if let Some(drop) = &s.drop_report {
+        figures.push(PhysicsFigure {
+            label: format!("Drop {} m", s.drop_height_m()),
+            value: format!("{:.2}×", drop.boss_shear_sf),
+            note: format!("{:.0} G", drop.peak_deceleration_g),
+            help: typographic(&drop.summary),
+            severity: judged(|r| matches!(r, PhysicsRule::Drop { .. })),
+        });
+    }
+    if let Some(mag) = &s.mag_report {
+        let gap = s.effective_params().get("magnet_gap").copied();
+        figures.push(PhysicsFigure {
+            label: "Magnet".into(),
+            value: format!("{:.1} N", mag.pull_force_n),
+            note: format!("{:.2} mm", gap.unwrap_or(0.40)),
+            help: typographic(&mag.summary),
+            severity: judged(|r| matches!(r, PhysicsRule::Pull { .. })),
+        });
+    }
+    if let Some(mc) = &s.mc_report {
+        figures.push(PhysicsFigure {
+            label: "Yield".into(),
+            value: format!("{:.1}%", mc.assembly_yield_pct),
+            note: format!("Cpk {:.2}", mc.cpk),
+            help: typographic(&mc.summary),
+            severity: judged(|r| matches!(r, PhysicsRule::Assembly { .. })),
+        });
+    }
+    figures
+}
+
+fn physics_readouts(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
+    let figures = physics_figures(s, frame);
+    if figures.is_empty() {
+        return None;
+    }
+    // A full strip spreads over the bench; two or three figures stay together at its left edge.
+    let mut strip = row().key("try_physics_readouts").w_full().items_start();
+    let full = figures.len() > 3;
+    strip = if full {
+        strip.justify_between()
+    } else {
+        strip.gap(28.0)
+    };
+    for figure in figures {
+        let ink = match figure.severity {
+            Severity::Pass => p.text,
+            severity => severity_color(severity, p),
+        };
+        let label = text(figure.label).font(META).color(p.text_dim);
+        let value = text(figure.value).font(MONO).color(ink);
+        let note = text(figure.note).font(META_NUM).color(p.text_dim);
+        let tile = col()
+            .gap(if frame.short() { 1.0 } else { 2.0 })
+            .help(figure.help)
+            .child(label);
+        // Two figures in a short window have the width to keep their notes beside them.
+        strip = strip.child(if frame.short() && !full {
+            tile.child(row().gap(8.0).items_baseline().child(value).child(note))
+        } else {
+            tile.child(value).child(note)
+        });
+    }
+    Some(strip)
+}
+
+/// The parameter that buys the most margin per gram, and the step that would try it.
+fn top_lever(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
+    let report = s.gradients_report.as_ref()?;
+    let best = report.best_pareto_param.as_ref()?;
+    let lever = report.gradients.iter().find(|g| g.param_name == *best)?;
+    let real_minus = |value: String| value.replace('-', "−");
+    // Small slopes keep two figures, so a real lever never reads as zero.
+    let decimals = if lever.d_sf_dp.abs() < 0.95 { 2 } else { 1 };
+    let slope = real_minus(format!("{:+.decimals$}", lever.d_sf_dp));
+    let step = real_minus(format!(
+        "{:+.*}",
+        step_decimals(lever.suggested_delta.abs() as f32),
+        lever.suggested_delta
+    ));
+    let label = "Top lever";
+    let figure = format!("{best} {slope} SF/{}", lever.unit);
+    let trial = format!("try {step} {}", lever.unit);
+    // The step to try is the first thing a long parameter name pushes out.
+    let needed = sans_width(label, META.size)
+        + figure.chars().count() as f32 * MONO_SMALL.size * MONO_ADVANCE
+        + sans_width(&trial, META.size)
+        + 24.0;
+    let trial = (needed <= frame.bench_w() - 2.0 * frame.summary_pad())
+        .then(|| text(trial).font(META_NUM).color(p.text_dim));
+    Some(
+        row()
+            .key("try_top_lever")
+            .w_full()
+            .gap(8.0)
+            .items_baseline()
+            .help(typographic(&report.summary))
+            .child(text(label).font(META).color(p.text_dim))
+            .child(text(figure).font(MONO_SMALL).color(p.text))
+            .child(el().grow(1.0))
+            .children(trial),
+    )
 }
 
 /// What moving the parts showed: whether the swing is clear, and what the 120 Hz run measured.
-fn motion_summary(s: &AppState, articulated: bool, p: &Palette) -> Option<El> {
+fn motion_summary(s: &AppState, articulated: bool, frame: Frame, p: &Palette) -> Option<El> {
     let collides = s.sim.swept_collision;
-    let swing = (articulated || collides).then(|| {
+    // A clear swing gives its line up where height is scarce; a collision never does.
+    let roomy = frame.content_h() >= 700.0;
+    let swing = (collides || articulated && roomy).then(|| {
         // The headline fits one line; the swept range behind it stays in the tooltip.
         let note = s.sim.swept_note.replace("..", " to ");
         let headline = note.split(" (").next().unwrap_or(&note).to_string();
@@ -2910,6 +3219,8 @@ struct BenchInput {
     unit: &'static str,
     range: [f32; 2],
     step: f32,
+    /// Sets the label beside the figure instead of above it, where there is width but no height.
+    inline: bool,
 }
 
 fn bench_input(
@@ -2924,19 +3235,28 @@ fn bench_input(
         unit,
         range: [min, max],
         step,
+        inline,
     } = input;
+    let label = text(label).font(META).color(p.text_dim);
+    let figure = measure(&format!("{value:.0}"), unit, READOUT, p);
+    let (above, figure) = if inline {
+        let line = row().gap(10.0).items_baseline();
+        (None, line.child(label).child(figure))
+    } else {
+        (Some(label), figure)
+    };
     col()
         .key(format!("bench_{key}"))
         .w(0.0)
         .grow(1.0)
         .gap(1.0)
-        .child(text(label).font(META).color(p.text_dim))
+        .children(above)
         .child(
             row()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .child(measure(&format!("{value:.0}"), unit, READOUT, p))
+                .child(figure)
                 .child(
                     row()
                         .gap(2.0)
@@ -2998,8 +3318,8 @@ fn measure(value: &str, unit: &str, font: TextStyle, p: &Palette) -> El {
 fn safety_gauge(
     title: &'static str,
     axis: &'static str,
+    note: String,
     factor: f32,
-    yield_mpa: f32,
     target: f32,
     scale: f32,
     p: &Palette,
@@ -3038,11 +3358,7 @@ fn safety_gauge(
                         .gap(8.0)
                         .items_baseline()
                         .child(text(title).font(LABEL).color(p.text))
-                        .child(
-                            text(format!("{axis} yield {yield_mpa:.0} MPa"))
-                                .font(META)
-                                .color(p.text_dim),
-                        ),
+                        .child(text(note).font(META).color(p.text_dim)),
                 )
                 .child(measure(&shown, "×", STAT, p)),
         )
@@ -3194,7 +3510,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
                         ))
                         .child(
                             text(if full_titles {
-                                chk.title.clone()
+                                typographic(&chk.title)
                             } else {
                                 check_label(chk, &s.proof.checks)
                             })
@@ -4803,14 +5119,16 @@ fn bom_spec(item: &BomRow) -> String {
     let process = match item.kind.as_str() {
         "CNC" => Process::Cnc,
         "Sheet" => Process::Sheet,
+        "PCB" => Process::Pcb,
         "Printed" => Process::of_made(material, &[&item.part_name]),
         _ => Process::Buy,
     };
     let spec = match process {
-        Process::Cnc => material,
-        // "Sheet · 5052-H32 Aluminum Sheet" would say it twice.
-        Process::Sheet => material.trim_end_matches(" Sheet"),
-        Process::Print | Process::Buy => &item.spec,
+        Process::Cnc => material.to_string(),
+        // "Sheet · 5052-H32 Aluminum Sheet" would say it twice, and so would "PCB · FR4 PCB".
+        Process::Sheet => material.trim_end_matches(" Sheet").to_string(),
+        Process::Pcb => material.replace(" PCB", ""),
+        Process::Print | Process::Buy => item.spec.clone(),
     };
     format!("{} · {spec}", process.label())
 }
@@ -5385,9 +5703,29 @@ fn check_name(code: DiagnosticCode) -> &'static str {
     }
 }
 
+/// Checks that a physics solver answers share the fit code, and go by what they simulate.
+fn physics_check(chk: &CheckItem) -> Option<&'static str> {
+    if chk.code != DiagnosticCode::Fit {
+        return None;
+    }
+    let about = |word: &str| chk.title.contains(word);
+    if about("Monte Carlo") {
+        Some("Monte Carlo")
+    } else if about("thermal budget") {
+        Some("SoC thermal")
+    } else if about("latch pull") {
+        Some("Magnet pull")
+    } else {
+        None
+    }
+}
+
 /// The short name of a check. Machining checks share a diagnostic code with assembly retention
 /// (and their walls and fits with printed ones), so those go by what their title says they measure.
 fn check_kind(chk: &CheckItem) -> &'static str {
+    if let Some(name) = physics_check(chk) {
+        return name;
+    }
     let Some(rest) = chk.title.strip_prefix("CNC ") else {
         return check_name(chk.code);
     };
@@ -5417,8 +5755,18 @@ fn check_label(chk: &CheckItem, all: &[CheckItem]) -> String {
     let repeated = all.iter().filter(|c| check_kind(c) == name).count() > 1;
     match (&chk.face, repeated) {
         (Some(face), true) => {
-            let leaf = face.rsplit('.').next().unwrap_or(face).replace('_', " ");
-            let kind = if name.starts_with("CNC ") {
+            // `mount[fl]` stands for all four mounts, unless another of them has its own row.
+            let stem = |face: &str| face.split('[').next().unwrap_or(face).to_string();
+            let alone = !all.iter().any(|other| {
+                check_kind(other) == name
+                    && other
+                        .face
+                        .as_ref()
+                        .is_some_and(|f| f != face && stem(f) == stem(face))
+            });
+            let shown = if alone { stem(face) } else { face.clone() };
+            let leaf = shown.rsplit('.').next().unwrap_or(&shown).replace('_', " ");
+            let kind = if name.starts_with("CNC ") || physics_check(chk).is_some() {
                 name.to_string()
             } else {
                 name.to_lowercase()
@@ -5510,6 +5858,18 @@ impl Reading {
             figure: typographic(raw),
             gap: None,
         };
+        // A stackup ends in the band of gaps it saw: `99.98% yield · Cpk 2.56 · [+0.2, +0.3] mm`.
+        if let Some((figure, band)) = raw
+            .strip_suffix("] mm")
+            .and_then(|raw| raw.split_once(" · ["))
+            && let Some((low, high)) = band.split_once(", ")
+            && let (Ok(low), Ok(high)) = (low.parse(), high.parse())
+        {
+            return Self {
+                figure: typographic(figure),
+                gap: Some(format!("{} mm", signed_band(low, high))),
+            };
+        }
         let Some((figure, note)) = raw
             .strip_suffix(')')
             .and_then(|raw| raw.split_once(" mm ("))
@@ -5534,12 +5894,7 @@ impl Reading {
         };
         let gap = match bounds[..] {
             [gap] => signed(gap),
-            // Rounded outwards, so the range shown never looks safer than the one measured.
-            [low, high] => format!(
-                "{} to {}",
-                signed((low * 100.0 + 1e-6).floor() / 100.0),
-                signed((high * 100.0 - 1e-6).ceil() / 100.0)
-            ),
+            [low, high] => signed_band(low, high),
             _ => return whole(),
         };
         Self {
@@ -5547,6 +5902,15 @@ impl Reading {
             gap: Some(format!("{gap} mm")),
         }
     }
+}
+
+/// Rounded outwards, so the range shown never looks safer than the one measured.
+fn signed_band(low: f64, high: f64) -> String {
+    format!(
+        "{} to {}",
+        signed((low * 100.0 + 1e-6).floor() / 100.0),
+        signed((high * 100.0 - 1e-6).ceil() / 100.0)
+    )
 }
 
 /// `-0.21` → `−0.21`, `0.05` → `+0.05`.
@@ -5632,7 +5996,10 @@ fn fit_measure(raw: &str, size: f32, budget: f32) -> String {
 /// What a check that needs attention shows in a narrow row: the number its limit is about, so the
 /// two lines can be compared. For a fit that is the gap, for a clash the count.
 fn failing_measure(chk: &CheckItem, size: f32, budget: f32) -> String {
-    if let Some(gap) = Reading::of(&chk.measured).gap {
+    // A stackup is limited by its yield, which it states first.
+    if physics_check(chk).is_none()
+        && let Some(gap) = Reading::of(&chk.measured).gap
+    {
         return gap;
     }
     let shown = fit_measure(&chk.measured, size, budget);
@@ -6009,7 +6376,7 @@ mod tests {
                 {
                     let range = Reading::of(&chk.measured).figure.replace(" printed", "");
                     assert!(
-                        shown.iter().any(|(value, _)| *value == range),
+                        shown.iter().any(|(value, _)| value.starts_with(&range)),
                         "{range:?} is whole in sample {sample} at {size:?}"
                     );
                 }
@@ -6202,7 +6569,13 @@ mod tests {
                     state.apply_theme(theme);
                     let rt = window(state, size);
                     let context = format!("sample {sample}, {}, {size:?}", theme.label());
-                    for key in ["try_stats", "gauge_XY", "gauge_Z", "gauge_scale"] {
+                    for key in [
+                        "try_stats",
+                        "gauge_XY",
+                        "gauge_Z",
+                        "gauge_scale",
+                        "try_physics",
+                    ] {
                         assert!(
                             inside(&rt, key, "try_bench_pane"),
                             "{key} is cut off: {context}"
@@ -6216,16 +6589,17 @@ mod tests {
                     // Air under the last line, and the audit starts below the bench.
                     let rect = |key: &str| rt.presented(key).expect("on screen").0;
                     let ([_, top, _, h], [_, y, _, tall]) =
-                        (rect("try_bench_pane"), rect("gauge_scale"));
-                    assert!(top + h - (y + tall) >= 11.5, "{context}");
+                        (rect("try_bench_pane"), rect("try_physics"));
+                    let air = top + h - (y + tall);
+                    assert!(air >= 11.5, "{air} points of air, {context}");
                     assert!(rect("proof_audit_table")[1] >= top + h - 0.5, "{context}");
                     state = rt.state;
                 }
             }
         }
-        // The smallest window still shows both bars; only the scale beneath may need a scroll.
+        // The smallest window still shows both bars and the physics under them.
         let rt = latch_bench((960.0, 640.0), |_| {});
-        for key in ["gauge_XY", "gauge_Z"] {
+        for key in ["gauge_XY", "gauge_Z", "try_physics"] {
             assert!(inside(&rt, key, "try_bench_pane"), "{key} at 960 × 640");
         }
     }
@@ -6613,6 +6987,10 @@ mod tests {
         assert_eq!(process("304 Stainless Steel", "plate"), Process::Cnc);
         assert_eq!(process("PETG", "sheet_holder"), Process::Print);
         assert_eq!(process("Steel-filled PLA", "knob"), Process::Print);
+        assert_eq!(process("FR4 PCB / Silicon", "pcb_soc"), Process::Pcb);
+        assert_eq!(process("FR-4 laminate", "driver"), Process::Pcb);
+        // A printed holder for a board is still printed.
+        assert_eq!(process("PETG", "pcb_tray"), Process::Print);
 
         let mut state = AppState::new_with_sample(4, ThemePreset::Graphite);
         for size in BRACKET_DESKS {
@@ -6723,5 +7101,349 @@ mod tests {
         // A model that is only printed has no shop facts to show.
         let rt = desk(0, (1280.0, 800.0), |st| st.set_tab(Tab::BuildIt));
         assert!(rt.presented("shop_summary").is_none());
+    }
+
+    const POD: usize = 5;
+
+    /// Every sample in every theme at the three window sizes, one sample to a test so they run
+    /// side by side.
+    fn sidebar_stays_readable(sample: usize) {
+        let mut state = AppState::new_with_sample(sample, ThemePreset::Graphite);
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("sample {sample}, {}, {size:?}", theme.label());
+                assert_no_overlap(&rt, "sidebar_scroll", &context);
+                let ([x, _, w, _], _) = rt.presented("sidebar_scroll").expect("the sidebar");
+                for (word, [at, _, wide, _]) in ink(&rt, "sidebar_scroll") {
+                    assert!(
+                        at >= x + 7.5 && at + wide <= x + w - 7.5,
+                        "{word:?} leaves the sidebar: {context}"
+                    );
+                }
+                for title in ["MODELS", "PARTS", "CHECKS", "PINS"] {
+                    let shown = ink(&rt, "sidebar_scroll");
+                    assert!(
+                        shown.iter().any(|(t, _)| t.to_uppercase() == title),
+                        "{title} is listed: {context}"
+                    );
+                }
+                assert!(rt.presented("model_pick_5").is_some(), "{context}");
+                if size.1 >= 800.0 {
+                    let rect = |key: &str| rt.presented(key).expect("on screen").0;
+                    let ([_, top, _, h], [_, y, _, _]) =
+                        (rect("sidebar_scroll"), rect("pin_row_0"));
+                    assert!(
+                        y + 20.0 <= top + h,
+                        "the first pin starts in view: {context}"
+                    );
+                }
+                state = rt.state;
+            }
+        }
+    }
+
+    #[test]
+    fn bearing_block_sidebar_stays_readable() {
+        sidebar_stays_readable(0);
+    }
+
+    #[test]
+    fn cable_clip_sidebar_stays_readable() {
+        sidebar_stays_readable(1);
+    }
+
+    #[test]
+    fn enclosure_sidebar_stays_readable() {
+        sidebar_stays_readable(2);
+    }
+
+    #[test]
+    fn geared_latch_sidebar_stays_readable() {
+        sidebar_stays_readable(3);
+    }
+
+    #[test]
+    fn servo_bracket_sidebar_stays_readable() {
+        sidebar_stays_readable(4);
+    }
+
+    #[test]
+    fn actuator_pod_sidebar_stays_readable() {
+        sidebar_stays_readable(POD);
+    }
+
+    #[test]
+    fn the_pod_names_its_processes_and_its_physics() {
+        let mut state = AppState::new_with_sample(POD, ThemePreset::Graphite);
+        for size in BRACKET_DESKS {
+            let rt = window(state, size);
+            let made: Vec<String> = part_rows(&rt.state)
+                .iter()
+                .map(|members| ink(&rt, &format!("part_row_{}", members[0])))
+                .map(|words| words[words.len() - 2].0.clone())
+                .collect();
+            assert_eq!(
+                made,
+                ["Print", "CNC", "PCB", "Buy", "Print", "Buy", "Buy"],
+                "{size:?}"
+            );
+            state = rt.state;
+        }
+        let checks = &state.proof.checks;
+        let labels: Vec<String> = checks.iter().map(|c| check_label(c, checks)).collect();
+        for label in [
+            "Mount fit",
+            "Magnet fit",
+            "Monte Carlo",
+            "SoC thermal",
+            "Magnet pull",
+        ] {
+            let named = labels.iter().filter(|l| *l == label).count();
+            assert_eq!(named, 1, "{label} in {labels:?}");
+        }
+
+        let board = state.fab.bom.iter().find(|row| row.spec.contains("FR4"));
+        assert_eq!(
+            bom_spec(board.expect("a board on the bill")),
+            "PCB · FR4 / Silicon"
+        );
+    }
+
+    #[test]
+    fn mounts_with_their_own_rows_keep_their_index() {
+        let state = AppState::new_with_sample(POD, ThemePreset::Graphite);
+        let mut checks = state.proof.checks.clone();
+        let at = |face: &str| {
+            let is = |c: &CheckItem| c.face.as_deref() == Some(face);
+            state.proof.checks.iter().position(is).expect("a check")
+        };
+        let mut other = checks[at("pod_housing.mount[fl]")].clone();
+        other.face = Some("pod_housing.mount[fr]".into());
+        checks.push(other);
+        let first = &checks[at("pod_housing.mount[fl]")];
+        assert_eq!(check_label(first, &checks), "Mount[fl] fit");
+    }
+
+    #[test]
+    fn a_stackup_reads_as_its_yield_and_its_gap() {
+        let raw = "99.98% yield · Cpk 1.21 · [-0.041, +0.340] mm";
+        let reading = Reading::of(raw);
+        assert_eq!(reading.figure, "99.98% yield · Cpk 1.21");
+        assert_eq!(reading.gap.as_deref(), Some("−0.05 to +0.34 mm"));
+
+        // One that fails is shown by the yield its limit is about.
+        let state = AppState::new_with_sample(POD, ThemePreset::Graphite);
+        let is_stackup = |c: &&CheckItem| physics_check(c) == Some("Monte Carlo");
+        let mut chk = state.proof.checks.iter().find(is_stackup).unwrap().clone();
+        chk.severity = Severity::Fail;
+        chk.measured = raw.into();
+        let shown = failing_measure(&chk, MONO_SMALL.size, 100.0);
+        assert!(shown.starts_with("99.98%"), "{shown}");
+    }
+
+    /// The pod's bench at every size and theme, then the field switcher, on one solved state.
+    #[test]
+    fn the_pod_bench_reads_out_its_physics_and_switches_fields() {
+        let mut state = AppState::new_with_sample(POD, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        state.set_render_mode(RenderMode::Thermal);
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                let context = format!("{}, {size:?}", theme.label());
+                for key in [
+                    "bench_load",
+                    "try_stats",
+                    "gauge_XY",
+                    "gauge_Z",
+                    "try_field_toggle",
+                    "try_physics_readouts",
+                    "try_top_lever",
+                ] {
+                    assert!(inside(&rt, key, "try_bench_pane"), "{key}: {context}");
+                }
+                for pane in ["try_bench_pane", "proof_audit_table"] {
+                    assert_no_overlap(&rt, pane, &context);
+                }
+                // The bench ends in clear air, and its figures keep a gap between them.
+                let rect = |key: &str| rt.presented(key).expect("on screen").0;
+                let ([_, top, _, h], [_, y, _, tall]) =
+                    (rect("try_bench_pane"), rect("try_top_lever"));
+                assert!(top + h - (y + tall) >= 9.5, "{context}");
+                let mut columns = ink(&rt, "try_physics_readouts");
+                assert_eq!(columns.len(), 15, "five figures: {columns:?}");
+                columns.sort_by(|(_, a), (_, b)| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+                for pair in columns.windows(2) {
+                    let ((a, [ax, ay, aw, _]), (b, [bx, by, _, _])) = (&pair[0], &pair[1]);
+                    assert!(
+                        (ay - by).abs() > 1.0 || bx - (ax + aw) >= 5.0,
+                        "{a:?} crowds {b:?}: {context}"
+                    );
+                }
+                for figure in ["66.6 °C", "682 Hz", "3.66×", "7.6 N", "100.0%"] {
+                    assert!(
+                        says(&rt, "try_physics_readouts", figure),
+                        "{figure}: {context}"
+                    );
+                }
+                assert!(says(&rt, "try_top_lever", "wall +2.9 SF/mm"), "{context}");
+                state = rt.state;
+            }
+        }
+
+        let mut rt = window(state, (1280.0, 800.0));
+        for (key, mode) in [
+            ("btn_try_fea_stress", RenderMode::FeaStress),
+            ("try_field_thermal", RenderMode::Thermal),
+            ("try_field_flow", RenderMode::FlowVelocity),
+            ("try_field_modal", RenderMode::ModalMode),
+        ] {
+            let at = center(&rt, key);
+            drag(&mut rt, at, at);
+            assert_eq!(rt.state.render_mode(), mode, "{key} colours the model");
+            let field = rt
+                .state
+                .viewport
+                .lock()
+                .expect("viewport")
+                .stress_values
+                .clone();
+            assert_eq!(
+                field.expect("a field to colour by").len(),
+                rt.state.mesh.vertices.len(),
+                "{key}"
+            );
+        }
+        let at = center(&rt, "try_field_modal");
+        drag(&mut rt, at, at);
+        assert_eq!(rt.state.render_mode(), RenderMode::Shaded);
+
+        // The word at the top answers for the declared physics too.
+        let mut state = rt.state;
+        assert_eq!(bench_verdict(&state, 2.0).0, "Within limits");
+        state
+            .cht_report
+            .as_mut()
+            .expect("a thermal result")
+            .max_soc_c = 91.0;
+        assert_eq!(
+            bench_verdict(&state, 2.0),
+            ("Misses a rule", Severity::Fail)
+        );
+    }
+
+    #[test]
+    fn a_bench_without_heat_or_magnets_does_not_invent_them() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        // Colouring by temperature solves a default duct, which is not this block's result.
+        state.set_render_mode(RenderMode::Thermal);
+        assert!(state.cht_report.is_some());
+        let rt = window(state, (1280.0, 800.0));
+        let shown = ink(&rt, "try_physics_readouts");
+        for label in ["Thermal", "Magnet"] {
+            assert!(!shown.iter().any(|(t, _)| t == label), "{label}: {shown:?}");
+        }
+        assert!(shown.iter().any(|(t, _)| t == "Modal f₁"));
+    }
+
+    #[test]
+    fn the_pods_physics_rules_are_answered_in_the_code() {
+        let mut state = AppState::new_with_sample(POD, ThemePreset::Gruvbox);
+        // Nothing is solved yet, and unknown never reads as a pass.
+        let rule = "must resonate above 180 Hz";
+        assert_eq!(must_result(rule, &state).severity, None);
+
+        state.set_tab(Tab::Code);
+        let expected = [
+            ("must keep pcb_soc.die below 75 C", "66.6 °C"),
+            ("must keep pod_housing.wall below 60 C", "31.0 °C"),
+            ("must keep warp below 0.25 mm", "0.18 mm"),
+            ("must resonate above 180 Hz", "682 Hz"),
+            ("must survive drop 1.5 m onto concrete", "3.66×"),
+            ("must pull 2.0 N on mag_lid.magnet", "7.6 N"),
+            ("must assemble 99.5% across 15..55 C", "100.0%"),
+        ];
+        for (rule, figure) in expected {
+            assert!(state.doc.source.contains(rule), "{rule} is in the sample");
+            let result = must_result(rule, &state);
+            assert_eq!(result.severity, Some(Severity::Pass), "{rule}");
+            assert_eq!(result.evidence, figure, "{rule}");
+        }
+        for line in state.doc.source.lines().filter(|l| l.starts_with("must ")) {
+            assert!(must_result(line, &state).severity.is_some(), "{line}");
+        }
+
+        // Limits are the line's own, and what no solver models stays unanswered.
+        let judged = |rule: &str| must_result(rule, &state).severity;
+        for rule in [
+            "must keep pcb_soc.die below 50 C",
+            "must keep pod_housing.wall below 30 C",
+            "must keep warp below 0.1 mm",
+            "must resonate above 900 Hz",
+            "must pull 9 N on mag_lid.magnet",
+        ] {
+            assert_eq!(judged(rule), Some(Severity::Fail), "{rule}");
+        }
+        for rule in [
+            "must keep pod_housing.wall below 340 K",
+            "must keep intake_fan.hub below 60 C",
+            "must survive drop 3 m onto concrete",
+            "must survive drop 1.5 m onto gravel",
+            "must pull 2.0 N on mag_lid.top",
+            "must assemble 99.5% across -40..85 C",
+        ] {
+            assert_eq!(judged(rule), None, "{rule}");
+        }
+
+        // Tall enough to show every rule at once.
+        let rt = window(state, (1280.0, 1200.0));
+        let shown = ink(&rt, "code_scroll");
+        for (rule, figure) in expected {
+            assert!(shown.iter().any(|(t, _)| t == figure), "{rule}: {figure}");
+        }
+        assert!(!shown.iter().any(|(t, _)| t == "NOT CHECKED"));
+        assert_no_overlap(&rt, "code_scroll", "the pod's rules");
+    }
+
+    #[test]
+    fn physics_declarations_and_units_are_highlighted() {
+        let p = ThemePreset::Gruvbox.resolve();
+        let keyword = blend(p.text_muted, p.info, 0.45);
+        let ink_of = |line: &str, word: &str| {
+            let at = line.find(word).expect("the word is on the line") as u32;
+            tokenize_parts_line(line, &p)
+                .into_iter()
+                .find(|span| span.start == at && span.end == at + word.len() as u32)
+                .and_then(|span| span.color)
+        };
+        for (line, word) in [
+            ("heat   15 W on pcb_soc.die", "heat"),
+            ("fan    4010 on pod_housing.intake, flow: 6.5 cfm", "fan"),
+            ("magnet \"N52 6x3\" in mag_lid.magnet", "magnet"),
+            ("motor  \"NEMA17-42mm\" on pod_housing.flange", "motor"),
+        ] {
+            assert_eq!(ink_of(line, word), Some(keyword), "{word}");
+        }
+        for (line, unit) in [
+            ("heat   15 W on pcb_soc.die", "W"),
+            ("fan 4010 on pod.intake, flow: 6.5 cfm", "cfm"),
+            ("must resonate above 180 Hz", "Hz"),
+            ("must keep pcb_soc.die below 75 C", "C"),
+            ("motor \"NEMA17\" on pod.flange, torque: 0.45 N*m", "N*m"),
+            ("must survive drop 1.5 m onto concrete", "m "),
+            ("param fin_count = 6 fins in 3..12", "fins"),
+        ] {
+            let unit = unit.trim_end();
+            let line = line.replace("must survive", "MUST");
+            assert_eq!(ink_of(&line, unit), Some(p.text_dim), "{unit} in {line}");
+        }
+        // The same words as names stay at full strength.
+        assert_eq!(ink_of("buy fan = \"sunon/mf40101v1\" x 1", "fan"), None);
+        assert_eq!(ink_of("install magnet into lid", "magnet"), None);
+        assert_eq!(ink_of("param m = 3 mm", "m "), None);
     }
 }

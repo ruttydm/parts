@@ -1,9 +1,37 @@
 #![forbid(unsafe_code)]
 
+pub mod adjoint;
+pub mod cfd_thermal;
+pub mod dynamics_v2;
 pub mod fea;
 pub mod kinematics;
+pub mod magnetics;
+pub mod nonlinear;
+pub mod toolpath_fea;
+pub mod topo_opt;
 pub mod xpbd;
 
+pub use adjoint::{
+    CantileverAdjointResult, CantileverAdjointSpec, ModelGradientReport, ParamGradient,
+    adjoint_compliance_gradient, adjoint_functional_gradient, compute_model_gradients,
+    solve_cantilever_adjoint, solve_jacobi_pcg, solve_variable_beam_compliance_gradients,
+};
+pub use cfd_thermal::{
+    ChtConfig, ChtReport, CoolingFan, FinFvmReport, HeatSource, LbmDuctReport, LbmDuctSpec,
+    STEFAN_BOLTZMANN, ThermalMaterial, analytical_fin_efficiency,
+    analytical_poiseuille_pressure_drop_pa, solve_1d_fin_fvm, solve_conjugate_heat_transfer,
+    solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd, solve_lbm_duct_cfd_on_mesh,
+};
+pub use dynamics_v2::{
+    ActuatorKind, BoreRattleReport, CANTILEVER_BETA_L, CantileverModalSpec, DropOrientation,
+    DropOrientationResult, DropSurface, DropTestReport, DropTestSpec, DrivetrainReport,
+    DrivetrainSpec, ElasticReboundReport, GearMeshReport, HelmholtzReport, HelmholtzSpec,
+    KlipperShaper, LeadscrewReport, ModalVibrationReport, PsdVibrationReport, PsdVibrationSpec,
+    analyze_bore_rattle, analyze_bore_rattle_with_length, analyze_drivetrain,
+    analyze_helmholtz_cavity, analyze_involute_gear_mesh, analyze_leadscrew,
+    analyze_psd_vibration, analytical_cantilever_modes_hz, simulate_drop_test,
+    simulate_elastic_rebound_energy_check, solve_cantilever_modal, solve_mesh_modal_vibration,
+};
 pub use fea::{
     FeaConfig, FeaResult, FilamentKind, FilamentProps, PrintOrientation,
     WorldEngineeringConstants, compare_orientations_fea, export_calculix_hollow_inp,
@@ -14,6 +42,35 @@ pub use fea::{
 pub use kinematics::{
     JointDef, JointKind, SnapFitPoint, SnapFitReport, SnapFitSpec, SweepResult, TippingReport,
     check_joint_sweep, check_tipping_stability, compute_snap_fit_curve,
+};
+pub use magnetics::{
+    B_SAT_STEEL_T, CylinderMagnet, MU_0, MagnetGrade, MagnetPullReport, axial_b_field_tesla,
+    biot_savart_b_field_tesla, hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n,
+    magnet_to_magnet_force_n,
+};
+pub use nonlinear::{
+    BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, HertzContactReport, HertzContactSpec,
+    HertzGeometry, HyperelasticModel, HyperelasticStretchReport, HyperelasticStretchStep,
+    HyperelasticTensorState, J2CyclePoint, J2CycleReport, J2State, J2StepResult,
+    LivingHingeReport, LivingHingeSpec, MetricFastenerSize, NonlinearSnapReport, NonlinearSnapSpec,
+    PlasticMaterial, RiksCurvePoint, closed_form_uniaxial_cauchy, evaluate_hyperelastic_state,
+    j2_radial_return_3d, solve_bolted_flange_contact, solve_column_buckling,
+    solve_column_buckling_loaded, solve_hertzian_contact, solve_hyperelastic_stretch,
+    solve_j2_elastoplastic_cycle, solve_nonlinear_snap_fit, solve_tpu_living_hinge,
+};
+pub use toolpath_fea::{
+    BedSurfaceKind, RoadVoxelKind, SpoolStrengthOverride, ThermalCreepFatigueConfig,
+    ThermalCreepFatigueReport, ThermalMaterialProps, ThermalPolymerKind, ToolpathFeaConfig,
+    ToolpathFeaResult, ToolpathField, ToolpathRoadSample, WarpConfig, WarpNodeDisplacement,
+    WarpReport, basquin_allowable_stress_mpa, basquin_cycles_to_failure,
+    evaluate_thermal_creep_fatigue, rotated_orthotropic_stiffness, simulate_print_warpage,
+    solve_toolpath_exact_box_cantilever, solve_toolpath_exact_fea, tg_stiffness_retention,
+    timoshenko_bimetallic_curvature, voigt_strain_rotation_z,
+};
+pub use topo_opt::{
+    GradedInfillCell, MfgFilter, TopoOptConfig, TopoOptReport, count_mfg_violations,
+    count_vertical_undercuts, optimize_cantilever_bracket, optimize_mbb_beam,
+    optimize_part_for_doc,
 };
 pub use xpbd::{
     TryItAssertion, TryItSuiteReport, XPBD_DT, XPBD_DT_HZ, XPBD_SUBSTEPS, XpbdBody,
@@ -148,6 +205,7 @@ pub fn simulate(
         ModelKind::ElectronicsEnclosure => simulate_electronics_enclosure(doc, params, inputs),
         ModelKind::GearedLatch => simulate_geared_latch(doc, params, inputs),
         ModelKind::ServoBracket => simulate_servo_bracket(doc, params, inputs),
+        ModelKind::ActuatorPod => simulate_actuator_pod(doc, params, inputs),
         ModelKind::Declarative => simulate_declarative(doc, mesh, params, inputs),
         ModelKind::External(_) => simulate_external(mesh, inputs),
     }
@@ -443,6 +501,60 @@ fn simulate_servo_bracket(
         swept_note: "Static 6061-T6 CNC base + 5052-H32 gusset + PA12-CF shroud".into(),
         summary: format!(
             "Isotropic 6061-T6 CNC bearing-bore radial check at {load_n:.0} N (E=69 GPa, σ_y=276 MPa): peak {peak_stress_mpa:.2} MPa on cnc_base.bearing_bore (SF {sf_iso:.2}×, δ {deflection_mm:.4} mm)."
+        ),
+        passed,
+    }
+}
+
+fn simulate_actuator_pod(
+    doc: &PartDoc,
+    params: &BTreeMap<String, f32>,
+    inputs: &SimInputs,
+) -> SimReport {
+    const PA12CF_YIELD_XY_MPA: f32 = 68.0;
+    const PA12CF_YIELD_Z_MPA: f32 = 38.0;
+    const PA12CF_MODULUS_MPA: f32 = 4500.0;
+
+    let wall = param_val(doc, params, "wall", 3.2).clamp(1.6, 6.0);
+    let flange_t = param_val(doc, params, "flange_t", 4.5).clamp(2.0, 8.5);
+    let torque_nm = param_val(doc, params, "load_torque", 0.45).clamp(0.05, 3.0);
+
+    let load_n = inputs.load_n.max(0.1);
+    // 4× M3 mounting tabs carry both radial shock load and actuator reaction torque
+    let torque_force_n = (torque_nm * 1000.0) / 37.5; // reaction at y = 37.5 mm lever arm
+    let tab_load_n = 0.25 * (load_n + torque_force_n);
+    let tab_arm = 5.5_f32;
+    let tab_w = 14.0_f32;
+    let z_tab = (tab_w * flange_t * flange_t) / 6.0;
+    let i_tab = (tab_w * flange_t.powi(3)) / 12.0;
+    let sigma_tab = 1.65 * (tab_load_n * tab_arm) / z_tab.max(1.0);
+    let defl_tab = (tab_load_n * tab_arm.powi(3)) / (3.0 * PA12CF_MODULUS_MPA * i_tab.max(1.0));
+
+    // Sidewall bending under housing radial load
+    let z_wall = (88.0 * wall * wall) / 6.0;
+    let sigma_wall = 1.45 * (load_n * 19.0) / z_wall.max(1.0);
+    let (peak_stress_mpa, critical_face) = if sigma_tab >= sigma_wall {
+        (sigma_tab, "pod_housing.flange".to_string())
+    } else {
+        (sigma_wall, "pod_housing.wall".to_string())
+    };
+
+    let sf_xy = (PA12CF_YIELD_XY_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let sf_z = (PA12CF_YIELD_Z_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let passed = sf_z >= 2.0 && sf_xy >= 2.0;
+
+    SimReport {
+        peak_stress_mpa,
+        yield_xy_mpa: PA12CF_YIELD_XY_MPA,
+        yield_z_mpa: PA12CF_YIELD_Z_MPA,
+        safety_factor_xy: sf_xy,
+        safety_factor_z: sf_z,
+        deflection_mm: defl_tab,
+        critical_face: critical_face.clone(),
+        swept_collision: false,
+        swept_note: "Forced-air PA12-CF pod housing + 6061-T6 heatsink + N52 magnetic quick-access lid".into(),
+        summary: format!(
+            "PA12-CF actuator pod mounting check ({load_n:.0} N radial + {torque_nm:.2} N·m torque): peak {peak_stress_mpa:.2} MPa on {critical_face} (XY SF {sf_xy:.2}×, Z-layer SF {sf_z:.2}×, δ {defl_tab:.4} mm)."
         ),
         passed,
     }
