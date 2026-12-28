@@ -7,11 +7,13 @@ pub mod hardware;
 pub mod partdown;
 pub mod units;
 
-pub use ast::{FanDecl, HeatDecl, MagnetDecl, MotorDecl};
+pub use ast::{
+    FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl,
+};
 pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode, build_scene_incremental};
 pub use hardware::{HardwareSpec, all_hardware_specs, lookup_sku};
 pub use partdown::{is_partdown_source, parse_partdown2};
-pub use units::{Quantity, UnitDim, UnitEnv, eval_expr};
+pub use units::{Quantity, UnitDim, UnitEnv, closest_match, eval_expr, levenshtein};
 
 use parts_geom::SceneMesh;
 use serde::{Deserialize, Serialize};
@@ -89,6 +91,10 @@ pub struct PartDoc {
     pub magnets: Vec<MagnetDecl>,
     #[serde(default)]
     pub motors: Vec<MotorDecl>,
+    #[serde(default)]
+    pub sheet_decls: Vec<SheetDecl>,
+    #[serde(default)]
+    pub joints: Vec<JointDecl>,
 }
 
 impl PartDoc {
@@ -431,15 +437,17 @@ pub(crate) fn parse_parts_inner(
 
     let mut face_source_lines = BTreeMap::new();
     let mut ref_errors = Vec::new();
+    let mut sheet_decls = Vec::new();
     let unit_errors = prog.unit_errors.clone();
 
     match &model_kind {
         ModelKind::Declarative => {
             // Compile once at default params to enforce dimensional `#UNIT!` checking,
-            // populate exact `face_source_lines`, and capture any `#REF!` errors!
+            // populate exact `face_source_lines`, capture any `#REF!` errors, and collect `sheet_decls`!
             let evaluated = eval::eval_program(&prog, &BTreeMap::new(), path)?;
             face_source_lines = evaluated.face_source_lines;
             ref_errors = evaluated.ref_errors;
+            sheet_decls = evaluated.sheet_decls;
         }
         ModelKind::BearingBlock => {
             populate_bearing_block_source_lines(&prog, &mut face_source_lines);
@@ -462,6 +470,11 @@ pub(crate) fn parse_parts_inner(
         ModelKind::External(_) => {}
     }
 
+    let mut joints = prog.joints;
+    if let Some(ref asm) = prog.assembly {
+        joints.extend(asm.joints.clone());
+    }
+
     Ok(PartDoc {
         source_path: path.map(Path::to_path_buf),
         title,
@@ -473,7 +486,10 @@ pub(crate) fn parse_parts_inner(
         printer_profile: prog
             .printer_profile
             .unwrap_or_else(|| "Bambu Lab P1S".into()),
-        material: prog.material.unwrap_or_else(|| "PETG".into()),
+        material: prog
+            .material
+            .or_else(|| prog.parts.iter().find_map(|p| p.material.clone()))
+            .unwrap_or_else(|| "PETG".into()),
         nozzle_mm: prog.nozzle_mm.unwrap_or(0.4),
         layer_mm: prog.layer_mm.unwrap_or(0.20),
         face_source_lines,
@@ -483,6 +499,8 @@ pub(crate) fn parse_parts_inner(
         fans: prog.fans,
         magnets: prog.magnets,
         motors: prog.motors,
+        sheet_decls,
+        joints,
     })
 }
 

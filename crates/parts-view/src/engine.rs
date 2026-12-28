@@ -575,8 +575,18 @@ impl CadGpuEngine {
         self.ensure_targets(device, target_w, target_h);
 
         // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/scalar-field changed.
-        let scalar_mode = params.mode.uses_scalar_field();
-        let default_scalar = params.mode.default_scalar();
+        // Leave Thermal / FlowVelocity neutral (shaded) when no scalar field has been uploaded.
+        let effective_mode = if matches!(
+            params.mode,
+            crate::RenderMode::Thermal | crate::RenderMode::FlowVelocity
+        ) && params.stress_values.is_none()
+        {
+            crate::RenderMode::Shaded
+        } else {
+            params.mode
+        };
+        let scalar_mode = effective_mode.uses_scalar_field();
+        let default_scalar = effective_mode.default_scalar();
         let mkey = MeshUploadKey::new(
             params.mesh_rev,
             params.explode,
@@ -665,7 +675,7 @@ impl CadGpuEngine {
         let uniforms = pack_uniforms(&UniformParams {
             camera: params.camera,
             aspect: params.aspect,
-            mode: params.mode,
+            mode: effective_mode,
             section_plane: params.section_plane,
             accent_color: params.accent_color,
             is_light,

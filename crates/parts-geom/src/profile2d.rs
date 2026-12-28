@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// 2D vector in millimeters on a planar sketch frame.
@@ -1085,8 +1085,8 @@ fn boolean_2d(a: &Profile2D, b: &Profile2D, op: BoolOp2D) -> Profile2D {
         }
     }
 
-    // Collect deduplicated undirected sub-segments
-    let mut unique_edges: HashMap<(QKey, QKey), (Pt64, Pt64)> = HashMap::new();
+    // Collect deduplicated undirected sub-segments in deterministic BTreeMap order
+    let mut unique_edges: BTreeMap<(QKey, QKey), (Pt64, Pt64)> = BTreeMap::new();
     for (i, &(p0, p1)) in raw_segs.iter().enumerate() {
         let ts = &mut splits[i];
         ts.sort_by(|x, y| x.total_cmp(y));
@@ -1212,7 +1212,7 @@ fn boolean_2d(a: &Profile2D, b: &Profile2D, op: BoolOp2D) -> Profile2D {
 }
 
 fn chain_directed_edges(edges: &[(QKey, QKey, Pt64, Pt64)]) -> Vec<Vec<Vec2>> {
-    let mut adj: HashMap<QKey, Vec<usize>> = HashMap::new();
+    let mut adj: BTreeMap<QKey, Vec<usize>> = BTreeMap::new();
     for (idx, &(u, _, _, _)) in edges.iter().enumerate() {
         adj.entry(u).or_default().push(idx);
     }

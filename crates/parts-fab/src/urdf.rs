@@ -381,6 +381,217 @@ fn fallback_aabb_inertia(mesh: &SceneMesh, part_id: u32, density_kg_m3: f64) -> 
 // Automatic Kinematic Tree Inference (`infer_urdf_joints`)
 // ============================================================================
 
+/// Build exact [`UrdfJointSpec`] kinematic joints directly from declarative `.parts`
+/// [`parts_lang::JointDecl`] definitions (`revolute`, `prismatic`, `helical`, `fixed`),
+/// converting world-space mm origins into parent-link-local meter origins, normalizing axes,
+/// converting degree/mm range limits into SI radians/meters, and preserving acyclic tree validity.
+pub fn urdf_joints_from_decls(
+    decls: &[parts_lang::JointDecl],
+    mesh: &SceneMesh,
+) -> Vec<UrdfJointSpec> {
+    if decls.is_empty() || mesh.parts.len() <= 1 {
+        return Vec::new();
+    }
+
+    let link_names = assign_unique_link_names(&mesh.parts);
+    let name_to_part: HashMap<String, usize> = link_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.clone(), i))
+        .collect();
+
+    // Resolve each declared joint to canonical link names and world origin in meters,
+    // enforcing single-parent tree uniqueness and rejecting self-loops / cycles.
+    struct PendingJoint {
+        name: String,
+        joint_type: UrdfJointType,
+        parent: String,
+        child: String,
+        world_origin_m: [f64; 3],
+        axis_xyz: [f64; 3],
+        limit: Option<UrdfJointLimit>,
+    }
+
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut parent_of: HashMap<String, String> = HashMap::new();
+    let mut pending: Vec<PendingJoint> = Vec::with_capacity(decls.len());
+
+    for (idx, d) in decls.iter().enumerate() {
+        let parent = resolve_link_name(&d.parent, &name_to_part);
+        let child = resolve_link_name(&d.child, &name_to_part);
+        if !name_to_part.contains_key(&parent) || !name_to_part.contains_key(&child) {
+            continue;
+        }
+        if parent == child || parent_of.contains_key(&child) {
+            continue;
+        }
+        // Reject cycles: walk ancestors from `parent` to verify `child` is not an ancestor.
+        let mut anc = parent.as_str();
+        let mut creates_cycle = false;
+        while let Some(p) = parent_of.get(anc) {
+            if p == &child {
+                creates_cycle = true;
+                break;
+            }
+            anc = p.as_str();
+        }
+        if creates_cycle {
+            continue;
+        }
+
+        let fallback_jname = format!("{parent}_to_{child}");
+        let base_jname = sanitize_urdf_name(if d.name.trim().is_empty() {
+            &fallback_jname
+        } else {
+            &d.name
+        });
+        let mut jname = base_jname.clone();
+        let mut suffix = 2usize;
+        while !used_names.insert(jname.clone()) {
+            jname = format!("{base_jname}_{suffix}_{idx}");
+            suffix += 1;
+        }
+
+        let axis_raw = [
+            f64::from(d.axis[0]),
+            f64::from(d.axis[1]),
+            f64::from(d.axis[2]),
+        ];
+        let axis_norm = (axis_raw[0] * axis_raw[0]
+            + axis_raw[1] * axis_raw[1]
+            + axis_raw[2] * axis_raw[2])
+            .sqrt();
+        let axis_xyz = if axis_norm > 1e-6 {
+            [
+                axis_raw[0] / axis_norm,
+                axis_raw[1] / axis_norm,
+                axis_raw[2] / axis_norm,
+            ]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+
+        let world_origin_m = [
+            f64::from(d.origin_mm[0]) * MM_TO_M,
+            f64::from(d.origin_mm[1]) * MM_TO_M,
+            f64::from(d.origin_mm[2]) * MM_TO_M,
+        ];
+
+        let lo_raw = f64::from(d.range_min.min(d.range_max));
+        let hi_raw = f64::from(d.range_min.max(d.range_max));
+        let has_span = (hi_raw - lo_raw).abs() > 1e-6;
+
+        let (joint_type, limit) = match d.kind.trim().to_ascii_lowercase().as_str() {
+            "revolute" | "hinge" => {
+                if has_span {
+                    (
+                        UrdfJointType::Revolute,
+                        Some(UrdfJointLimit {
+                            lower: lo_raw.to_radians(),
+                            upper: hi_raw.to_radians(),
+                            effort: 5.0,
+                            velocity: 6.0,
+                        }),
+                    )
+                } else {
+                    (UrdfJointType::Continuous, None)
+                }
+            }
+            "continuous" => (UrdfJointType::Continuous, None),
+            "prismatic" | "slider" => {
+                let (lower, upper) = if has_span {
+                    (lo_raw * MM_TO_M, hi_raw * MM_TO_M)
+                } else {
+                    (0.0, 0.05)
+                };
+                (
+                    UrdfJointType::Prismatic,
+                    Some(UrdfJointLimit {
+                        lower,
+                        upper,
+                        effort: 20.0,
+                        velocity: 0.5,
+                    }),
+                )
+            }
+            "helical" | "screw" => {
+                // URDF has no native `helical` joint tag: represent bounded helical travel as a
+                // multi-turn `revolute` joint (or `continuous` when unbounded) preserving exact axis & limits.
+                if has_span {
+                    (
+                        UrdfJointType::Revolute,
+                        Some(UrdfJointLimit {
+                            lower: lo_raw.to_radians(),
+                            upper: hi_raw.to_radians(),
+                            effort: 8.0,
+                            velocity: 10.0,
+                        }),
+                    )
+                } else {
+                    (UrdfJointType::Continuous, None)
+                }
+            }
+            _ => (UrdfJointType::Fixed, None),
+        };
+
+        parent_of.insert(child.clone(), parent.clone());
+        pending.push(PendingJoint {
+            name: jname,
+            joint_type,
+            parent,
+            child,
+            world_origin_m,
+            axis_xyz,
+            limit,
+        });
+    }
+
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    // Compute world frame of each parent in topological order from roots so child joints get exact
+    // parent-local `origin_xyz_m` (because `export_urdf` accumulates `child_world = parent_world + origin_xyz_m`).
+    let mut world_frame: HashMap<String, [f64; 3]> = HashMap::new();
+    for lname in &link_names {
+        if !parent_of.contains_key(lname) {
+            world_frame.insert(lname.clone(), [0.0, 0.0, 0.0]);
+        }
+    }
+    let mut progress = true;
+    while progress {
+        progress = false;
+        for pj in &pending {
+            if world_frame.contains_key(&pj.parent) && !world_frame.contains_key(&pj.child) {
+                world_frame.insert(pj.child.clone(), pj.world_origin_m);
+                progress = true;
+            }
+        }
+    }
+
+    pending
+        .into_iter()
+        .map(|pj| {
+            let p_world = world_frame.get(&pj.parent).copied().unwrap_or([0.0; 3]);
+            let local_origin = [
+                pj.world_origin_m[0] - p_world[0],
+                pj.world_origin_m[1] - p_world[1],
+                pj.world_origin_m[2] - p_world[2],
+            ];
+            UrdfJointSpec {
+                name: pj.name,
+                joint_type: pj.joint_type,
+                parent_link: pj.parent,
+                child_link: pj.child,
+                origin_xyz_m: local_origin,
+                origin_rpy_rad: [0.0; 3],
+                axis_xyz: pj.axis_xyz,
+                limit: pj.limit,
+            }
+        })
+        .collect()
+}
+
 /// Automatically derive a physically accurate, acyclic URDF kinematic tree for flagship
 /// assemblies (`geared-latch`, `cable-clip`, `bearing-block`, `electronics-enclosure`,
 /// `servo-bracket`) and arbitrary multi-part `.parts` assemblies.
@@ -1740,5 +1951,57 @@ fn parse_vec3_attr(s: &str) -> Option<[f64; 3]> {
         Some([vals[0], vals[1], vals[2]])
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod decl_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn urdf_joints_from_decls_exports_valid_xml_for_all_joint_kinds() {
+        let src = r#"parts 1
+name = "Declarative Kinematics"
+part base  { box(40 mm, 30 mm, 12 mm) }
+part lid   { box(40 mm, 30 mm, 4 mm) }
+part slide { box(12 mm, 16 mm, 8 mm) |> translate(35 mm, 0 mm, 0 mm) }
+part screw { cylinder(8 mm, 14 mm) |> translate(0 mm, 0 mm, 20 mm) }
+part cap   { box(12 mm, 12 mm, 3 mm) |> translate(0 mm, 0 mm, 36 mm) }
+
+assembly {
+    mate lid.bottom to base.top gap: 0.2 mm
+    joint hinge  = revolute(base, lid, axis: x, origin: (0 mm, 15 mm, 12 mm), range: 0 deg..110 deg)
+    joint slider = prismatic(base, slide, axis: y, origin: (20 mm, 0 mm, 4 mm), range: 0 mm..25 mm)
+    joint lead   = helical(lid, screw, axis: z, origin: (0 mm, 0 mm, 16 mm), range: 0 deg..720 deg)
+    joint lock   = fixed(screw, cap)
+}
+"#;
+        let doc = parts_lang::parse_parts(src, None).expect("parse kinematics");
+        assert_eq!(doc.joints.len(), 4);
+        let mesh = parts_lang::build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build");
+
+        let specs = urdf_joints_from_decls(&doc.joints, &mesh);
+        assert_eq!(specs.len(), 4);
+        assert_eq!(specs[0].name, "hinge");
+        assert_eq!(specs[0].joint_type, UrdfJointType::Revolute);
+        assert_eq!(specs[1].name, "slider");
+        assert_eq!(specs[1].joint_type, UrdfJointType::Prismatic);
+        assert_eq!(specs[2].name, "lead");
+        assert_eq!(specs[2].joint_type, UrdfJointType::Revolute);
+        assert_eq!(specs[3].name, "lock");
+        assert_eq!(specs[3].joint_type, UrdfJointType::Fixed);
+
+        let pkg = export_urdf("decl_kin", &mesh, &specs, "meshes");
+        let val = validate_urdf(&pkg.urdf_xml).expect("URDF from decls must validate 100%");
+        assert_eq!(val.link_count, 5);
+        assert_eq!(val.joint_count, 4);
+        assert_eq!(val.revolute_joints, 2); // hinge + helical lead
+        assert_eq!(val.prismatic_joints, 1); // slider
+        assert_eq!(val.fixed_joints, 1); // lock
+        assert!(pkg.urdf_xml.contains("<joint name=\"hinge\" type=\"revolute\">"));
+        assert!(pkg.urdf_xml.contains("<joint name=\"slider\" type=\"prismatic\">"));
+        assert!(pkg.urdf_xml.contains("<joint name=\"lead\" type=\"revolute\">"));
+        assert!(pkg.urdf_xml.contains("<joint name=\"lock\" type=\"fixed\">"));
     }
 }

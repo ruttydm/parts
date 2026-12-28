@@ -1,7 +1,7 @@
 use crate::multiphysics;
 use crate::state::{
     AppState, Tab, compute_sheet_unfold_for_doc, export_ap242_for_doc, export_mesh_to_path,
-    load_doc_from_path, resolve_existing_path,
+    load_doc_from_path, resolve_existing_path, sheet_spec_for_doc, urdf_joints_for_doc,
 };
 use crate::theme::ThemePreset;
 use crate::ui;
@@ -1788,7 +1788,7 @@ fn cmd_build(args: &[String]) -> i32 {
         "urdf" => {
             let out_dir =
                 out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-urdf")));
-            let joints = parts_fab::infer_urdf_joints(stem, &mesh);
+            let joints = urdf_joints_for_doc(&doc, stem, &mesh);
             match parts_fab::write_urdf_bundle(&out_dir, stem, &mesh, &joints) {
                 Ok(rep) => {
                     println!(
@@ -2345,6 +2345,8 @@ fn coupon_part_doc(printer: &str, material: &str, nozzle_mm: f32) -> PartDoc {
         fans: Vec::new(),
         magnets: Vec::new(),
         motors: Vec::new(),
+        sheet_decls: Vec::new(),
+        joints: Vec::new(),
     }
 }
 
@@ -4165,6 +4167,7 @@ fn cmd_try(args: &[String]) -> i32 {
     let mut do_gradients = false;
     let mut do_thermal = false;
     let mut do_cfd = false;
+    let mut heat_w_opt: Option<f64> = None;
     let mut do_magnet = false;
     let mut do_modal = false;
     let mut drop_m: Option<f64> = None;
@@ -4199,7 +4202,7 @@ fn cmd_try(args: &[String]) -> i32 {
         match flag {
             "-h" | "--help" => {
                 println!(
-                    "usage: parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>] [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare] [--infill <0..1>] [--walls <N>] [--fea] [--param k=v ...] [--theme <preset>] [--width <px>] [--height <px>] [--json] [-o <fea.png>]"
+                    "usage: parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>] [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare] [--infill <0..1>] [--walls <N>] [--fea] [--toolpath-exact] [--nonlinear] [--warp] [--gradients] [--thermal] [--heat-w <W>] [--cfd] [--magnet] [--modal] [--drop <m>] [--montecarlo <N>] [--param k=v ...] [--theme <preset>] [--width <px>] [--height <px>] [--json] [-o <fea.png>]"
                 );
                 return 0;
             }
@@ -4334,6 +4337,22 @@ fn cmd_try(args: &[String]) -> i32 {
                 do_thermal = true;
                 i += 1;
             }
+            "--heat-w" => match take_val("--heat-w", &mut i) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(w) if w.is_finite() && w > 0.0 => {
+                        heat_w_opt = Some(w.clamp(0.1, 5_000.0));
+                        do_thermal = true;
+                    }
+                    _ => {
+                        eprintln!("error: invalid --heat-w '{v}' (expected positive watts)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
             "--cfd" | "--flow" => {
                 do_cfd = true;
                 i += 1;
@@ -4521,8 +4540,17 @@ fn cmd_try(args: &[String]) -> i32 {
         do_nonlinear.then(|| multiphysics::run_nonlinear_suite(&doc, &mesh, &effective, load_n));
     let warp_rep = do_warp.then(|| multiphysics::run_warpage(&doc, &mesh));
     let gradients_rep = do_gradients.then(|| multiphysics::run_gradients(&doc, &mesh, load_n));
-    let thermal_cfd = (do_thermal || do_cfd)
-        .then(|| multiphysics::run_thermal_and_cfd(&doc, &mesh, &effective));
+    let synthetic_thermal =
+        (do_thermal || do_cfd) && !multiphysics::doc_has_thermal_source(&doc);
+    let thermal_power_override = heat_w_opt.or_else(|| synthetic_thermal.then_some(10.0));
+    let thermal_cfd = (do_thermal || do_cfd).then(|| {
+        multiphysics::run_thermal_and_cfd_with_power(
+            &doc,
+            &mesh,
+            &effective,
+            thermal_power_override,
+        )
+    });
     let magnet_rep = do_magnet.then(|| multiphysics::run_magnetics(&doc, &effective));
     let modal_rep = do_modal.then(|| multiphysics::run_modal(&doc, &mesh));
     let drop_rep = drop_m.map(|h| multiphysics::run_drop_test(&doc, &mesh, &effective, h));
@@ -4624,6 +4652,7 @@ fn cmd_try(args: &[String]) -> i32 {
                 "compute_backend": t.compute_backend,
                 "compute_adapter": t.compute_adapter,
                 "gpu_thermal_max_c": t.gpu_thermal_max_c,
+                "synthetic_test_load": synthetic_thermal,
                 "cht": t.cht,
             })),
             "cfd": thermal_cfd.as_ref().map(|t| serde_json::json!({
@@ -4771,11 +4800,17 @@ fn cmd_try(args: &[String]) -> i32 {
             }
         }
         if let Some(ref tc) = thermal_cfd {
+            let synthetic_note = if synthetic_thermal {
+                " (synthetic test load — no heat decl in file)"
+            } else {
+                ""
+            };
             println!(
-                "\nThermal & LBM CFD [{} · {}]: {}",
+                "\nThermal & LBM CFD [{} · {}]: {}{}",
                 tc.compute_backend,
                 tc.compute_adapter,
-                if tc.passed { "PASS" } else { "FAIL" }
+                if tc.passed { "PASS" } else { "FAIL" },
+                synthetic_note
             );
             println!("  CHT: {}", tc.cht.summary);
             println!("  CFD: {}", tc.cfd.summary);
@@ -5562,18 +5597,7 @@ fn cmd_unfold(args: &[String]) -> i32 {
         effective.insert(k.clone(), *v);
     }
 
-    let mut spec = parts_fab::default_sheet_spec_for_scene(stem, &mesh);
-    if matches!(doc.model_kind, ModelKind::ServoBracket) {
-        if let Some(&t) = effective.get("sheet_t") {
-            spec.thickness_mm = f64::from(t.clamp(0.5, 10.0));
-        }
-        if let Some(&r) = effective.get("bend_r") {
-            let r64 = f64::from(r.clamp(0.5, 25.0));
-            for fl in &mut spec.flanges {
-                fl.inner_radius_mm = r64;
-            }
-        }
-    }
+    let mut spec = sheet_spec_for_doc(&doc, stem, &mesh, &effective);
     if let Some(m) = material_opt {
         spec.material = m;
     }
@@ -5801,7 +5825,7 @@ fn cmd_urdf(args: &[String]) -> i32 {
     let out_dir = out_dir.unwrap_or_else(|| {
         std::env::temp_dir().join(format!("parts_urdf_{stem}"))
     });
-    let joints = parts_fab::infer_urdf_joints(stem, &mesh);
+    let joints = urdf_joints_for_doc(&doc, stem, &mesh);
     let bundle = match parts_fab::write_urdf_bundle(&out_dir, stem, &mesh, &joints) {
         Ok(b) => b,
         Err(e) => {

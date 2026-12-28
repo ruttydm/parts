@@ -1959,7 +1959,36 @@ pub fn chamfer_top_bottom(solid: &BRepSolid, dist: f32) -> Result<BRepSolid, Str
         DiffTag::Unchanged,
     );
 
-    // Re-apply circular through-holes cleanly
+    out.metadata = solid.metadata.clone();
+    out.pmi = solid.pmi.clone();
+
+    // Collect any existing recessed blind pocket / blind bore floor faces strictly inside (z0, z1)
+    let mut blind_floors: Vec<(String, f32, Contour2D)> = Vec::new();
+    for (fi, f) in solid.faces.iter().enumerate() {
+        if fi == top_idx {
+            continue;
+        }
+        if let AnalyticSurface::Plane { origin, normal, .. } = f.surface
+            && normal.z > 0.99
+            && origin.z > z0 + 1e-2
+            && origin.z < z1 - 1e-2
+            && let Ok(c) = extract_top_face_contour_2d(solid, fi)
+        {
+            let depth = (z1 - origin.z).max(0.05);
+            let raw_name = f
+                .path
+                .strip_prefix(&format!("{pname}."))
+                .unwrap_or(&f.path);
+            let feat_name = raw_name
+                .strip_suffix("_floor")
+                .or_else(|| raw_name.strip_suffix(".floor"))
+                .unwrap_or(raw_name)
+                .to_string();
+            blind_floors.push((feat_name, depth, c));
+        }
+    }
+
+    // Re-apply circular holes (preserving blind vs through depth cleanly)
     for (hi, h_c) in holes.iter().enumerate() {
         if let ContourKind::Circle {
             center: hc,
@@ -1967,7 +1996,36 @@ pub fn chamfer_top_bottom(solid: &BRepSolid, dist: f32) -> Result<BRepSolid, Str
         } = h_c.kind
         {
             let hname = h_c.name.clone().unwrap_or_else(|| format!("hole[{hi}]"));
-            out = add_bore(&out, BoreSpec::through(hname, [hc.x, hc.y], hr * 2.0))?;
+            let blind_depth = blind_floors.iter().find_map(|(_, d, fc)| {
+                if let ContourKind::Circle { center, radius } = fc.kind
+                    && center.dist(hc) < 0.25
+                    && (radius - hr).abs() < 0.25
+                {
+                    Some(*d)
+                } else {
+                    None
+                }
+            });
+            let spec = if let Some(d) = blind_depth {
+                BoreSpec::blind(hname, [hc.x, hc.y], hr * 2.0, d)
+            } else {
+                BoreSpec::through(hname, [hc.x, hc.y], hr * 2.0)
+            };
+            out = add_bore(&out, spec)?;
+        }
+    }
+
+    // Re-apply non-circular blind pockets (e.g. `extrude(...) |> pocket(...) |> chamfer(...)`)
+    for (feat_name, depth, contour) in &blind_floors {
+        if matches!(contour.kind, ContourKind::Circle { .. }) {
+            continue;
+        }
+        let prof = Profile2D {
+            outer: contour.clone().ensure_ccw(),
+            holes: Vec::new(),
+        };
+        if let Ok(pocketed) = cut_pocket(&out, feat_name, &prof, *depth) {
+            out = pocketed;
         }
     }
 

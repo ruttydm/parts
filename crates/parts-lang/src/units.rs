@@ -198,11 +198,109 @@ pub fn parse_unit_token(unit: &str) -> Option<(UnitDim, f32)> {
     }
 }
 
+/// Compute Levenshtein edit distance between two strings (UTF-8 char-safe, O(N*M) time, O(M) space).
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let n = ac.len();
+    let m = bc.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut curr = vec![0usize; m + 1];
+    for i in 1..=n {
+        curr[0] = i;
+        for j in 1..=m {
+            let cost = usize::from(ac[i - 1] != bc[j - 1]);
+            curr[j] = (prev[j] + 1)
+                .min(curr[j - 1] + 1)
+                .min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[m]
+}
+
+/// Find the closest matching candidate to `needle` using case-insensitive Levenshtein edit distance.
+///
+/// Returns `Some(best)` when edit distance is within threshold (`<= 3` and `<= needle.len() / 2`
+/// for needles of length >= 2, or `<= 1` for 2–3 char identifiers), tie-breaking deterministically.
+pub fn closest_match<'a>(
+    needle: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let needle_trimmed = needle.trim();
+    let needle_lower = needle_trimmed.to_ascii_lowercase();
+    let needle_len = needle_lower.chars().count();
+    if needle_len < 2 {
+        return None;
+    }
+    let threshold = (needle_len / 2).clamp(1, 3);
+    let mut best: Option<(usize, &str)> = None;
+    for cand in candidates {
+        let cand_trimmed = cand.trim();
+        if cand_trimmed.is_empty() {
+            continue;
+        }
+        let cand_lower = cand_trimmed.to_ascii_lowercase();
+        let dist = levenshtein(&needle_lower, &cand_lower);
+        if dist <= threshold {
+            let replace = match best {
+                None => true,
+                Some((best_d, best_s)) => dist < best_d || (dist == best_d && cand_trimmed < best_s),
+            };
+            if replace {
+                best = Some((dist, cand_trimmed));
+            }
+        }
+    }
+    best.map(|(_, s)| s.to_string())
+}
+
+const KNOWN_UNITS: &[&str] = &[
+    "mm", "cm", "m", "in", "mm2", "cm2", "deg", "rad", "N", "kN", "kgf", "MPa", "GPa", "kPa",
+    "W", "mW", "kW", "cfm", "Nm", "N*m", "Nmm", "C", "K", "Hz", "kHz", "%", "scalar", "t",
+    "count", "teeth", "fins",
+];
+
+const KNOWN_HARDWARE_FIELDS: &[&str] = &[
+    "od",
+    "outer_d",
+    "id",
+    "inner_d",
+    "length",
+    "len",
+    "height",
+    "width",
+    "thickness",
+    "pilot_d",
+    "pilot",
+    "bore",
+    "clearance",
+    "clearance_d",
+    "head_d",
+    "head_h",
+    "cost",
+    "unit_cost",
+];
+
+const KNOWN_MATH_FUNCS: &[&str] = &[
+    "min", "max", "abs", "sqrt", "sin", "cos", "tan", "clamp", "floor", "ceil", "round", "hypot",
+    "atan2",
+];
+
 /// Convert a raw value + unit token into a canonical `Quantity`.
 pub fn quantity_from_unit(val: f32, unit: &str, line: usize) -> Result<Quantity, String> {
     let Some((dim, scale)) = parse_unit_token(unit) else {
+        let hint = closest_match(unit, KNOWN_UNITS.iter().copied())
+            .map(|s| format!(" — did you mean `{s}`?"))
+            .unwrap_or_default();
         return Err(format!(
-            "#UNIT! line {line}: unknown physical unit `{unit}` (supported: mm, cm, in, mm², deg, rad, N, kgf, MPa, %)"
+            "#UNIT! line {line}: unknown physical unit `{unit}`{hint} (supported: mm, cm, in, mm², deg, rad, N, kgf, MPa, %)"
         ));
     };
     Ok(Quantity::new(val * scale, dim))
@@ -237,13 +335,25 @@ impl UnitEnv {
         if name.eq_ignore_ascii_case("pi") {
             return Ok(Quantity::scalar(PI));
         }
-        Err(format!("line {line}: unknown identifier `{name}`"))
+        let hint = closest_match(
+            name,
+            self.vars
+                .keys()
+                .map(String::as_str)
+                .chain(std::iter::once("pi")),
+        )
+        .map(|s| format!(" — did you mean `{s}`?"))
+        .unwrap_or_default();
+        Err(format!("line {line}: unknown identifier `{name}`{hint}"))
     }
 
     pub fn lookup_field(&self, obj: &str, field: &str, line: usize) -> Result<Quantity, String> {
         let Some(sku) = self.bought_skus.get(obj) else {
+            let hint = closest_match(obj, self.bought_skus.keys().map(String::as_str))
+                .map(|s| format!(" — did you mean `{s}`?"))
+                .unwrap_or_default();
             return Err(format!(
-                "line {line}: unknown hardware/object `{obj}` in `{obj}.{field}`"
+                "line {line}: unknown hardware/object `{obj}` in `{obj}.{field}`{hint}"
             ));
         };
         let Some(spec) = lookup_sku(sku) else {
@@ -260,9 +370,14 @@ impl UnitEnv {
             "head_d" => Ok(Quantity::mm(spec.head_d_mm)),
             "head_h" => Ok(Quantity::mm(spec.head_h_mm)),
             "cost" | "unit_cost" => Ok(Quantity::scalar(spec.unit_cost_eur)),
-            _ => Err(format!(
-                "line {line}: unknown hardware field `{field}` on `{obj}` (SKU `{sku}`; available: od, id, length, width, pilot_d, clearance, head_d, head_h, cost)"
-            )),
+            _ => {
+                let hint = closest_match(field, KNOWN_HARDWARE_FIELDS.iter().copied())
+                    .map(|s| format!(" — did you mean `{obj}.{s}`?"))
+                    .unwrap_or_default();
+                Err(format!(
+                    "line {line}: unknown hardware field `{field}` on `{obj}`{hint} (SKU `{sku}`; available: od, id, length, width, pilot_d, clearance, head_d, head_h, cost)"
+                ))
+            }
         }
     }
 }
@@ -272,7 +387,7 @@ impl UnitEnv {
 /// Supports:
 /// - Numeric literals with attached or space-separated units (`20 mm`, `2.5cm`, `1 in`, `45 deg`, `0.5 rad`, `35 N`, `10 kgf`, `50%`)
 /// - Operators: `+`, `-`, `*`, `/`, unary `+`/`-`, parentheses `(...)`
-/// - Functions: `min(...)`, `max(...)`, `abs(...)`, `sqrt(...)`, `sin(...)`, `cos(...)`, `tan(...)`
+/// - Functions: `min(...)`, `max(...)`, `clamp(val, lo, hi)`, `abs(...)`, `sqrt(...)`, `floor(...)`, `ceil(...)`, `round(...)`, `hypot(a, b)`, `atan2(y, x)`, `sin(...)`, `cos(...)`, `tan(...)`
 /// - Variable lookup (`wall`, `bore_d`) and hardware property lookup (`bearing.od`, `insert.pilot_d`, `screw.clearance`, etc.)
 /// - Strict dimensional checking returning `#UNIT! line N: ...` on incompatible units.
 pub fn eval_expr(expr: &str, env: &UnitEnv, line: usize) -> Result<Quantity, String> {
@@ -557,8 +672,11 @@ impl<'a> ExprParser<'a> {
                             self.next();
                             Ok(Quantity::new(n * scale, dim))
                         } else {
+                            let hint = closest_match(&u, KNOWN_UNITS.iter().copied())
+                                .map(|s| format!(" — did you mean `{s}`?"))
+                                .unwrap_or_default();
                             Err(format!(
-                                "#UNIT! line {}: unknown unit `{u}` after numeric literal `{}`",
+                                "#UNIT! line {}: unknown unit `{u}` after numeric literal `{}`{hint}",
                                 self.line,
                                 trim_num(n)
                             ))
@@ -699,7 +817,89 @@ impl<'a> ExprParser<'a> {
                 };
                 Ok(Quantity::scalar(v))
             }
-            _ => Err(format!("line {}: unknown math function `{name}()`", self.line)),
+            "clamp" => {
+                if args.len() != 3 {
+                    return Err(format!(
+                        "line {}: `clamp(val, lo, hi)` expects 3 arguments",
+                        self.line
+                    ));
+                }
+                let dim = args[0].dim;
+                if args[1].dim != dim || args[2].dim != dim {
+                    return Err(format!(
+                        "#UNIT! line {}: `clamp()` arguments must have matching units, got {} ({}), {} ({}), {} ({})",
+                        self.line,
+                        dim.name(),
+                        dim.unit_label(),
+                        args[1].dim.name(),
+                        args[1].dim.unit_label(),
+                        args[2].dim.name(),
+                        args[2].dim.unit_label()
+                    ));
+                }
+                let lo = args[1].value.min(args[2].value);
+                let hi = args[1].value.max(args[2].value);
+                Ok(Quantity::new(args[0].value.clamp(lo, hi), dim))
+            }
+            "floor" | "ceil" | "round" => {
+                if args.len() != 1 {
+                    return Err(format!("line {}: `{name}()` expects 1 argument", self.line));
+                }
+                let v = match name {
+                    "floor" => args[0].value.floor(),
+                    "ceil" => args[0].value.ceil(),
+                    _ => args[0].value.round(),
+                };
+                Ok(Quantity::new(v, args[0].dim))
+            }
+            "hypot" => {
+                if args.len() != 2 {
+                    return Err(format!("line {}: `hypot(a, b)` expects 2 arguments", self.line));
+                }
+                if args[0].dim != args[1].dim {
+                    return Err(format!(
+                        "#UNIT! line {}: `hypot()` arguments must have matching units, got {} ({}) and {} ({})",
+                        self.line,
+                        args[0].dim.name(),
+                        args[0].dim.unit_label(),
+                        args[1].dim.name(),
+                        args[1].dim.unit_label()
+                    ));
+                }
+                match args[0].dim {
+                    UnitDim::Length | UnitDim::Scalar => {
+                        Ok(Quantity::new(args[0].value.hypot(args[1].value), args[0].dim))
+                    }
+                    other => Err(format!(
+                        "#UNIT! line {}: `hypot()` requires Length or Scalar arguments, got {} ({})",
+                        self.line,
+                        other.name(),
+                        other.unit_label()
+                    )),
+                }
+            }
+            "atan2" => {
+                if args.len() != 2 {
+                    return Err(format!("line {}: `atan2(y, x)` expects 2 arguments", self.line));
+                }
+                if args[0].dim != args[1].dim {
+                    return Err(format!(
+                        "#UNIT! line {}: `atan2()` arguments must have matching units, got {} ({}) and {} ({})",
+                        self.line,
+                        args[0].dim.name(),
+                        args[0].dim.unit_label(),
+                        args[1].dim.name(),
+                        args[1].dim.unit_label()
+                    ));
+                }
+                Ok(Quantity::deg(args[0].value.atan2(args[1].value).to_degrees()))
+            }
+            _ => {
+                let hint = closest_match(name, KNOWN_MATH_FUNCS.iter().copied())
+                    .map(|s| format!(" — did you mean `{s}()`?"))
+                    .unwrap_or_default();
+                Err(format!("line {}: unknown math function `{name}()`{hint}", self.line))
+            }
         }
     }
 }

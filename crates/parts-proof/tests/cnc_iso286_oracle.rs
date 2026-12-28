@@ -38,6 +38,8 @@ fn dummy_doc(name: &str) -> PartDoc {
         fans: Vec::new(),
         magnets: Vec::new(),
         motors: Vec::new(),
+        sheet_decls: Vec::new(),
+        joints: Vec::new(),
     }
 }
 

@@ -1307,6 +1307,28 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
     let red = Color::srgb_u8(239, 68, 68);
     let amber = Color::srgb_u8(245, 158, 11);
     let mode = s.render_mode();
+    if matches!(mode, RenderMode::Thermal | RenderMode::FlowVelocity) && s.cht_report.is_none() {
+        let legend = row()
+            .h(30.0)
+            .px(12.0)
+            .items_center()
+            .child(
+                text("No heat source declared — add `heat 10 W on face`")
+                    .font(META_STRONG)
+                    .color(p.text_muted),
+            )
+            .key("mode_legend")
+            .radius(p.rounded(1.5));
+        return Some(
+            row()
+                .key("mode_legend_dock")
+                .pin(Some(0.0), None, Some(0.0), Some(14.0))
+                .justify_center()
+                .hover_passes_below()
+                .wheel_passes_below()
+                .child(floating(legend, p)),
+        );
+    }
     let entries: &[(&str, Color)] = match mode {
         RenderMode::Shaded => return None,
         RenderMode::DfmOverhang => &[("Under 30°", neutral), ("30–48°", amber), ("Over 48°", red)],
@@ -7339,10 +7361,27 @@ mod tests {
     fn a_bench_without_heat_or_magnets_does_not_invent_them() {
         let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
         state.set_tab(Tab::TryIt);
-        // Colouring by temperature solves a default duct, which is not this block's result.
+        // Switching to Thermal or Flow on a non-thermal model must NEVER fabricate a fake 6 W heatmap.
         state.set_render_mode(RenderMode::Thermal);
-        assert!(state.cht_report.is_some());
+        assert!(state.cht_report.is_none());
+        assert!(state.cfd_report.is_none());
+        assert!(
+            state
+                .viewport
+                .lock()
+                .expect("viewport")
+                .stress_values
+                .is_none()
+        );
         let rt = window(state, (1280.0, 800.0));
+        assert!(
+            says(
+                &rt,
+                "mode_legend",
+                "No heat source declared — add `heat 10 W on face`"
+            ),
+            "expected honest no-heat-source legend pill"
+        );
         let shown = ink(&rt, "try_physics_readouts");
         for label in ["Thermal", "Magnet"] {
             assert!(!shown.iter().any(|(t, _)| t == label), "{label}: {shown:?}");

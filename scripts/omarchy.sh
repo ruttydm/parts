@@ -115,7 +115,15 @@ echo "Installing vector icon to ${ICON_PATH}..."
 install -Dm644 "${REPO_ROOT}/packaging/parts.svg" "${ICON_PATH}"
 
 echo "Installing desktop entry to ${DESKTOP_PATH}..."
-install -Dm644 "${REPO_ROOT}/packaging/parts.desktop" "${DESKTOP_PATH}"
+install -dm755 "${APP_DIR}"
+ESCAPED_BIN_PATH="${BIN_PATH//\\/\\\\}"
+ESCAPED_BIN_PATH="${ESCAPED_BIN_PATH//&/\\&}"
+ESCAPED_BIN_PATH="${ESCAPED_BIN_PATH//|/\\|}"
+sed \
+  -e "s|^Exec=parts %F$|Exec=\"${ESCAPED_BIN_PATH}\" %F|" \
+  -e "s|^TryExec=parts$|TryExec=${ESCAPED_BIN_PATH}|" \
+  "${REPO_ROOT}/packaging/parts.desktop" > "${DESKTOP_PATH}"
+chmod 644 "${DESKTOP_PATH}"
 
 echo "Registering .parts MIME type at ${MIME_PATH}..."
 install -dm755 "${MIME_DIR}"

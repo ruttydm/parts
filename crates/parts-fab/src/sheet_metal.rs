@@ -934,6 +934,192 @@ pub fn unfold_sheet_metal(spec: &SheetPartSpec) -> SheetUnfoldReport {
     }
 }
 
+/// Build an exact [`SheetPartSpec`] directly from a declarative `.parts` [`parts_lang::SheetDecl`]
+/// (`sheet_bracket(...)` / `sheet_flange(...)`), preserving width, base length, flange height,
+/// thickness, inside bend radius, bend angle, K-factor, U-channel vs L-bracket topology, and
+/// material alloy while placing SendCutSend-DFM-safe mounting holes.
+pub fn sheet_spec_from_decl(name: &str, decl: &parts_lang::SheetDecl) -> SheetPartSpec {
+    let material =
+        SheetMaterial::from_name(&decl.material).unwrap_or(SheetMaterial::Al5052H32);
+    let t = f64::from(decl.thickness_mm).max(0.2);
+    let k_override = {
+        let k = f64::from(decl.k_factor);
+        if k.is_finite() && (0.10..=0.90).contains(&k) {
+            Some(k)
+        } else {
+            None
+        }
+    };
+    let k = k_override.unwrap_or_else(|| material.default_k_factor());
+    let w = f64::from(decl.width_mm).max(10.0);
+    let base_l = f64::from(decl.base_length_mm).max(10.0);
+    let flange_h = f64::from(decl.flange_height_mm).max(4.0);
+    let bend_r = f64::from(decl.bend_radius_mm).max(0.0);
+    let angle = f64::from(decl.bend_angle_deg).clamp(1.0, 175.0);
+    let bd = bend_deduction_mm(angle, bend_r, t, k);
+
+    let spec_name = if decl.part_name.trim().is_empty() {
+        name.to_string()
+    } else if name.trim().is_empty() || name == decl.part_name {
+        decl.part_name.clone()
+    } else {
+        format!("{name}_{}", decl.part_name)
+    };
+
+    // Place DFM-safe M4 (or >= 1.25x min laser hole) mounting holes respecting 2.5T + R bend offset.
+    let hole_d = 4.4_f64.max(material.min_hole_diam_mm(t) * 1.25);
+    let hole_r = 0.5 * hole_d;
+    let min_bend_clear = 2.5 * t + bend_r + hole_r + 1.0;
+    let edge_clear = (2.0 * t + hole_r).max(4.5);
+
+    let base_holes = if decl.u_channel {
+        // U-channel has bends on both Bottom (y = 0.5*bd) and Top (y = base_l - 0.5*bd).
+        let center_y = 0.5 * base_l;
+        let dist_to_bend = center_y - 0.5 * bd;
+        if dist_to_bend >= min_bend_clear && w >= 2.0 * edge_clear {
+            if w >= 36.0 {
+                let inset_x = (w * 0.25).max(edge_clear).min(w * 0.35);
+                vec![
+                    SheetHole {
+                        name: "base_mount_l".into(),
+                        center_xy: [inset_x, center_y],
+                        diameter_mm: hole_d,
+                    },
+                    SheetHole {
+                        name: "base_mount_r".into(),
+                        center_xy: [w - inset_x, center_y],
+                        diameter_mm: hole_d,
+                    },
+                ]
+            } else {
+                vec![SheetHole {
+                    name: "base_mount_c".into(),
+                    center_xy: [0.5 * w, center_y],
+                    diameter_mm: hole_d,
+                }]
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        // L-bracket has a single bend along Top (`y = base_l - 0.5*bd`).
+        let max_y = base_l - 0.5 * bd - min_bend_clear;
+        if max_y >= edge_clear && w >= 2.0 * edge_clear {
+            let hole_y = (0.42 * base_l).clamp(edge_clear, max_y);
+            if w >= 36.0 {
+                let inset_x = (w * 0.25).max(edge_clear).min(w * 0.35);
+                vec![
+                    SheetHole {
+                        name: "base_mount_l".into(),
+                        center_xy: [inset_x, hole_y],
+                        diameter_mm: hole_d,
+                    },
+                    SheetHole {
+                        name: "base_mount_r".into(),
+                        center_xy: [w - inset_x, hole_y],
+                        diameter_mm: hole_d,
+                    },
+                ]
+            } else {
+                vec![SheetHole {
+                    name: "base_mount_c".into(),
+                    center_xy: [0.5 * w, hole_y],
+                    diameter_mm: hole_d,
+                }]
+            }
+        } else {
+            Vec::new()
+        }
+    };
+
+    // Flange holes: flat distance from bend line is `v - 0.5 * bd`, so `v >= 0.5*bd + min_bend_clear`.
+    let make_flange_holes = |prefix: &str| -> Vec<SheetHole> {
+        let min_v = 0.5 * bd + min_bend_clear;
+        let max_v = flange_h - edge_clear;
+        if max_v < min_v || w < 2.0 * edge_clear {
+            return Vec::new();
+        }
+        let v = (0.5 * (min_v + max_v)).clamp(min_v, max_v);
+        if w >= 36.0 {
+            let inset_u = (w * 0.25).max(edge_clear).min(w * 0.35);
+            vec![
+                SheetHole {
+                    name: format!("{prefix}_l"),
+                    center_xy: [inset_u, v],
+                    diameter_mm: hole_d,
+                },
+                SheetHole {
+                    name: format!("{prefix}_r"),
+                    center_xy: [w - inset_u, v],
+                    diameter_mm: hole_d,
+                },
+            ]
+        } else {
+            vec![SheetHole {
+                name: format!("{prefix}_c"),
+                center_xy: [0.5 * w, v],
+                diameter_mm: hole_d,
+            }]
+        }
+    };
+
+    let relief_w = t.max(1.5);
+    let relief_d = (bend_r + t).max(3.0);
+
+    let flanges = if decl.u_channel {
+        vec![
+            SheetFlange {
+                name: "flange_front".into(),
+                length_mm: flange_h,
+                width_mm: w,
+                bend_angle_deg: angle,
+                inner_radius_mm: bend_r,
+                direction: BendDirection::Up,
+                attached_edge: FlangeEdge::Bottom,
+                relief_width_mm: relief_w,
+                relief_depth_mm: relief_d,
+                holes: make_flange_holes("flange_front_hole"),
+            },
+            SheetFlange {
+                name: "flange_rear".into(),
+                length_mm: flange_h,
+                width_mm: w,
+                bend_angle_deg: angle,
+                inner_radius_mm: bend_r,
+                direction: BendDirection::Up,
+                attached_edge: FlangeEdge::Top,
+                relief_width_mm: relief_w,
+                relief_depth_mm: relief_d,
+                holes: make_flange_holes("flange_rear_hole"),
+            },
+        ]
+    } else {
+        vec![SheetFlange {
+            name: "flange_top".into(),
+            length_mm: flange_h,
+            width_mm: w,
+            bend_angle_deg: angle,
+            inner_radius_mm: bend_r,
+            direction: BendDirection::Up,
+            attached_edge: FlangeEdge::Top,
+            relief_width_mm: relief_w,
+            relief_depth_mm: relief_d,
+            holes: make_flange_holes("flange_hole"),
+        }]
+    };
+
+    SheetPartSpec {
+        name: spec_name,
+        material,
+        thickness_mm: t,
+        k_factor_override: k_override,
+        base_width_mm: w,
+        base_length_mm: base_l,
+        base_holes,
+        flanges,
+    }
+}
+
 /// Synthesize a realistic, SendCutSend-DFM-compliant sheet-metal bracket/chassis specification
 /// inferred from `model_name` and `mesh.bounds`, enabling `parts unfold` on any `.parts` file.
 pub fn default_sheet_spec_for_scene(model_name: &str, mesh: &SceneMesh) -> SheetPartSpec {
@@ -1258,4 +1444,55 @@ fn point_to_segment_distance_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let proj_x = a[0] + t * abx;
     let proj_y = a[1] + t * aby;
     (p[0] - proj_x).hypot(p[1] - proj_y)
+}
+
+#[cfg(test)]
+mod decl_tests {
+    use super::*;
+
+    #[test]
+    fn sheet_spec_from_decl_unfolds_l_bracket_and_u_channel_dfm_cleanly() {
+        let l_decl = parts_lang::SheetDecl {
+            part_name: "mount_l".into(),
+            width_mm: 60.0,
+            base_length_mm: 45.0,
+            flange_height_mm: 35.0,
+            thickness_mm: 2.0,
+            bend_radius_mm: 2.5,
+            bend_angle_deg: 90.0,
+            k_factor: 0.40,
+            material: "5052-H32".into(),
+            u_channel: false,
+            line: 5,
+        };
+        let l_spec = sheet_spec_from_decl("bracket", &l_decl);
+        assert_eq!(l_spec.material, SheetMaterial::Al5052H32);
+        assert_eq!(l_spec.flanges.len(), 1);
+        assert!(!l_spec.base_holes.is_empty());
+        let l_rep = unfold_sheet_metal(&l_spec);
+        assert!(l_rep.dfm_passed, "L-bracket decl DFM findings: {:?}", l_rep.findings);
+        assert_eq!(l_rep.bend_lines.len(), 1);
+        assert!((l_rep.flat_width_mm - 60.0).abs() < 1e-3);
+
+        let u_decl = parts_lang::SheetDecl {
+            part_name: "channel_u".into(),
+            width_mm: 50.0,
+            base_length_mm: 40.0,
+            flange_height_mm: 26.0,
+            thickness_mm: 1.5,
+            bend_radius_mm: 3.0, // >= 2.0T for 6061-T6
+            bend_angle_deg: 90.0,
+            k_factor: 0.42,
+            material: "6061-T6".into(),
+            u_channel: true,
+            line: 9,
+        };
+        let u_spec = sheet_spec_from_decl("channel", &u_decl);
+        assert_eq!(u_spec.material, SheetMaterial::Al6061T6);
+        assert_eq!(u_spec.flanges.len(), 2);
+        let u_rep = unfold_sheet_metal(&u_spec);
+        assert!(u_rep.dfm_passed, "U-channel decl DFM findings: {:?}", u_rep.findings);
+        assert_eq!(u_rep.bend_lines.len(), 2);
+        assert!((u_rep.k_factor - 0.42).abs() < 1e-6);
+    }
 }

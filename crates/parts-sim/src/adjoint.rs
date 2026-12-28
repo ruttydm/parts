@@ -16,9 +16,9 @@
 //!   every bounded `param` in any `.parts` document to rank the highest
 //!   `dSF / dMass` Pareto lever for coding agents (`parts try --gradients --json`).
 
-use crate::{SimInputs, simulate};
+use crate::{FeaConfig, FilamentKind, SimInputs, simulate, solve_h8_mesh_fea};
 use parts_geom::{PartKind, SceneMesh};
-use parts_lang::{ModelKind, PartDoc, build_scene_for_doc};
+use parts_lang::{DagCache, ModelKind, PartDoc, build_scene_for_doc, build_scene_incremental};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -532,6 +532,10 @@ pub fn compute_model_gradients(
     mesh: &SceneMesh,
     load_n: f32,
 ) -> ModelGradientReport {
+    if matches!(doc.model_kind, ModelKind::Declarative) {
+        return compute_declarative_model_gradients(doc, mesh, load_n);
+    }
+
     let load = load_n.max(0.1);
     let base_params = doc.current_params();
     let (baseline_sf, baseline_compliance_mj, baseline_mass_g) =
@@ -571,26 +575,8 @@ pub fn compute_model_gradients(
         };
 
         // Determine SF-improving direction and Pareto efficiency (SF gained per gram spent)
-        let (sf_per_gram, suggested_delta) = if d_sf_dp.abs() <= 1e-7 {
-            (0.0, 0.0)
-        } else {
-            let dir = if d_sf_dp > 0.0 { 1.0 } else { -1.0 };
-            let sf_gain_rate = dir * d_sf_dp; // strictly > 0
-            let mass_cost_rate = dir * d_mass_dp;
-
-            let target = (cur + dir * step).clamp(lo, hi);
-            let delta = target - cur;
-
-            let pareto = if delta.abs() <= 1e-9 {
-                0.0
-            } else if mass_cost_rate > 1e-4 {
-                sf_gain_rate / mass_cost_rate
-            } else {
-                // Moving in the SF-improving direction is mass-neutral or saves mass (Pareto-dominant)
-                (sf_gain_rate / 0.05).min(999.0)
-            };
-            (pareto, delta)
-        };
+        let (sf_per_gram, suggested_delta) =
+            compute_pareto_lever(cur, lo, hi, step, d_sf_dp, d_mass_dp);
 
         gradients.push(ParamGradient {
             param_name: p.name.clone(),
@@ -604,6 +590,180 @@ pub fn compute_model_gradients(
         });
     }
 
+    finalize_gradient_report(
+        doc,
+        load,
+        baseline_sf,
+        baseline_mass_g,
+        baseline_compliance_mj,
+        gradients,
+    )
+}
+
+/// Real-DAG parametric gradient sweep for arbitrary declarative `.parts` models:
+/// perturbs every bounded `param` (`p + dp` via `p.step`), rebuilds geometry incrementally through
+/// `parts_lang::build_scene_incremental` (with `DagCache`), evaluates exact finite-difference
+/// `d_sf_dp`, `d_mass_dp`, `d_compliance_dp` via `simulate` + fast H8 FEA fallback for internal
+/// features, skips non-geometric params gracefully, and ranks the top Pareto lever.
+fn compute_declarative_model_gradients(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    load_n: f32,
+) -> ModelGradientReport {
+    let load = load_n.max(0.1);
+    let base_params = doc.current_params();
+    let inputs = SimInputs {
+        load_n: load,
+        latch_angle_deg: 0.0,
+        snap_force_n: load,
+    };
+
+    let mut dag_cache = DagCache::new();
+    let base_rebuilt = build_scene_incremental(doc, &base_params, 0.0, &mut dag_cache)
+        .map(|(m, _)| m)
+        .or_else(|_| build_scene_for_doc(doc, &base_params, 0.0))
+        .ok();
+    let base_mesh = base_rebuilt.as_ref().unwrap_or(mesh);
+    let base_sim = simulate(doc, base_mesh, &base_params, &inputs);
+    let baseline_sf = (base_sim.safety_factor_xy.min(base_sim.safety_factor_z) as f64).max(0.0);
+    let baseline_compliance_mj = (load as f64) * (base_sim.deflection_mm as f64);
+    let baseline_mass_g = structural_mass_g(base_mesh);
+
+    let fea_cfg = FeaConfig {
+        material: FilamentKind::from_material_str(&doc.material),
+        load_n: load,
+        target_voxels_longest: 14,
+        ..FeaConfig::default()
+    };
+    let mut base_fea_cache: Option<(f64, f64)> = None;
+
+    let mut gradients = Vec::with_capacity(doc.params.len());
+
+    for p in &doc.params {
+        let lo = p.min as f64;
+        let hi = p.max as f64;
+        if hi <= lo + 1e-7 {
+            continue;
+        }
+        let cur = base_params.get(&p.name).copied().unwrap_or(p.value) as f64;
+        let span = hi - lo;
+        let step = (p.step as f64).abs().max(span * 0.02);
+
+        // Perturb forward by `p.step` inside `[lo, hi]`, or backward when sitting at the upper bound.
+        let p_next = if (hi - cur) >= step * 0.25 {
+            (cur + step).min(hi)
+        } else {
+            (cur - step).max(lo)
+        };
+        let denom = p_next - cur;
+        if denom.abs() <= 1e-7 {
+            continue;
+        }
+
+        let mut pert_params = base_params.clone();
+        pert_params.insert(p.name.clone(), p_next as f32);
+        let Ok(pert_mesh) = build_scene_incremental(doc, &pert_params, 0.0, &mut dag_cache)
+            .map(|(m, _)| m)
+            .or_else(|_| build_scene_for_doc(doc, &pert_params, 0.0))
+        else {
+            continue;
+        };
+
+        let pert_sim = simulate(doc, &pert_mesh, &pert_params, &inputs);
+        let pert_sf = (pert_sim.safety_factor_xy.min(pert_sim.safety_factor_z) as f64).max(0.0);
+        let pert_comp = (load as f64) * (pert_sim.deflection_mm as f64);
+        let pert_mass = structural_mass_g(&pert_mesh);
+
+        let d_mass_dp = (pert_mass - baseline_mass_g) / denom;
+        let mut d_sf_dp = (pert_sf - baseline_sf) / denom;
+        let mut d_compliance_dp = (pert_comp - baseline_compliance_mj) / denom;
+
+        // If a geometric parameter alters solid mass (e.g. ribs, bosses, flanges, pockets) without
+        // moving global outer bounds or min-wall, run fast matrix-free H8 voxel FEA to capture real
+        // 3D stiffness and safety-factor sensitivity.
+        if d_sf_dp.abs() <= 1e-7 && d_mass_dp.abs() > 1e-6 {
+            let (base_fea_sf, base_fea_comp) = *base_fea_cache.get_or_insert_with(|| {
+                let r = solve_h8_mesh_fea(doc, base_mesh, &fea_cfg);
+                (
+                    (r.safety_factor_xy.min(r.safety_factor_z) as f64).max(0.0),
+                    (load as f64) * (r.max_deflection_mm as f64),
+                )
+            });
+            let pert_fea = solve_h8_mesh_fea(doc, &pert_mesh, &fea_cfg);
+            let pert_fea_sf =
+                (pert_fea.safety_factor_xy.min(pert_fea.safety_factor_z) as f64).max(0.0);
+            let pert_fea_comp = (load as f64) * (pert_fea.max_deflection_mm as f64);
+            d_sf_dp = (pert_fea_sf - base_fea_sf) / denom;
+            d_compliance_dp = (pert_fea_comp - base_fea_comp) / denom;
+        }
+
+        // Skip non-geometric params cleanly when neither mass nor structural SF changes
+        if d_mass_dp.abs() <= 1e-7 && d_sf_dp.abs() <= 1e-7 {
+            continue;
+        }
+
+        let (sf_per_gram, suggested_delta) =
+            compute_pareto_lever(cur, lo, hi, step, d_sf_dp, d_mass_dp);
+
+        gradients.push(ParamGradient {
+            param_name: p.name.clone(),
+            current_value: cur,
+            unit: p.unit.clone(),
+            d_sf_dp,
+            d_mass_dp,
+            d_compliance_dp,
+            sf_per_gram,
+            suggested_delta,
+        });
+    }
+
+    finalize_gradient_report(
+        doc,
+        load,
+        baseline_sf,
+        baseline_mass_g,
+        baseline_compliance_mj,
+        gradients,
+    )
+}
+
+fn compute_pareto_lever(
+    cur: f64,
+    lo: f64,
+    hi: f64,
+    step: f64,
+    d_sf_dp: f64,
+    d_mass_dp: f64,
+) -> (f64, f64) {
+    if d_sf_dp.abs() <= 1e-7 {
+        return (0.0, 0.0);
+    }
+    let dir = if d_sf_dp > 0.0 { 1.0 } else { -1.0 };
+    let sf_gain_rate = dir * d_sf_dp; // strictly > 0
+    let mass_cost_rate = dir * d_mass_dp;
+
+    let target = (cur + dir * step).clamp(lo, hi);
+    let delta = target - cur;
+
+    let pareto = if delta.abs() <= 1e-9 {
+        0.0
+    } else if mass_cost_rate > 1e-4 {
+        sf_gain_rate / mass_cost_rate
+    } else {
+        // Moving in the SF-improving direction is mass-neutral or saves mass (Pareto-dominant)
+        (sf_gain_rate / 0.05).min(999.0)
+    };
+    (pareto, delta)
+}
+
+fn finalize_gradient_report(
+    doc: &PartDoc,
+    load: f32,
+    baseline_sf: f64,
+    baseline_mass_g: f64,
+    baseline_compliance_mj: f64,
+    mut gradients: Vec<ParamGradient>,
+) -> ModelGradientReport {
     // Rank highest SF-per-gram Pareto lever first (tie-break by |d_sf_dp| descending, then name)
     gradients.sort_by(|a, b| {
         b.sf_per_gram
@@ -678,5 +838,46 @@ mod tests {
         assert!(((res.d_deflection_dh - fd_u_h) / fd_u_h).abs() < 1e-6);
         assert!(((res.d_sf_dh - fd_sf_h) / fd_sf_h).abs() < 1e-6);
         assert!(((res.d_mass_dh - fd_m_h) / fd_m_h).abs() < 1e-6);
+    }
+
+    #[test]
+    fn declarative_model_gradients_use_real_dag_and_skip_non_geometric_params() {
+        let src = r#"parts 1
+name = "Parametric Cantilever Bracket"
+material = "PETG"
+param wall    = 3.0 mm in 2.0..6.0   step 0.5 "Shell wall"
+param span    = 56.0 mm in 40.0..80.0 step 2.0 "Arm span"
+param width   = 22.0 mm in 14.0..36.0 step 2.0 "Arm width"
+param fan_cfm = 6.5 cfm in 2.0..12.0 step 0.5 "Cooling airflow (non-geometric)"
+
+part arm {
+    box(span, width, 16 mm) |> shell(wall, wall)
+}
+"#;
+        let doc = parts_lang::parse_parts(src, None).expect("parse declarative model");
+        assert_eq!(doc.model_kind, ModelKind::Declarative);
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build declarative");
+
+        let report = compute_model_gradients(&doc, &mesh, 35.0);
+        assert!(
+            report.best_pareto_param.is_some(),
+            "expected a winning Pareto lever: {:?}",
+            report
+        );
+        assert!(
+            report.gradients.iter().any(|g| g.param_name == "wall" && g.d_sf_dp > 0.0 && g.d_mass_dp > 0.0),
+            "expected positive wall sensitivity: {:?}",
+            report.gradients
+        );
+        assert!(
+            report.gradients.iter().any(|g| g.param_name == "span" && g.d_sf_dp < 0.0),
+            "increasing cantilever span should reduce SF: {:?}",
+            report.gradients
+        );
+        assert!(
+            !report.gradients.iter().any(|g| g.param_name == "fan_cfm"),
+            "non-geometric param `fan_cfm` must be skipped gracefully: {:?}",
+            report.gradients
+        );
     }
 }

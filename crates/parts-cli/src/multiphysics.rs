@@ -147,21 +147,43 @@ fn extract_must_pull_limit(doc: &PartDoc, fallback: f64) -> f64 {
     fallback
 }
 
+/// Returns `true` iff `doc` explicitly declares at least one `heat` source (or is the flagship
+/// forced-air `ActuatorPod` model), preventing interactive views from fabricating a fake heatmap.
+pub fn doc_has_thermal_source(doc: &PartDoc) -> bool {
+    !doc.heat_sources.is_empty() || matches!(doc.model_kind, ModelKind::ActuatorPod)
+}
+
 /// Build a physically consistent [`ChtConfig`] from `.parts` multi-physics declarations and params.
 pub fn build_cht_config(
     doc: &PartDoc,
     mesh: &SceneMesh,
     params: &BTreeMap<String, f32>,
 ) -> ChtConfig {
+    build_cht_config_with_power(doc, mesh, params, None)
+}
+
+/// Build a [`ChtConfig`] with an optional explicit test heat load override (`override_heat_w`, W).
+pub fn build_cht_config_with_power(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    override_heat_w: Option<f64>,
+) -> ChtConfig {
     let sz = mesh.bounds.size();
-    let power_w = doc
-        .heat_sources
-        .first()
-        .map(|h| f64::from(h.power_w))
-        .unwrap_or(if matches!(doc.model_kind, ModelKind::ActuatorPod) {
-            15.0
-        } else {
-            6.0
+    let power_w = override_heat_w
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or_else(|| {
+            if !doc.heat_sources.is_empty() {
+                doc.heat_sources
+                    .iter()
+                    .map(|h| f64::from(h.power_w.max(0.0)))
+                    .sum::<f64>()
+                    .max(0.1)
+            } else if matches!(doc.model_kind, ModelKind::ActuatorPod) {
+                15.0
+            } else {
+                10.0
+            }
         });
     let heat_face = doc
         .heat_sources
@@ -231,7 +253,17 @@ pub fn run_thermal_and_cfd(
     mesh: &SceneMesh,
     params: &BTreeMap<String, f32>,
 ) -> ThermalCfdBundle {
-    let cht_cfg = build_cht_config(doc, mesh, params);
+    run_thermal_and_cfd_with_power(doc, mesh, params, None)
+}
+
+/// Run thermal CHT + LBM CFD with an optional explicit heat load override (`override_heat_w`, W).
+pub fn run_thermal_and_cfd_with_power(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+    override_heat_w: Option<f64>,
+) -> ThermalCfdBundle {
+    let cht_cfg = build_cht_config_with_power(doc, mesh, params, override_heat_w);
 
     // 1. Execute real wgpu/CPU-fallback GPU compute pipelines on compact representative duct & slab
     let gpu = GpuPhysicsCompute::new();
@@ -746,20 +778,22 @@ pub fn run_nonlinear_suite(
 /// Predict layer-by-layer cooling thermal warpage and inverse pre-warp field.
 pub fn run_warpage(doc: &PartDoc, mesh: &SceneMesh) -> WarpReport {
     let mat = ThermalPolymerKind::from_material_str(&doc.material);
-    let (bed_temp_c, chamber_temp_c) = match mat {
-        ThermalPolymerKind::Pla => (60.0, 25.0),
-        ThermalPolymerKind::Petg => (75.0, 32.0),
-        ThermalPolymerKind::Asa | ThermalPolymerKind::Abs => (100.0, 50.0),
-        ThermalPolymerKind::Pa12Cf => (95.0, 48.0),
-        ThermalPolymerKind::Pc => (110.0, 55.0),
-        ThermalPolymerKind::Tpu95A => (50.0, 25.0),
-        ThermalPolymerKind::Aluminum6061 => (25.0, 25.0),
+    let (bed_temp_c, chamber_temp_c, bed_surface) = match mat {
+        ThermalPolymerKind::Pla => (60.0, 25.0, BedSurfaceKind::TexturedPei),
+        ThermalPolymerKind::Petg => (75.0, 32.0, BedSurfaceKind::TexturedPei),
+        ThermalPolymerKind::Asa | ThermalPolymerKind::Abs => {
+            (100.0, 50.0, BedSurfaceKind::TexturedPei)
+        }
+        ThermalPolymerKind::Pa12Cf => (95.0, 48.0, BedSurfaceKind::SmoothPei),
+        ThermalPolymerKind::Pc => (110.0, 55.0, BedSurfaceKind::SmoothPei),
+        ThermalPolymerKind::Tpu95A => (50.0, 25.0, BedSurfaceKind::TexturedPei),
+        ThermalPolymerKind::Aluminum6061 => (25.0, 25.0, BedSurfaceKind::TexturedPei),
     };
     let cfg = WarpConfig {
         material: mat,
         chamber_temp_c,
         bed_temp_c,
-        bed_surface: BedSurfaceKind::TexturedPei,
+        bed_surface,
         layer_height_mm: doc.layer_mm.max(0.1),
         max_warp_mm: 0.25,
         layer_ratio_m: None,

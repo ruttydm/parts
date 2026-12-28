@@ -501,6 +501,8 @@ fn build_coupon_doc_and_mesh() -> (PartDoc, SceneMesh) {
         fans: Vec::new(),
         magnets: Vec::new(),
         motors: Vec::new(),
+        sheet_decls: Vec::new(),
+        joints: Vec::new(),
     };
     (doc, mesh)
 }

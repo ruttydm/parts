@@ -597,25 +597,56 @@ fn simulate_declarative(
 
     let load_n = inputs.load_n.max(0.1);
     let span = (max_dim * 0.55).max(4.0);
-    let b_sec = mid_dim.max(t_eff);
+    let mat_props = FilamentKind::from_material_str(&doc.material).props();
+    let (yield_xy_mpa, yield_z_mpa, modulus_mpa) = {
+        let up = doc.material.to_ascii_uppercase();
+        if up.contains("6061") || up.contains("7075") || up.contains("ALUM") {
+            (AL6061_YIELD_MPA, AL6061_YIELD_MPA, AL6061_MODULUS_MPA)
+        } else if up.contains("PETG") || up.is_empty() {
+            (PETG_YIELD_XY_MPA, PETG_YIELD_Z_MPA, PETG_MODULUS_MPA)
+        } else {
+            (
+                mat_props.yield_xy_mpa as f32,
+                mat_props.yield_z_mpa as f32,
+                mat_props.e_xy_mpa as f32,
+            )
+        }
+    };
+
+    // Account for hollow/multi-part cross-section solidness so stiffening internal walls/ribs
+    // smoothly improves section modulus and bending stiffness during DAG gradient sweeps.
+    let printed_vol_mm3: f32 = mesh
+        .parts
+        .iter()
+        .filter(|p| matches!(p.kind, PartKind::Printed))
+        .map(|p| p.volume_mm3.max(0.0))
+        .sum();
+    let bbox_vol_mm3 = (size.x * size.y * size.z).max(1.0);
+    let fill_factor = if printed_vol_mm3 > 1.0 {
+        (printed_vol_mm3 / bbox_vol_mm3).clamp(0.08, 1.0).cbrt()
+    } else {
+        1.0
+    };
+
+    let b_sec = (mid_dim * fill_factor).max(t_eff);
     let z_mod = (b_sec * t_eff * t_eff) / 6.0;
     let i_sec = (b_sec * t_eff.powi(3)) / 12.0;
 
     let sigma_bend = 1.35 * (load_n * span) / z_mod.max(1e-3);
     let tau_shear = load_n / (b_sec * t_eff).max(1e-3);
     let peak_stress_mpa = (sigma_bend * sigma_bend + 3.0 * tau_shear * tau_shear).sqrt();
-    let deflection_mm = (load_n * span.powi(3)) / (3.0 * PETG_MODULUS_MPA * i_sec.max(1e-3));
+    let deflection_mm = (load_n * span.powi(3)) / (3.0 * modulus_mpa * i_sec.max(1e-3));
 
-    let safety_factor_xy = (PETG_YIELD_XY_MPA / peak_stress_mpa.max(0.01)).min(99.9);
-    let safety_factor_z = (PETG_YIELD_Z_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let safety_factor_xy = (yield_xy_mpa / peak_stress_mpa.max(0.01)).min(99.9);
+    let safety_factor_z = (yield_z_mpa / peak_stress_mpa.max(0.01)).min(99.9);
     let crit = critical_face
         .or_else(|| mesh.faces.first().map(|f| f.path.clone()))
         .unwrap_or_else(|| "part.body".into());
 
     SimReport {
         peak_stress_mpa,
-        yield_xy_mpa: PETG_YIELD_XY_MPA,
-        yield_z_mpa: PETG_YIELD_Z_MPA,
+        yield_xy_mpa,
+        yield_z_mpa,
         safety_factor_xy,
         safety_factor_z,
         deflection_mm,

@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 use crate::hardware::lookup_sku;
-use crate::units::{UnitEnv, collect_expr_idents, eval_expr, parse_unit_token, quantity_from_unit};
+use crate::units::{
+    UnitDim, UnitEnv, closest_match, collect_expr_idents, eval_expr, parse_unit_token,
+    quantity_from_unit,
+};
 use crate::{BoughtSku, MustRule, ParamSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -34,7 +37,46 @@ pub struct PartsProgram {
     pub magnets: Vec<MagnetDecl>,
     #[serde(default)]
     pub motors: Vec<MotorDecl>,
+    #[serde(default)]
+    pub joints: Vec<JointDecl>,
 }
+
+/// Declared kinematic joint connecting `parent -> child` for URDF export & interactive motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JointDecl {
+    pub name: String,
+    /// `"revolute"`, `"prismatic"`, `"helical"`, or `"fixed"`.
+    pub kind: String,
+    pub parent: String,
+    pub child: String,
+    pub axis: [f32; 3],
+    pub origin_mm: [f32; 3],
+    pub range_min: f32,
+    pub range_max: f32,
+    #[serde(default)]
+    pub line: usize,
+}
+
+/// Declared parametric sheet-metal bracket/flange specification for exact flat-pattern unfolding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SheetDecl {
+    pub part_name: String,
+    pub width_mm: f32,
+    pub base_length_mm: f32,
+    pub flange_height_mm: f32,
+    pub thickness_mm: f32,
+    pub bend_radius_mm: f32,
+    pub bend_angle_deg: f32,
+    pub k_factor: f32,
+    pub material: String,
+    #[serde(default)]
+    pub u_channel: bool,
+    #[serde(default)]
+    pub line: usize,
+}
+
+/// Alias for [`SheetDecl`].
+pub type SheetFlangeDecl = SheetDecl;
 
 /// v2.0 thermal heat-source declaration (`heat 15 W on pcb_soc.die`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +139,8 @@ pub struct PartDecl {
     pub name: String,
     pub line: usize,
     pub material: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
     pub color_hex: Option<String>,
     pub explode: Option<(String, String, String)>,
     pub made_by: Option<String>,
@@ -257,6 +301,45 @@ pub enum SolidExpr {
         minor_d: String,
         line: usize,
     },
+    SweepHelix {
+        radius: String,
+        pitch: String,
+        turns: String,
+        wire_d: String,
+        left_hand: bool,
+        segments_per_turn: Option<String>,
+        line: usize,
+    },
+    NurbsCanopy {
+        w: String,
+        d: String,
+        crown_h: String,
+        thickness: String,
+        port_d: Option<String>,
+        port_u: Option<String>,
+        port_v: Option<String>,
+        line: usize,
+    },
+    SheetBracket {
+        w: String,
+        base_l: String,
+        flange_h: String,
+        thickness: String,
+        bend_r: String,
+        angle: Option<String>,
+        k_factor: Option<String>,
+        material: Option<String>,
+        u_channel: bool,
+        line: usize,
+    },
+    Rib {
+        w: String,
+        d: String,
+        h: String,
+        r_start: String,
+        r_end: String,
+        line: usize,
+    },
     Import {
         path: String,
         line: usize,
@@ -298,6 +381,14 @@ pub enum SolidPipeOp {
     VariableFillet {
         r_top: String,
         r_bottom: String,
+        #[serde(default)]
+        vary_perimeter: bool,
+    },
+    TrimHole {
+        u: String,
+        v: String,
+        diameter: String,
+        is_radius: bool,
     },
     PatternLinear {
         count: String,
@@ -365,6 +456,8 @@ pub struct AssemblyBlock {
     pub line: usize,
     pub placements: Vec<AssemblyPlacement>,
     pub mates: Vec<AssemblyMate>,
+    #[serde(default)]
+    pub joints: Vec<JointDecl>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -381,6 +474,8 @@ pub struct AssemblyPlacement {
 pub struct AssemblyMate {
     pub face_a: String,
     pub face_b: String,
+    #[serde(default)]
+    pub gap: Option<String>,
     pub line: usize,
 }
 
@@ -572,6 +667,82 @@ fn collect_solid_idents(s: &SolidExpr, out: &mut BTreeSet<String>) {
             out.extend(collect_expr_idents(major_d));
             out.extend(collect_expr_idents(minor_d));
         }
+        SolidExpr::SweepHelix {
+            radius,
+            pitch,
+            turns,
+            wire_d,
+            segments_per_turn,
+            ..
+        } => {
+            out.extend(collect_expr_idents(radius));
+            out.extend(collect_expr_idents(pitch));
+            out.extend(collect_expr_idents(turns));
+            out.extend(collect_expr_idents(wire_d));
+            if let Some(segs) = segments_per_turn {
+                out.extend(collect_expr_idents(segs));
+            }
+        }
+        SolidExpr::NurbsCanopy {
+            w,
+            d,
+            crown_h,
+            thickness,
+            port_d,
+            port_u,
+            port_v,
+            ..
+        } => {
+            out.extend(collect_expr_idents(w));
+            out.extend(collect_expr_idents(d));
+            out.extend(collect_expr_idents(crown_h));
+            out.extend(collect_expr_idents(thickness));
+            if let Some(pd) = port_d {
+                out.extend(collect_expr_idents(pd));
+            }
+            if let Some(pu) = port_u {
+                out.extend(collect_expr_idents(pu));
+            }
+            if let Some(pv) = port_v {
+                out.extend(collect_expr_idents(pv));
+            }
+        }
+        SolidExpr::SheetBracket {
+            w,
+            base_l,
+            flange_h,
+            thickness,
+            bend_r,
+            angle,
+            k_factor,
+            ..
+        } => {
+            out.extend(collect_expr_idents(w));
+            out.extend(collect_expr_idents(base_l));
+            out.extend(collect_expr_idents(flange_h));
+            out.extend(collect_expr_idents(thickness));
+            out.extend(collect_expr_idents(bend_r));
+            if let Some(a) = angle {
+                out.extend(collect_expr_idents(a));
+            }
+            if let Some(k) = k_factor {
+                out.extend(collect_expr_idents(k));
+            }
+        }
+        SolidExpr::Rib {
+            w,
+            d,
+            h,
+            r_start,
+            r_end,
+            ..
+        } => {
+            out.extend(collect_expr_idents(w));
+            out.extend(collect_expr_idents(d));
+            out.extend(collect_expr_idents(h));
+            out.extend(collect_expr_idents(r_start));
+            out.extend(collect_expr_idents(r_end));
+        }
         SolidExpr::Import { .. } => {}
         SolidExpr::Var { name, .. } => {
             out.insert(name.clone());
@@ -608,9 +779,18 @@ fn collect_pipe_idents(op: &SolidPipeOp, out: &mut BTreeSet<String>) {
         SolidPipeOp::Chamfer(e) | SolidPipeOp::Fillet(e) => {
             out.extend(collect_expr_idents(e));
         }
-        SolidPipeOp::VariableFillet { r_top, r_bottom } => {
+        SolidPipeOp::VariableFillet {
+            r_top, r_bottom, ..
+        } => {
             out.extend(collect_expr_idents(r_top));
             out.extend(collect_expr_idents(r_bottom));
+        }
+        SolidPipeOp::TrimHole {
+            u, v, diameter, ..
+        } => {
+            out.extend(collect_expr_idents(u));
+            out.extend(collect_expr_idents(v));
+            out.extend(collect_expr_idents(diameter));
         }
         SolidPipeOp::PatternLinear { count, dx, dy, dz } => {
             for e in [count, dx, dy, dz] {
@@ -886,6 +1066,7 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
         fans: Vec::new(),
         magnets: Vec::new(),
         motors: Vec::new(),
+        joints: Vec::new(),
     };
 
     let mut check_env = UnitEnv::new();
@@ -927,8 +1108,11 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
                 || rest.starts_with(char::is_whitespace)
                 || rest.starts_with('{'))
         {
-            let asm = parse_assembly_block(rest.trim(), line)?;
+            let asm = parse_assembly_block(rest.trim(), line, &check_env)?;
             prog.assembly = Some(asm);
+        } else if let Some(rest) = text.strip_prefix("joint ") {
+            let joint = parse_joint_stmt(rest.trim(), line, &check_env)?;
+            prog.joints.push(joint);
         } else if let Some(rest) = text.strip_prefix("build")
             && (rest.is_empty()
                 || rest.starts_with(char::is_whitespace)
@@ -987,11 +1171,28 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
                     prog.layer_mm = Some(q.expect_length(line, "`layer`")?);
                 }
                 _ => {
-                    return Err(format!("line {line}: unknown metadata key `{key}`"));
+                    let hint = closest_match(
+                        key,
+                        ["name", "title", "model", "printer", "material", "nozzle", "layer"],
+                    )
+                    .map(|s| format!(" — did you mean `{s}`?"))
+                    .unwrap_or_default();
+                    return Err(format!("line {line}: unknown metadata key `{key}`{hint}"));
                 }
             }
         } else {
-            return Err(format!("line {line}: unrecognized statement `{text}`"));
+            let first_word = text.split_whitespace().next().unwrap_or(text);
+            let hint = closest_match(
+                first_word,
+                [
+                    "param", "let", "buy", "use", "part", "assembly", "joint", "build", "must",
+                    "heat", "fan", "magnet", "motor", "name", "model", "printer", "material",
+                    "nozzle", "layer",
+                ],
+            )
+            .map(|s| format!(" — did you mean `{s}`?"))
+            .unwrap_or_default();
+            return Err(format!("line {line}: unrecognized statement `{text}`{hint}"));
         }
     }
 
@@ -1227,6 +1428,7 @@ fn parse_part_block(rest: &str, line: usize) -> Result<PartDecl, String> {
         name: name.to_string(),
         line,
         material: None,
+        process: None,
         color_hex: None,
         explode: None,
         made_by: None,
@@ -1245,14 +1447,28 @@ fn parse_part_block(rest: &str, line: usize) -> Result<PartDecl, String> {
             continue;
         }
         if let Some(m) = s.strip_prefix("material")
-            && (m.starts_with(char::is_whitespace) || m.trim_start().starts_with('='))
+            && (m.starts_with(char::is_whitespace) || m.starts_with('=') || m.starts_with(':'))
         {
-            let val = m.trim().trim_start_matches('=').trim();
+            let val = m.trim().trim_start_matches(['=', ':']).trim();
             decl.material = Some(parse_quoted_or_raw(val));
-        } else if let Some(c) = s.strip_prefix("color")
-            && (c.starts_with(char::is_whitespace) || c.trim_start().starts_with('='))
+        } else if let Some(p) = s.strip_prefix("process")
+            && (p.starts_with(char::is_whitespace) || p.starts_with('=') || p.starts_with(':'))
         {
-            let val = c.trim().trim_start_matches('=').trim();
+            let val = p.trim().trim_start_matches(['=', ':']).trim();
+            decl.process = Some(normalize_process_tag(&parse_quoted_or_raw(val)));
+        } else if let Some(mb) = s.strip_prefix("made_by")
+            && (mb.starts_with(char::is_whitespace) || mb.starts_with('=') || mb.starts_with(':'))
+        {
+            let val = mb.trim().trim_start_matches(['=', ':']).trim();
+            let raw = parse_quoted_or_raw(val);
+            decl.made_by = Some(raw.clone());
+            if decl.process.is_none() {
+                decl.process = Some(normalize_process_tag(&raw));
+            }
+        } else if let Some(c) = s.strip_prefix("color")
+            && (c.starts_with(char::is_whitespace) || c.starts_with('=') || c.starts_with(':'))
+        {
+            let val = c.trim().trim_start_matches(['=', ':']).trim();
             decl.color_hex = Some(parse_quoted_or_raw(val));
         } else if let Some(e) = s.strip_prefix("explode")
             && (e.starts_with(char::is_whitespace) || e.starts_with('('))
@@ -1260,7 +1476,14 @@ fn parse_part_block(rest: &str, line: usize) -> Result<PartDecl, String> {
             let (x, y, z) = parse_vec3_tuple(e.trim(), l, "explode")?;
             decl.explode = Some((x, y, z));
         } else if let Some(mb) = s.strip_prefix("made by ") {
-            decl.made_by = Some(mb.trim().to_string());
+            let raw = mb.trim().to_string();
+            if decl.process.is_none() {
+                let tag = normalize_process_tag(&raw);
+                if !tag.is_empty() {
+                    decl.process = Some(tag);
+                }
+            }
+            decl.made_by = Some(raw);
         } else if let Some(face) = s.strip_prefix("bed on ") {
             decl.slicer_intents.push(SlicerIntent::BedOn {
                 face: parse_quoted_or_raw(face.trim()),
@@ -1448,12 +1671,34 @@ fn parse_seat_stmt(rest: &str, line: usize) -> Result<PartStmt, String> {
     })
 }
 
-fn parse_assembly_block(rest: &str, line: usize) -> Result<AssemblyBlock, String> {
+fn normalize_process_tag(raw: &str) -> String {
+    let lead = raw
+        .trim()
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ',')
+        .next()
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    match lead.as_str() {
+        "cnc" | "mill" | "milled" | "machined" | "lathe" | "turned" => "cnc".into(),
+        "sheet" | "sheet_metal" | "sheetmetal" | "laser" | "bent" => "sheet".into(),
+        "pcb" | "pcba" | "fr4" | "fr-4" => "pcb".into(),
+        "print" | "fdm" | "sla" | "sls" | "3dp" => "print".into(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_assembly_block(
+    rest: &str,
+    line: usize,
+    env: &UnitEnv,
+) -> Result<AssemblyBlock, String> {
     let (_, body) = extract_block(rest, line, "assembly")?;
     let mut asm = AssemblyBlock {
         line,
         placements: Vec::new(),
         mates: Vec::new(),
+        joints: Vec::new(),
     };
     let stmts = split_statements(body, line)?;
     for st in stmts {
@@ -1463,13 +1708,33 @@ fn parse_assembly_block(rest: &str, line: usize) -> Result<AssemblyBlock, String
             continue;
         }
         if let Some(m) = s.strip_prefix("mate ") {
-            if let Some((a, b)) = m.split_once(" to ") {
-                asm.mates.push(AssemblyMate {
-                    face_a: parse_quoted_or_raw(a.trim()),
-                    face_b: parse_quoted_or_raw(b.trim()),
-                    line: l,
-                });
-            }
+            let Some((a, b_raw)) = m.split_once(" to ") else {
+                return Err(format!(
+                    "line {l}: expected `mate <part_a>.<face_a> to <part_b>.<face_b> [gap: <L>]`, found `{s}`"
+                ));
+            };
+            let (face_b_part, gap) = if let Some(gi) = b_raw.find("gap:") {
+                let before = b_raw[..gi].trim().trim_end_matches(',').trim();
+                let after = b_raw[gi + 4..].trim();
+                let g = if after.is_empty() {
+                    None
+                } else {
+                    Some(after.to_string())
+                };
+                (before, g)
+            } else {
+                (b_raw.trim(), None)
+            };
+            asm.mates.push(AssemblyMate {
+                face_a: parse_quoted_or_raw(a.trim()),
+                face_b: parse_quoted_or_raw(face_b_part),
+                gap,
+                line: l,
+            });
+            continue;
+        }
+        if let Some(j) = s.strip_prefix("joint ") {
+            asm.joints.push(parse_joint_stmt(j.trim(), l, env)?);
             continue;
         }
         if let Some(exp) = s.strip_prefix("explode ") {
@@ -1496,6 +1761,199 @@ fn parse_assembly_block(rest: &str, line: usize) -> Result<AssemblyBlock, String
         asm.placements.push(placement);
     }
     Ok(asm)
+}
+
+fn parse_joint_stmt(rest: &str, line: usize, env: &UnitEnv) -> Result<JointDecl, String> {
+    // Syntax:
+    //   joint <name> = revolute|prismatic|helical|fixed(<parent>, <child>, axis: x|y|z, origin: (x, y, z), range: <lo>..<hi>)
+    let (name_raw, rhs) = split_assign(rest, line, "joint")?;
+    let name = name_raw.trim().to_string();
+    if name.is_empty() || !is_ident(&name) {
+        return Err(format!("line {line}: invalid joint name `{name_raw}`"));
+    }
+
+    let rhs = rhs.trim();
+    let Some(open) = rhs.find('(') else {
+        return Err(format!(
+            "line {line}: expected `revolute|prismatic|helical|fixed(...)` in `joint {name}`, found `{rhs}`"
+        ));
+    };
+    if !rhs.ends_with(')') {
+        return Err(format!(
+            "line {line}: expected closing `)` in `joint {name}`"
+        ));
+    }
+    let kind = rhs[..open].trim().to_ascii_lowercase();
+    const JOINT_KINDS: &[&str] = &["revolute", "prismatic", "helical", "fixed"];
+    if !JOINT_KINDS.contains(&kind.as_str()) {
+        let hint = closest_match(&kind, JOINT_KINDS.iter().copied())
+            .map(|s| format!(" — did you mean `{s}`?"))
+            .unwrap_or_default();
+        return Err(format!(
+            "line {line}: unknown joint type `{kind}` in `joint {name}`{hint} (expected: revolute, prismatic, helical, fixed)"
+        ));
+    }
+
+    let inner = &rhs[open + 1..rhs.len() - 1];
+    let args = split_args(inner, line)?;
+    let mut parent: Option<String> = None;
+    let mut child: Option<String> = None;
+    let mut axis = [0.0f32, 0.0, 1.0];
+    let mut origin_mm = [0.0f32, 0.0, 0.0];
+    let mut range_min = 0.0f32;
+    let mut range_max = 0.0f32;
+    let mut pos_idx = 0usize;
+
+    for arg in &args {
+        if let Some((k, v)) = split_kw(arg) {
+            match k {
+                "parent" => parent = Some(parse_quoted_or_raw(v)),
+                "child" => child = Some(parse_quoted_or_raw(v)),
+                "axis" => axis = parse_joint_axis(v, env, line)?,
+                "origin" | "at" | "pivot" => {
+                    let (xs, ys, zs) = parse_vec3_tuple(v, line, "joint `origin`")?;
+                    origin_mm = [
+                        eval_expr(&xs, env, line)?.expect_length(line, "joint `origin.x`")?,
+                        eval_expr(&ys, env, line)?.expect_length(line, "joint `origin.y`")?,
+                        eval_expr(&zs, env, line)?.expect_length(line, "joint `origin.z`")?,
+                    ];
+                }
+                "range" | "limits" | "limit" => {
+                    let (lo, hi) = parse_joint_range(v, &kind, env, line)?;
+                    range_min = lo;
+                    range_max = hi;
+                }
+                _ => {
+                    let hint = closest_match(
+                        k,
+                        ["parent", "child", "axis", "origin", "pivot", "range", "limits"],
+                    )
+                    .map(|s| format!(" — did you mean `{s}`?"))
+                    .unwrap_or_default();
+                    return Err(format!(
+                        "line {line}: unknown `joint` keyword `{k}`{hint}"
+                    ));
+                }
+            }
+        } else {
+            match pos_idx {
+                0 => parent = Some(parse_quoted_or_raw(arg)),
+                1 => child = Some(parse_quoted_or_raw(arg)),
+                _ => {
+                    return Err(format!(
+                        "line {line}: unexpected positional argument `{arg}` in `joint {name}`"
+                    ));
+                }
+            }
+            pos_idx += 1;
+        }
+    }
+
+    let parent = parent
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("line {line}: missing parent part in `joint {name}`"))?;
+    let child = child
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("line {line}: missing child part in `joint {name}`"))?;
+
+    Ok(JointDecl {
+        name,
+        kind,
+        parent,
+        child,
+        axis,
+        origin_mm,
+        range_min,
+        range_max,
+        line,
+    })
+}
+
+fn parse_joint_axis(v: &str, env: &UnitEnv, line: usize) -> Result<[f32; 3], String> {
+    let t = parse_quoted_or_raw(v);
+    let lower = t.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "x" | "+x" => return Ok([1.0, 0.0, 0.0]),
+        "-x" => return Ok([-1.0, 0.0, 0.0]),
+        "y" | "+y" => return Ok([0.0, 1.0, 0.0]),
+        "-y" => return Ok([0.0, -1.0, 0.0]),
+        "z" | "+z" => return Ok([0.0, 0.0, 1.0]),
+        "-z" => return Ok([0.0, 0.0, -1.0]),
+        _ => {}
+    }
+    if t.trim().starts_with('(') {
+        let (xs, ys, zs) = parse_vec3_tuple(&t, line, "joint `axis`")?;
+        let x = eval_expr(&xs, env, line)?.value;
+        let y = eval_expr(&ys, env, line)?.value;
+        let z = eval_expr(&zs, env, line)?.value;
+        let len = (x * x + y * y + z * z).sqrt();
+        if len <= 1e-6 {
+            return Err(format!("line {line}: joint `axis` vector cannot be zero"));
+        }
+        return Ok([x / len, y / len, z / len]);
+    }
+    Err(format!(
+        "line {line}: invalid joint `axis` `{t}` (expected x, y, z, -x, -y, -z, or (ax, ay, az))"
+    ))
+}
+
+fn parse_joint_range(
+    v: &str,
+    kind: &str,
+    env: &UnitEnv,
+    line: usize,
+) -> Result<(f32, f32), String> {
+    let (lo_raw, hi_raw) = v.split_once("..").ok_or_else(|| {
+        format!("line {line}: expected `<lo>..<hi>` range in joint, got `{v}`")
+    })?;
+    let hi_q = eval_expr(hi_raw.trim(), env, line)?;
+    let mut lo_q = eval_expr(lo_raw.trim(), env, line)?;
+    if lo_q.dim == UnitDim::Scalar && hi_q.dim != UnitDim::Scalar {
+        // Handle shorthand like `0..110 deg` or `10..50 mm` where the unit appears on the upper bound
+        let scale = hi_raw
+            .split_whitespace()
+            .last()
+            .and_then(parse_unit_token)
+            .filter(|(d, _)| *d == hi_q.dim)
+            .map(|(_, s)| s)
+            .unwrap_or(1.0);
+        lo_q = crate::units::Quantity::new(lo_q.value * scale, hi_q.dim);
+    }
+    if lo_q.dim != hi_q.dim {
+        return Err(format!(
+            "#UNIT! line {line}: joint range bounds must have matching units, got {} ({}) and {} ({})",
+            lo_q.dim.name(),
+            lo_q.dim.unit_label(),
+            hi_q.dim.name(),
+            hi_q.dim.unit_label()
+        ));
+    }
+    match kind {
+        "revolute" | "helical"
+            if lo_q.dim != UnitDim::Angle && lo_q.dim != UnitDim::Scalar =>
+        {
+            return Err(format!(
+                "#UNIT! line {line}: `{kind}` joint range expects Angle (deg/rad), got {} ({})",
+                lo_q.dim.name(),
+                lo_q.dim.unit_label()
+            ));
+        }
+        "prismatic" if lo_q.dim != UnitDim::Length && lo_q.dim != UnitDim::Scalar => {
+            return Err(format!(
+                "#UNIT! line {line}: `prismatic` joint range expects Length (mm), got {} ({})",
+                lo_q.dim.name(),
+                lo_q.dim.unit_label()
+            ));
+        }
+        _ => {}
+    }
+    if lo_q.value > hi_q.value {
+        return Err(format!(
+            "line {line}: invalid joint range {}..{} (min > max)",
+            lo_q.value, hi_q.value
+        ));
+    }
+    Ok((lo_q.value, hi_q.value))
 }
 
 fn parse_placement(s: &str, line: usize) -> Result<AssemblyPlacement, String> {
@@ -1670,6 +2128,12 @@ fn looks_like_solid_inside_call(s: &str) -> bool {
         "cone(",
         "sphere(",
         "torus(",
+        "sweep_helix(",
+        "nurbs_canopy(",
+        "nurbs_loft(",
+        "sheet_bracket(",
+        "sheet_flange(",
+        "rib(",
         "import(",
     ];
     solid_keywords.iter().any(|k| s.contains(k))
@@ -1719,6 +2183,12 @@ fn looks_like_solid_expr(s: &str, known_solids: &BTreeSet<String>) -> bool {
         "cone(",
         "sphere(",
         "torus(",
+        "sweep_helix(",
+        "nurbs_canopy(",
+        "nurbs_loft(",
+        "sheet_bracket(",
+        "sheet_flange(",
+        "rib(",
         "import(",
     ];
     if heads.iter().any(|h| t.starts_with(h)) {
@@ -1956,7 +2426,28 @@ fn parse_profile_atom(input: &str, line: usize) -> Result<ProfileExpr, String> {
             line,
         });
     }
-    Err(format!("line {line}: unrecognized 2D profile expression `{s}`"))
+    let head = s.split('(').next().unwrap_or(s).trim();
+    let hint = closest_match(
+        head,
+        [
+            "rect",
+            "rounded_rect",
+            "circle",
+            "slot",
+            "c_jaw",
+            "arch_profile",
+            "polygon",
+            "gear",
+            "union",
+            "subtract",
+            "intersect",
+        ],
+    )
+    .map(|m| format!(" — did you mean `{m}(...)`?"))
+    .unwrap_or_default();
+    Err(format!(
+        "line {line}: unrecognized 2D profile expression `{s}`{hint}"
+    ))
 }
 
 fn parse_profile_pipe_op(seg: &str, line: usize) -> Result<ProfilePipeOp, String> {
@@ -1985,7 +2476,16 @@ fn parse_profile_pipe_op(seg: &str, line: usize) -> Result<ProfilePipeOp, String
     if let Some(inner) = strip_call(s, "rotate") {
         return Ok(ProfilePipeOp::Rotate(strip_kw(inner.trim())));
     }
-    Err(format!("line {line}: unknown 2D profile pipe modifier `{s}`"))
+    let head = s.split('(').next().unwrap_or(s).trim();
+    let hint = closest_match(
+        head,
+        ["round", "fillet", "chamfer", "offset", "translate", "rotate"],
+    )
+    .map(|m| format!(" — did you mean `{m}(...)`?"))
+    .unwrap_or_default();
+    Err(format!(
+        "line {line}: unknown 2D profile pipe modifier `{s}`{hint}"
+    ))
 }
 
 pub fn parse_solid_expr(input: &str, line: usize) -> Result<SolidExpr, String> {
@@ -2168,6 +2668,18 @@ fn parse_solid_atom(input: &str, line: usize) -> Result<SolidExpr, String> {
             line,
         });
     }
+    if let Some(inner) = strip_call(s, "sweep_helix") {
+        return parse_sweep_helix_args(inner, line);
+    }
+    if let Some(inner) = strip_call(s, "nurbs_canopy").or_else(|| strip_call(s, "nurbs_loft")) {
+        return parse_nurbs_canopy_args(inner, line);
+    }
+    if let Some(inner) = strip_call(s, "sheet_bracket").or_else(|| strip_call(s, "sheet_flange")) {
+        return parse_sheet_bracket_args(inner, line);
+    }
+    if let Some(inner) = strip_call(s, "rib") {
+        return parse_rib_args(inner, line);
+    }
     if let Some(inner) = strip_call(s, "import") {
         let path = parse_quoted_or_raw(inner.trim());
         return Ok(SolidExpr::Import { path, line });
@@ -2271,7 +2783,331 @@ fn parse_solid_atom(input: &str, line: usize) -> Result<SolidExpr, String> {
             line,
         });
     }
-    Err(format!("line {line}: unrecognized 3D solid expression `{s}`"))
+    let head = s.split('(').next().unwrap_or(s).trim();
+    let hint = closest_match(
+        head,
+        [
+            "extrude",
+            "draft",
+            "draft_extrude",
+            "thread",
+            "helical_thread",
+            "loft",
+            "revolve",
+            "box",
+            "cylinder",
+            "cone",
+            "sphere",
+            "torus",
+            "sweep_helix",
+            "nurbs_canopy",
+            "nurbs_loft",
+            "sheet_bracket",
+            "sheet_flange",
+            "rib",
+            "import",
+            "union",
+            "subtract",
+            "intersect",
+            "translate",
+            "rotate",
+        ],
+    )
+    .map(|m| format!(" — did you mean `{m}(...)`?"))
+    .unwrap_or_default();
+    Err(format!(
+        "line {line}: unrecognized 3D solid expression `{s}`{hint}"
+    ))
+}
+
+fn parse_sweep_helix_args(inner: &str, line: usize) -> Result<SolidExpr, String> {
+    let args = split_args(inner, line)?;
+    if args.is_empty() {
+        return Err(format!(
+            "line {line}: `sweep_helix(radius:, pitch:, turns:, wire_d:)` requires arguments"
+        ));
+    }
+    let mut radius: Option<String> = None;
+    let mut pitch: Option<String> = None;
+    let mut turns: Option<String> = None;
+    let mut wire_d: Option<String> = None;
+    let mut left_hand = false;
+    let mut segments_per_turn: Option<String> = None;
+    let mut pos_idx = 0usize;
+
+    for arg in &args {
+        if let Some((k, v)) = split_kw(arg) {
+            match k {
+                "radius" | "r" => radius = Some(v.to_string()),
+                "pitch" | "p" => pitch = Some(v.to_string()),
+                "turns" | "n" => turns = Some(v.to_string()),
+                "wire_d" | "wire" | "d" | "diameter" => wire_d = Some(v.to_string()),
+                "left_hand" | "lh" => left_hand = v.eq_ignore_ascii_case("true"),
+                "segments_per_turn" | "segments" | "segs" => {
+                    segments_per_turn = Some(v.to_string())
+                }
+                _ => {
+                    let hint = closest_match(
+                        k,
+                        [
+                            "radius",
+                            "pitch",
+                            "turns",
+                            "wire_d",
+                            "left_hand",
+                            "segments_per_turn",
+                        ],
+                    )
+                    .map(|m| format!(" — did you mean `{m}`?"))
+                    .unwrap_or_default();
+                    return Err(format!(
+                        "line {line}: unknown `sweep_helix` keyword `{k}`{hint}"
+                    ));
+                }
+            }
+        } else {
+            match pos_idx {
+                0 => radius = Some(arg.trim().to_string()),
+                1 => pitch = Some(arg.trim().to_string()),
+                2 => turns = Some(arg.trim().to_string()),
+                3 => wire_d = Some(arg.trim().to_string()),
+                _ => {
+                    return Err(format!(
+                        "line {line}: unexpected positional arg `{arg}` in `sweep_helix`"
+                    ));
+                }
+            }
+            pos_idx += 1;
+        }
+    }
+
+    Ok(SolidExpr::SweepHelix {
+        radius: radius.ok_or_else(|| format!("line {line}: missing `radius` in `sweep_helix(...)`"))?,
+        pitch: pitch.ok_or_else(|| format!("line {line}: missing `pitch` in `sweep_helix(...)`"))?,
+        turns: turns.ok_or_else(|| format!("line {line}: missing `turns` in `sweep_helix(...)`"))?,
+        wire_d: wire_d.ok_or_else(|| format!("line {line}: missing `wire_d` in `sweep_helix(...)`"))?,
+        left_hand,
+        segments_per_turn,
+        line,
+    })
+}
+
+fn parse_nurbs_canopy_args(inner: &str, line: usize) -> Result<SolidExpr, String> {
+    let args = split_args(inner, line)?;
+    if args.is_empty() {
+        return Err(format!(
+            "line {line}: `nurbs_canopy(w:, d:, crown_h:, thickness:[, port_d:])` requires arguments"
+        ));
+    }
+    let mut w: Option<String> = None;
+    let mut d: Option<String> = None;
+    let mut crown_h: Option<String> = None;
+    let mut thickness: Option<String> = None;
+    let mut port_d: Option<String> = None;
+    let mut port_u: Option<String> = None;
+    let mut port_v: Option<String> = None;
+    let mut pos_idx = 0usize;
+
+    for arg in &args {
+        if let Some((k, v)) = split_kw(arg) {
+            match k {
+                "w" | "width" => w = Some(v.to_string()),
+                "d" | "depth" | "l" | "length" => d = Some(v.to_string()),
+                "crown_h" | "crown" | "h" | "height" => crown_h = Some(v.to_string()),
+                "thickness" | "t" | "wall" => thickness = Some(v.to_string()),
+                "port_d" | "hole_d" | "port" => port_d = Some(v.to_string()),
+                "port_u" | "u" => port_u = Some(v.to_string()),
+                "port_v" | "v" => port_v = Some(v.to_string()),
+                _ => {
+                    let hint = closest_match(
+                        k,
+                        [
+                            "w", "width", "d", "depth", "crown_h", "thickness", "port_d", "port_u",
+                            "port_v",
+                        ],
+                    )
+                    .map(|m| format!(" — did you mean `{m}`?"))
+                    .unwrap_or_default();
+                    return Err(format!(
+                        "line {line}: unknown `nurbs_canopy` keyword `{k}`{hint}"
+                    ));
+                }
+            }
+        } else {
+            match pos_idx {
+                0 => w = Some(arg.trim().to_string()),
+                1 => d = Some(arg.trim().to_string()),
+                2 => crown_h = Some(arg.trim().to_string()),
+                3 => thickness = Some(arg.trim().to_string()),
+                4 => port_d = Some(arg.trim().to_string()),
+                _ => {
+                    return Err(format!(
+                        "line {line}: unexpected positional arg `{arg}` in `nurbs_canopy`"
+                    ));
+                }
+            }
+            pos_idx += 1;
+        }
+    }
+
+    Ok(SolidExpr::NurbsCanopy {
+        w: w.ok_or_else(|| format!("line {line}: missing `w` in `nurbs_canopy(...)`"))?,
+        d: d.ok_or_else(|| format!("line {line}: missing `d` in `nurbs_canopy(...)`"))?,
+        crown_h: crown_h
+            .ok_or_else(|| format!("line {line}: missing `crown_h` in `nurbs_canopy(...)`"))?,
+        thickness: thickness.unwrap_or_else(|| "2.4 mm".to_string()),
+        port_d,
+        port_u,
+        port_v,
+        line,
+    })
+}
+
+fn parse_sheet_bracket_args(inner: &str, line: usize) -> Result<SolidExpr, String> {
+    let args = split_args(inner, line)?;
+    if args.is_empty() {
+        return Err(format!(
+            "line {line}: `sheet_bracket(w:, base_l:, flange_h:, thickness:, bend_r:)` requires arguments"
+        ));
+    }
+    let mut w: Option<String> = None;
+    let mut base_l: Option<String> = None;
+    let mut flange_h: Option<String> = None;
+    let mut thickness: Option<String> = None;
+    let mut bend_r: Option<String> = None;
+    let mut angle: Option<String> = None;
+    let mut k_factor: Option<String> = None;
+    let mut material: Option<String> = None;
+    let mut u_channel = false;
+    let mut pos_idx = 0usize;
+
+    for arg in &args {
+        if let Some((k, v)) = split_kw(arg) {
+            match k {
+                "w" | "width" => w = Some(v.to_string()),
+                "base_l" | "base" | "base_length" | "l" | "length" => base_l = Some(v.to_string()),
+                "flange_h" | "flange" | "flange_height" | "h" | "height" => {
+                    flange_h = Some(v.to_string())
+                }
+                "thickness" | "t" | "sheet_t" => thickness = Some(v.to_string()),
+                "bend_r" | "r" | "radius" | "bend_radius" => bend_r = Some(v.to_string()),
+                "angle" | "bend_angle" => angle = Some(v.to_string()),
+                "k_factor" | "k" => k_factor = Some(v.to_string()),
+                "material" | "mat" => material = Some(parse_quoted_or_raw(v)),
+                "u_channel" | "channel" => u_channel = v.eq_ignore_ascii_case("true"),
+                _ => {
+                    let hint = closest_match(
+                        k,
+                        [
+                            "w",
+                            "base_l",
+                            "flange_h",
+                            "thickness",
+                            "bend_r",
+                            "angle",
+                            "k_factor",
+                            "material",
+                            "u_channel",
+                        ],
+                    )
+                    .map(|m| format!(" — did you mean `{m}`?"))
+                    .unwrap_or_default();
+                    return Err(format!(
+                        "line {line}: unknown `sheet_bracket` keyword `{k}`{hint}"
+                    ));
+                }
+            }
+        } else {
+            match pos_idx {
+                0 => w = Some(arg.trim().to_string()),
+                1 => base_l = Some(arg.trim().to_string()),
+                2 => flange_h = Some(arg.trim().to_string()),
+                3 => thickness = Some(arg.trim().to_string()),
+                4 => bend_r = Some(arg.trim().to_string()),
+                5 => angle = Some(arg.trim().to_string()),
+                6 => k_factor = Some(arg.trim().to_string()),
+                _ => {
+                    return Err(format!(
+                        "line {line}: unexpected positional arg `{arg}` in `sheet_bracket`"
+                    ));
+                }
+            }
+            pos_idx += 1;
+        }
+    }
+
+    Ok(SolidExpr::SheetBracket {
+        w: w.ok_or_else(|| format!("line {line}: missing `w` in `sheet_bracket(...)`"))?,
+        base_l: base_l
+            .ok_or_else(|| format!("line {line}: missing `base_l` in `sheet_bracket(...)`"))?,
+        flange_h: flange_h
+            .ok_or_else(|| format!("line {line}: missing `flange_h` in `sheet_bracket(...)`"))?,
+        thickness: thickness.unwrap_or_else(|| "2.0 mm".to_string()),
+        bend_r: bend_r.unwrap_or_else(|| "2.5 mm".to_string()),
+        angle,
+        k_factor,
+        material,
+        u_channel,
+        line,
+    })
+}
+
+fn parse_rib_args(inner: &str, line: usize) -> Result<SolidExpr, String> {
+    let args = split_args(inner, line)?;
+    if args.is_empty() {
+        return Err(format!(
+            "line {line}: `rib(w:, d:, h:, r_start:, r_end:)` requires arguments"
+        ));
+    }
+    let mut w: Option<String> = None;
+    let mut d: Option<String> = None;
+    let mut h: Option<String> = None;
+    let mut r_start: Option<String> = None;
+    let mut r_end: Option<String> = None;
+    let mut pos_idx = 0usize;
+
+    for arg in &args {
+        if let Some((k, v)) = split_kw(arg) {
+            match k {
+                "w" | "width" | "l" | "length" => w = Some(v.to_string()),
+                "d" | "depth" | "t" | "thickness" => d = Some(v.to_string()),
+                "h" | "height" => h = Some(v.to_string()),
+                "r_start" | "r0" | "r_a" | "r" | "fillet" => r_start = Some(v.to_string()),
+                "r_end" | "r1" | "r_b" => r_end = Some(v.to_string()),
+                _ => {
+                    let hint = closest_match(k, ["w", "d", "h", "r_start", "r_end"])
+                        .map(|m| format!(" — did you mean `{m}`?"))
+                        .unwrap_or_default();
+                    return Err(format!("line {line}: unknown `rib` keyword `{k}`{hint}"));
+                }
+            }
+        } else {
+            match pos_idx {
+                0 => w = Some(arg.trim().to_string()),
+                1 => d = Some(arg.trim().to_string()),
+                2 => h = Some(arg.trim().to_string()),
+                3 => r_start = Some(arg.trim().to_string()),
+                4 => r_end = Some(arg.trim().to_string()),
+                _ => {
+                    return Err(format!(
+                        "line {line}: unexpected positional arg `{arg}` in `rib`"
+                    ));
+                }
+            }
+            pos_idx += 1;
+        }
+    }
+
+    let r0 = r_start.unwrap_or_else(|| "1.5 mm".to_string());
+    let r1 = r_end.unwrap_or_else(|| r0.clone());
+    Ok(SolidExpr::Rib {
+        w: w.ok_or_else(|| format!("line {line}: missing `w` in `rib(...)`"))?,
+        d: d.ok_or_else(|| format!("line {line}: missing `d` in `rib(...)`"))?,
+        h: h.ok_or_else(|| format!("line {line}: missing `h` in `rib(...)`"))?,
+        r_start: r0,
+        r_end: r1,
+        line,
+    })
 }
 
 fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
@@ -2340,6 +3176,7 @@ fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
             return Ok(SolidPipeOp::VariableFillet {
                 r_top: r.clone(),
                 r_bottom: r,
+                vary_perimeter: false,
             });
         }
         if args.len() != 2 {
@@ -2347,9 +3184,71 @@ fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
                 "line {line}: `variable_fillet(r_top, r_bottom)` expects 2 arguments"
             ));
         }
+        let vary_perimeter = args.iter().any(|a| {
+            split_kw(a).is_some_and(|(k, _)| matches!(k, "r_start" | "r_end" | "r0" | "r1"))
+        });
         return Ok(SolidPipeOp::VariableFillet {
             r_top: strip_kw(&args[0]),
             r_bottom: strip_kw(&args[1]),
+            vary_perimeter,
+        });
+    }
+    if let Some(inner) = strip_call(s, "trim_hole") {
+        let args = split_args(inner, line)?;
+        if args.is_empty() {
+            return Err(format!(
+                "line {line}: `trim_hole(u:, v:, d:)` requires at least a diameter argument"
+            ));
+        }
+        let mut u = "0.5".to_string();
+        let mut v = "0.5".to_string();
+        let mut diameter: Option<String> = None;
+        let mut is_radius = false;
+        let mut pos_vals: Vec<String> = Vec::new();
+        for arg in &args {
+            if let Some((k, val)) = split_kw(arg) {
+                match k {
+                    "u" => u = val.to_string(),
+                    "v" => v = val.to_string(),
+                    "d" | "diameter" | "port_d" => {
+                        diameter = Some(val.to_string());
+                        is_radius = false;
+                    }
+                    "r" | "radius" => {
+                        diameter = Some(val.to_string());
+                        is_radius = true;
+                    }
+                    _ => {
+                        let hint = closest_match(k, ["u", "v", "d", "diameter", "r", "radius"])
+                            .map(|m| format!(" — did you mean `{m}`?"))
+                            .unwrap_or_default();
+                        return Err(format!(
+                            "line {line}: unknown `trim_hole` keyword `{k}`{hint}"
+                        ));
+                    }
+                }
+            } else {
+                pos_vals.push(arg.trim().to_string());
+            }
+        }
+        if pos_vals.len() == 1 && diameter.is_none() {
+            diameter = Some(pos_vals[0].clone());
+        } else if pos_vals.len() == 3 && diameter.is_none() {
+            u = pos_vals[0].clone();
+            v = pos_vals[1].clone();
+            diameter = Some(pos_vals[2].clone());
+        } else if !pos_vals.is_empty() && diameter.is_some() {
+            return Err(format!(
+                "line {line}: unexpected positional arguments in `trim_hole(...)`"
+            ));
+        }
+        let diameter = diameter
+            .ok_or_else(|| format!("line {line}: missing diameter `d` in `trim_hole(...)`"))?;
+        return Ok(SolidPipeOp::TrimHole {
+            u,
+            v,
+            diameter,
+            is_radius,
         });
     }
     if let Some(inner) = strip_call(s, "fillet").or_else(|| strip_call(s, "round")) {
@@ -2423,7 +3322,35 @@ fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
         let other = parse_solid_expr(inner.trim(), line)?;
         return Ok(SolidPipeOp::Intersect(Box::new(other)));
     }
-    Err(format!("line {line}: unknown 3D solid pipe modifier `{s}`"))
+    let head = s.split('(').next().unwrap_or(s).trim();
+    let hint = closest_match(
+        head,
+        [
+            "translate",
+            "rotate",
+            "mirror",
+            "shell",
+            "chamfer",
+            "fillet",
+            "round",
+            "variable_fillet",
+            "trim_hole",
+            "pattern_linear",
+            "pattern_radial",
+            "split",
+            "bore",
+            "pocket",
+            "boss",
+            "union",
+            "subtract",
+            "intersect",
+        ],
+    )
+    .map(|m| format!(" — did you mean `{m}(...)`?"))
+    .unwrap_or_default();
+    Err(format!(
+        "line {line}: unknown 3D solid pipe modifier `{s}`{hint}"
+    ))
 }
 
 fn parse_loft_args(inner: &str, line: usize) -> Result<Vec<LoftSectionDecl>, String> {
@@ -2568,7 +3495,22 @@ fn parse_bore_args(inner: &str, line: usize) -> Result<BoreDecl, String> {
                 "axis" => axis = parse_quoted_or_raw(v).to_ascii_lowercase(),
                 "fit" => fit_hint = Some(v.to_string()),
                 _ => {
-                    return Err(format!("line {line}: unknown `bore` keyword `{k}`"));
+                    let hint = closest_match(
+                        k,
+                        [
+                            "d",
+                            "diameter",
+                            "at",
+                            "depth",
+                            "counterbore",
+                            "chamfer",
+                            "axis",
+                            "fit",
+                        ],
+                    )
+                    .map(|m| format!(" — did you mean `{m}`?"))
+                    .unwrap_or_default();
+                    return Err(format!("line {line}: unknown `bore` keyword `{k}`{hint}"));
                 }
             }
         } else if diameter.is_none() {
@@ -2609,7 +3551,12 @@ fn parse_pocket_args(inner: &str, line: usize) -> Result<PocketDecl, String> {
                 "profile" => profile = Some(parse_profile_expr(v, line)?),
                 "depth" => depth = Some(v.to_string()),
                 "on" | "face" => on_face = Some(parse_quoted_or_raw(v)),
-                _ => return Err(format!("line {line}: unknown `pocket` keyword `{k}`")),
+                _ => {
+                    let hint = closest_match(k, ["profile", "depth", "on", "face"])
+                        .map(|m| format!(" — did you mean `{m}`?"))
+                        .unwrap_or_default();
+                    return Err(format!("line {line}: unknown `pocket` keyword `{k}`{hint}"));
+                }
             }
         } else if profile.is_none() {
             profile = Some(parse_profile_expr(arg, line)?);
@@ -2649,7 +3596,12 @@ fn parse_boss_args(inner: &str, line: usize) -> Result<BossDecl, String> {
                 "od" | "outer_d" => od = Some(v.to_string()),
                 "bore" | "id" | "bore_d" => bore = v.to_string(),
                 "h" | "height" => height = Some(v.to_string()),
-                _ => return Err(format!("line {line}: unknown `boss` keyword `{k}`")),
+                _ => {
+                    let hint = closest_match(k, ["at", "od", "bore", "h", "height"])
+                        .map(|m| format!(" — did you mean `{m}`?"))
+                        .unwrap_or_default();
+                    return Err(format!("line {line}: unknown `boss` keyword `{k}`{hint}"));
+                }
             }
         } else {
             match pos_idx {

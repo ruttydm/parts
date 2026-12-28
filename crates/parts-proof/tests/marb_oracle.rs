@@ -115,6 +115,8 @@ fn declarative_doc(
         fans: Vec::new(),
         magnets: Vec::new(),
         motors: Vec::new(),
+        sheet_decls: Vec::new(),
+        joints: Vec::new(),
     }
 }
 

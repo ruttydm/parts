@@ -6,97 +6,59 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` authoring & verification skill (<2,000 tokens).
+/// Compact, zero-fluff `.parts` v2.1 declarative authoring & verification skill (<2,000 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
 description: Author, check, render, diff, and iterate on declarative `.parts` CAD files with the `parts` CLI and MCP server.
 ---
 
-# `parts` — Declarative Pure-Rust CAD Skill
+# `parts` v2.1 — Declarative CAD Skill
 
-Compiles `.parts` files to watertight solids, proves calibrated hardware fits, runs v2.0 multi-physics, renders `wgpu` PNGs, and exports STEP/3MF/STL.
+Compiles `.parts 1` to watertight B-rep solids, proves calibrated fits & multi-physics, computes DAG gradients, renders `wgpu` PNGs, and exports STEP/3MF/STL/DXF/PDF/URDF/G-code.
 
 ## Hard Rules
 
-1. **Mandatory units (`#UNIT!`):** Every dimension, angle, force, stress, thermal, flow, torque, or frequency value MUST carry a unit (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare numbers are dimensionless scalars only and fail `#UNIT!`.
-2. **Named faces only (`#REF!`):** Address geometry by semantic path (`housing.seat`, `bracket.mounts[left]`, `clamp.insert_bore`), never integer indices.
-3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM holes shrink (~0.14 mm on PETG / 0.4 mm nozzle). Bores are verified against a dated printer × nozzle × material calibration coupon (`#CAL!` if missing; `#FIT!` if gap fails).
-4. **Diagnostics & exit codes:** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`. Exits: `0` pass, `1` proof fail, `2` syntax/usage error. Never weaken `must` rules.
+1. **Units (`#UNIT!`):** Every dimension/angle/force/stress/thermal/flow/torque/freq needs a unit (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare numbers are scalars.
+2. **Named faces (`#REF!`):** Semantic paths only (`housing.seat`, `bracket.mounts[left]`, `clamp.insert_bore`), never indices.
+3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM bores shrink (~0.14 mm PETG/0.4 mm); checked vs dated coupons.
+4. **Codes & exits:** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`. Exit `0` pass, `1` fail, `2` syntax. Never weaken `must`.
 
-## `.parts 1` Syntax Cheatsheet
+## `.parts 1` Declarative DSL
 
-- **Header:** `parts 1`
-- **Params:** `param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Seat Ø"`
-- **Typed `buy` SKUs:** `skf/608-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`.
-- **Imports:** `use board = import("vendor/rpi5.step")` (B-rep; STL/3MF flags `#APPROX!`), `use f = import_2d("mount.dxf")`.
+- **Header/Params/Math:** `parts 1`, `name = "..."`, `material = "PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d = hypot(w,h)` (`sin/cos/tan/atan2/sqrt/hypot/clamp/min/max/abs/floor/ceil/round`, `pi`).
+- **Bought SKUs & fields:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. Fields: `.od`, `.id`, `.length`, `.pilot_d`, `.clearance`, `.head_d`, `.head_h` (e.g. `bearing.od`, `bolt.clearance`).
+- **Imports:** `use b = import("rpi5.step")` (STL/3MF flags `#APPROX!`), `use f = import_2d("mount.dxf")`.
+- **Profiles:** `rect(w,h)`, `rounded_rect(w,h,r)`, `circle(d)`, `slot(l,w)`, `c_jaw(open,depth,wall)`, `arch(w,h,r)`, `polygon([(x,y),...])`, `gear(t,mod,bore)`. Ops: `+`/`union`, `-`/`subtract`, `&`/`intersect`, `|> round|chamfer|offset|translate|rotate`.
+- **Solids:** `extrude(p,h)`, `draft(p,h,ang)`, `loft([(p,z,rot:,scale:),...])`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone(db,dt,h)`, `sphere(d)`, `torus(maj,min)`, `thread(d,pitch,l)`, `sweep_helix(radius:,pitch:,turns:,wire_d:,left_hand:)`, `nurbs_canopy(w:,d:,crown_h:,thickness:,port_d:)`, `sheet_bracket(w:,base_l:,flange_h:,thickness:,bend_r:,angle:,k_factor:,material:,u_channel:)`, `rib(w:,d:,h:,r_start:,r_end:)`, `import("...")`.
+- **Pipe ops (`|>`):** `translate(x,y,z)`, `rotate(rx,ry,rz)`, `mirror(x|y|z)`, `shell(wall,floor)`, `chamfer(d)`, `fillet(r)`, `variable_fillet(r_start:,r_end:)`, `trim_hole(u:,v:,d:)`, `pattern_linear(n,dx,dy,dz)`, `pattern_radial(n,r,axis)`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss(at:(x,y),od:,bore:,h:)`, `union(s)`, `subtract(s)`, `intersect(s)`.
+- **Part meta & idioms:** `process = "cnc"|"sheet"|"print"|"pcb"`, `material = "..."`, `color = "#5fa39c"`, `made by print(walls: 4, infill: 40%, supports: false)`, `seat hw in p.top at (x,y)`, `bed on p.bottom`, `seam away from p.outer[0]`. Face paths use **part name** (not `solid.*`); `shell()`→`.rim`/`.floor`; inspect faces via `parts inspect --json`. Use named `x = bore/pocket/boss(...)` (inside top face); prefer 2D `+` before `-` over 3D `union`.
+- **Assembly & URDF joints (`revolute|prismatic|helical|fixed`):**
+  ```parts
+  assembly unit {
+    place base at (0 mm, 0 mm, 0 mm)
+    mate  lid.bottom to base.top gap: 0.2 mm
+    joint hinge = revolute(base, lid, axis: x, origin: (0 mm, 0 mm, 10 mm), range: 0 deg..90 deg)
+  }
+  ```
+- **Multi-physics & proofs:** `heat 15 W on pcb.die` · `fan 4010 on pod.intake, flow: 6.5 cfm` · `magnet "N52 6x3" in lid.mag` · `motor "NEMA17" on pod.flange, torque: 0.45 N*m` · `must watertight(a)` · `must no_clash(unit)` · `must fit(b in housing.seat, gap: 0.04..0.24 mm)` · `must wall >= 1.6 mm` · `must hold 35 N radial on housing.seat, safety_factor: 2.0` · `must keep pcb.die below 75 C` · `must keep warp below 0.25 mm` · `must resonate above 180 Hz` · `must survive drop 1.5 m onto concrete` · `must pull 2.0 N on lid.mag` · `must assemble 99.5% across 15..55 C`.
 
-```parts
-part housing {
-  material "PETG"
-  color "#5fa39c"
-  made by print(walls: 4, infill: 40%, supports: false)
-
-  profile = rect(56 mm, 24 mm) + circle(28 mm) - slot(12 mm, 5 mm) |> round(1.5 mm)
-  solid = extrude(profile, 18 mm)
-    |> pocket(rect(16 mm, 10 mm), depth: 4 mm) as recess
-    |> shell(wall, open: solid.bottom)
-    |> fillet(solid.inner_edges, 1.2 mm)
-    |> chamfer(solid.outer_edges, 0.6 mm)
-  boss  = cylinder(d: 14 mm, h: 12 mm) + box(x: 10 mm, y: 10 mm, z: 6 mm)
-  ring  = revolve(profile, 360 deg)
-  seat  = bore(bearing.od, fit: press(0.04..0.24 mm)) in solid.front
-  holes = pattern(linear, count: 2, pitch: 44 mm) { seat ins_m3 in solid.top }
-
-  bed on solid.bottom
-  seam away from solid.front
-}
-
-assembly unit {
-  place housing at origin
-  mate  bearing to housing.seat.axis, centered: true
-  joint pivot = revolute(arm.bore.axis to pin.axis, range: 0..115 deg)
-}
-
-must watertight(housing)
-must no_clash(unit)
-must fit(bearing in housing.seat, gap: 0.04..0.24 mm)
-must wall >= 1.6 mm
-must hold 35 N radial on housing.seat, safety_factor: 2.0
-must printable(housing, overhang_max: 45 deg)
-
-# v2.0 Multi-Physics
-heat 15 W on pcb_soc.die
-fan 4010 on pod_housing.intake, flow: 6.5 cfm
-magnet "N52 6x3" in mag_lid.magnet
-motor "NEMA17-42mm" on pod_housing.flange, torque: 0.45 N*m
-must keep pcb_soc.die below 75 C
-must keep warp below 0.25 mm
-must resonate above 180 Hz
-must survive drop 1.5 m onto concrete
-must pull 2.0 N on mag_lid.magnet
-must assemble 99.5% across 15..55 C
-```
-
-## Agent Verification Loop
+## Verification Loop
 
 ```bash
-parts notes model.parts --json                                             # 3D review pins
-parts check model.parts --strict --json                                    # Calibrated proofs
-parts inspect model.parts --json                                           # Faces, bores, mass
-parts render model.parts --views quad --changes --dfm [--thermal|--flow|--modal] -o out.png
-parts diff model.parts --against base.parts --json                         # Spatial diff
-parts build model.parts --format step|3mf|stl|ap242|dxf|cut-pdf|urdf -o out
-parts calibrate generate|record|show [-o cal.toml]                         # Hole cal TOML
-parts calibrate strength generate|record --xy-n 64 --z-n 28                # XY/Z bend cal
-parts check model.parts --cal cal.toml --require-exact --json
-parts slice model.parts [--infill gyroid|grid] [--pre-warp] [--mouse-ears] --support-style tree --seam-style scarf --reinforce-fea --auto-orient -o out.gcode
-parts try model.parts --test all --fea [--orientation compare] [--toolpath-exact --nonlinear --warp --gradients]
-parts try model.parts --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json
-parts optimize model.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis|--free] --json
-parts cnc model.parts [--mode 3plus2] [--material al6061] --json
-parts fit 20 H7/g6 [--hole 20.01] [--shaft 19.99] --json
-parts unfold model.parts [--format dxf|pdf|both] -o out --json
-parts urdf model.parts -o urdf_dir --json
+parts notes m.parts --json
+parts check m.parts --strict --json [--cal cal.toml --require-exact]
+parts inspect m.parts --json
+parts render m.parts --views quad --changes --dfm [--thermal|--flow|--modal] -o out.png
+parts diff m.parts --against base.parts --json
+parts build m.parts --format step|3mf|stl|ap242|dxf|cut-pdf|urdf -o out
+parts calibrate generate|record|show [-o cal.toml]
+parts try m.parts --fea [--orientation compare --toolpath-exact --nonlinear --warp --gradients --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json]
+parts optimize m.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis|--free] --json
+parts slice m.parts [--infill gyroid|grid --pre-warp --mouse-ears --support-style tree --seam-style scarf --reinforce-fea --auto-orient] -o out.gcode
+parts cnc m.parts [--mode 3plus2 --material al6061] --json
+parts fit 20 H7/g6 [--hole 20.01 --shaft 19.99] --json
+parts unfold m.parts [--format dxf|pdf|both] -o out --json
+parts urdf m.parts -o urdf_dir --json
 parts guide|bom|bundle|dispatch|packs <file>
 parts mcp # 10 tools: parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics
 ```
@@ -105,29 +67,28 @@ parts mcp # 10 tools: parts_check, parts_inspect, parts_render, parts_diff, part
 
 ```parts
 parts 1
-param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Bearing seat Ø"
-param pitch  = 48.0 mm  in 36.0..64.0   step 1.0  "Mount pitch"
+param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Seat Ø"
+param pitch  = 48.0 mm  in 36.0..64.0   step 1.0  "Pitch"
 param wall   = 4.0 mm   in 2.0..7.0     step 0.5  "Wall"
 buy bearing = "skf/608-2rs"
 buy insert  = "ruthex/rx-m3x5.7"
 buy screw   = "din912/m3x10"
 
 part bracket {
-  material "PETG"
+  process = "print"
+  material = "PETG"
   made by print(walls: 4, infill: 40%, supports: false)
   base   = rect(pitch + 18 mm, 16 mm) |> round(2 mm)
-  solid  = extrude(base, 14 mm) |> chamfer(solid.outer_edges, 0.5 mm)
-  seat   = bore(bore_d, fit: press(0.04..0.24 mm)) in solid.front
-  mounts = pattern(linear, count: 2, pitch: pitch) { seat insert in solid.top }
-  bed on solid.bottom
-  seam away from solid.front
+  solid  = extrude(base, 14 mm) |> chamfer(0.5 mm)
+  seat   = bore(bore_d, at: (0 mm, 0 mm), depth: through)
+  mounts = pattern(linear, count: 2, pitch: pitch) { seat insert in bracket.top }
+  bed on bracket.bottom
+  seam away from bracket.outer[0]
 }
 
 assembly bracket_asm {
-  place bracket at origin
+  place bracket at (0 mm, 0 mm, 0 mm)
   mate  bearing to bracket.seat.axis, centered: true
-  mate  insert  to bracket.mounts
-  mate  screw   to insert.thread
 }
 
 must watertight(bracket)

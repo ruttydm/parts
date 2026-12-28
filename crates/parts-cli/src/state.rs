@@ -1459,14 +1459,22 @@ impl AppState {
                 }
             }
             RenderMode::Thermal => {
-                if let Some(ref cht) = self.cht_report {
+                if !multiphysics::doc_has_thermal_source(&self.doc) {
+                    self.cht_report = None;
+                    self.cfd_report = None;
+                    self.clear_scalar_field();
+                } else if let Some(ref cht) = self.cht_report {
                     self.upload_scalar_field(cht.thermal_field.vertex_stress_01.clone());
                 } else {
                     self.refresh_thermal_cfd(true);
                 }
             }
             RenderMode::FlowVelocity => {
-                if let Some(ref cfd) = self.cfd_report {
+                if !multiphysics::doc_has_thermal_source(&self.doc) {
+                    self.cht_report = None;
+                    self.cfd_report = None;
+                    self.clear_scalar_field();
+                } else if let Some(ref cfd) = self.cfd_report {
                     self.upload_scalar_field(cfd.velocity_field.vertex_stress_01.clone());
                 } else {
                     self.refresh_thermal_cfd(false);
@@ -1490,7 +1498,25 @@ impl AppState {
         }
     }
 
+    fn clear_scalar_field(&mut self) {
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_scalar_field(None);
+            vp.dirty = true;
+        }
+    }
+
     pub fn refresh_thermal_cfd(&mut self, show_thermal: bool) {
+        if !multiphysics::doc_has_thermal_source(&self.doc) {
+            self.cht_report = None;
+            self.cfd_report = None;
+            if matches!(
+                self.render_mode(),
+                RenderMode::Thermal | RenderMode::FlowVelocity
+            ) {
+                self.clear_scalar_field();
+            }
+            return;
+        }
         let effective = self.effective_params();
         let bundle = multiphysics::run_thermal_and_cfd(&self.doc, &self.mesh, &effective);
         let field = if show_thermal {
@@ -1532,14 +1558,14 @@ impl AppState {
         self.solve_modal();
         self.solve_montecarlo();
         let pod = matches!(self.doc.model_kind, ModelKind::ActuatorPod);
-        let cooled = pod || !self.doc.heat_sources.is_empty() || !self.doc.fans.is_empty();
-        if cooled {
+        let has_thermal = multiphysics::doc_has_thermal_source(&self.doc);
+        if has_thermal {
             self.solve_thermal();
         }
         if pod || !self.doc.magnets.is_empty() {
             self.solve_magnet();
         }
-        if cooled || self.declares(|rule| matches!(rule, PhysicsRule::Drop { .. })) {
+        if has_thermal || self.declares(|rule| matches!(rule, PhysicsRule::Drop { .. })) {
             self.solve_drop();
         }
         if self.gradients_report.is_none() {
@@ -1585,6 +1611,11 @@ impl AppState {
     }
 
     fn solve_thermal(&mut self) {
+        if !multiphysics::doc_has_thermal_source(&self.doc) {
+            self.cht_report = None;
+            self.cfd_report = None;
+            return;
+        }
         if self.cht_report.is_none() {
             let effective = self.effective_params();
             let bundle = multiphysics::run_thermal_and_cfd(&self.doc, &self.mesh, &effective);
@@ -2403,7 +2434,7 @@ impl AppState {
     pub fn export_urdf(&mut self) -> Result<PathBuf, String> {
         let out_dir = PathBuf::from("exports").join(format!("{}-urdf", self.export_stem()));
         let stem = self.export_stem();
-        let joints = parts_fab::infer_urdf_joints(&stem, &self.mesh);
+        let joints = urdf_joints_for_doc(&self.doc, &stem, &self.mesh);
         let rep = parts_fab::write_urdf_bundle(&out_dir, &stem, &self.mesh, &joints)?;
         self.status_toast = Some(format!(
             "Exported URDF {} ({} links, {} joints)",
@@ -2648,17 +2679,42 @@ pub fn compute_cnc_dfm_for_doc(doc: &PartDoc, mesh: &SceneMesh) -> CncDfmReport 
     parts_proof::evaluate_cnc_dfm(doc, mesh, &cfg)
 }
 
-pub fn compute_sheet_unfold_for_doc(
+pub fn urdf_joints_for_doc(
     doc: &PartDoc,
+    stem: &str,
+    mesh: &SceneMesh,
+) -> Vec<parts_fab::UrdfJointSpec> {
+    if !doc.joints.is_empty() {
+        let declared = parts_fab::urdf_joints_from_decls(&doc.joints, mesh);
+        if !declared.is_empty() {
+            return declared;
+        }
+    }
+    parts_fab::infer_urdf_joints(stem, mesh)
+}
+
+pub fn sheet_spec_for_doc(
+    doc: &PartDoc,
+    stem: &str,
     mesh: &SceneMesh,
     params: &BTreeMap<String, f32>,
-) -> SheetUnfoldReport {
-    let stem = doc
-        .source_path
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .unwrap_or(&doc.title);
+) -> parts_fab::SheetPartSpec {
+    if !doc.sheet_decls.is_empty() {
+        // Re-evaluate declarative sheet dimensions when live param overrides differ from defaults.
+        let evaluated_decl = if matches!(doc.model_kind, ModelKind::Declarative)
+            && !params.is_empty()
+            && !doc.source.is_empty()
+            && let Ok(prog) = parts_lang::ast::parse_program(&doc.source, false)
+            && let Ok(ev) = parts_lang::eval::eval_program(&prog, params, doc.source_path.as_deref())
+            && let Some(first) = ev.sheet_decls.into_iter().next()
+        {
+            first
+        } else {
+            doc.sheet_decls[0].clone()
+        };
+        return parts_fab::sheet_spec_from_decl(stem, &evaluated_decl);
+    }
+
     let mut spec = parts_fab::default_sheet_spec_for_scene(stem, mesh);
     if matches!(doc.model_kind, ModelKind::ServoBracket) {
         if let Some(&t) = params.get("sheet_t") {
@@ -2671,6 +2727,21 @@ pub fn compute_sheet_unfold_for_doc(
             }
         }
     }
+    spec
+}
+
+pub fn compute_sheet_unfold_for_doc(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    params: &BTreeMap<String, f32>,
+) -> SheetUnfoldReport {
+    let stem = doc
+        .source_path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or(&doc.title);
+    let spec = sheet_spec_for_doc(doc, stem, mesh, params);
     parts_fab::unfold_sheet_metal(&spec)
 }
 
@@ -2866,6 +2937,8 @@ pub fn load_doc_from_path(
             fans: Vec::new(),
             magnets: Vec::new(),
             motors: Vec::new(),
+            sheet_decls: Vec::new(),
+            joints: Vec::new(),
         };
         return Ok((doc, sidecar, mtime));
     }
@@ -3001,6 +3074,8 @@ fn load_sample_doc(
                 fans: Vec::new(),
                 magnets: Vec::new(),
                 motors: Vec::new(),
+                sheet_decls: Vec::new(),
+                joints: Vec::new(),
             };
             (fallback, Some(err), SidecarView::default(), None)
         }

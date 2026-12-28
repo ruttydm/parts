@@ -2260,9 +2260,13 @@ pub fn simulate_print_warpage(mesh: &SceneMesh, cfg: &WarpConfig) -> WarpReport 
     };
 
     let bed_adhesion_mpa = cfg.bed_surface.adhesion_strength_mpa(cfg.bed_temp_c);
+    // Physically, bed-interface peel stress is driven by the active cooling boundary layer
+    // (`h_eff = h_part.min(10.0)` mm): upper layers printed minutes later relax without adding
+    // monolithic bending moment directly into the build-plate interface.
+    let h_eff = h_part.min(10.0);
     // Effective flexural moment per unit width induced by cooling curvature (0.25 shell/infill factor)
-    let m_th = 0.25 * tp.e_room_mpa * (h_part.powi(3) / 12.0) * curvature;
-    let l_peel = h_part.clamp(4.0, 8.0);
+    let m_th = 0.25 * tp.e_room_mpa * (h_eff.powi(3) / 12.0) * curvature;
+    let l_peel = h_eff.clamp(4.0, 8.0);
     let base_peel_mpa = (6.0 * m_th) / (l_peel * l_peel);
 
     let mut max_corner_lift = 0.0f64;
@@ -2301,7 +2305,7 @@ pub fn simulate_print_warpage(mesh: &SceneMesh, cfg: &WarpConfig) -> WarpReport 
     let longest_span = f64::from(sz.x.max(sz.y));
     let bow_mm = (curvature * longest_span * longest_span / 8.0) as f32;
     let max_corner_lift_mm = max_corner_lift as f32;
-    let warp_passed = max_corner_lift_mm <= cfg.max_warp_mm;
+    let warp_passed = max_corner_lift_mm <= cfg.max_warp_mm && peak_peel_mpa <= bed_adhesion_mpa;
 
     // Build exact inverse pre-warp compensation field on a 7×7 grid + every footprint hull corner
     let mut inverse_prewarp_field = Vec::with_capacity(49 + footprint_corners.len());

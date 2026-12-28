@@ -299,15 +299,53 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
         .iter()
         .filter(|p| !matches!(p.kind, PartKind::Bought { .. }))
         .collect();
-    // For multi-process hybrid assemblies (e.g., `ServoBracket` combining CNC 6061-T6 base +
-    // bent sheet metal + PA12-CF NURBS shroud), evaluate CNC machinability on the CNC-milled
-    // solid(s) rather than misclassifying bent sheet metal or 3D-printed shrouds as milled blocks.
+    // For multi-process hybrid assemblies (e.g., `ServoBracket` or declarative assemblies combining
+    // CNC 6061-T6 blocks + bent sheet metal + FR4 PCB + 3D-printed housings), evaluate CNC
+    // machinability on the CNC-milled solid(s) rather than misclassifying bent sheet metal,
+    // PCBs, or 3D-printed parts as milled blocks.
+    let declared_cnc_names: HashSet<String> = if matches!(doc.model_kind, ModelKind::Declarative)
+        && !doc.source.is_empty()
+        && let Ok(prog) = parts_lang::ast::parse_program(&doc.source, false)
+    {
+        prog.parts
+            .into_iter()
+            .filter(|p| p.process.as_deref() == Some("cnc"))
+            .map(|p| p.name)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let sheet_part_names: HashSet<&str> = doc
+        .sheet_decls
+        .iter()
+        .map(|s| s.part_name.as_str())
+        .collect();
     let explicit_cnc: Vec<&parts_geom::PartInstance> = all_non_bought
         .iter()
         .copied()
         .filter(|p| {
             let low = p.name.to_ascii_lowercase();
-            low.starts_with("cnc_") || low.contains("cnc")
+            let mat = p.material.to_ascii_lowercase();
+            let is_sheet_or_pcb = sheet_part_names.contains(p.name.as_str())
+                || mat.contains("sheet")
+                || mat.contains("5052")
+                || mat.contains("fr4")
+                || mat.contains("fr-4")
+                || mat.contains("pcb");
+            if is_sheet_or_pcb {
+                return false;
+            }
+            declared_cnc_names.contains(&p.name)
+                || low.starts_with("cnc_")
+                || low.contains("cnc")
+                || mat.contains("6061")
+                || mat.contains("7075")
+                || mat.contains("alum")
+                || mat.contains("steel")
+                || mat.contains("titanium")
+                || mat.contains("ti-6al")
+                || mat.contains("brass")
+                || mat.contains("copper")
         })
         .collect();
     let machined_parts: Vec<&parts_geom::PartInstance> = if matches!(

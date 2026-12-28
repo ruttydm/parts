@@ -661,8 +661,11 @@ fn p5_8_mcp_ten_tools_and_skill_under_2000_tokens() {
         .collect();
     assert_eq!(responses.len(), 4);
 
-    // Server version must be 2.0.0
-    assert_eq!(responses[0]["result"]["serverInfo"]["version"], "2.0.0");
+    // Server version must match workspace package version (2.1.0)
+    assert_eq!(
+        responses[0]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
 
     // Exact 10 tools exposed
     let tools = responses[1]["result"]["tools"]

@@ -886,3 +886,63 @@ fn oracle_07_hertzian_contact_and_bolted_flange_vdi2230() {
     let a_cc_ref = ((4.0 * 600.0 * r_cc) / (PI * 20.0 * e_star_ref)).sqrt();
     assert!(((cc.contact_half_width_mm - a_cc_ref).abs() / a_cc_ref) * 100.0 < 0.5);
 }
+
+#[test]
+fn oracle_08_active_cooling_depth_and_peel_stress_pass_gate() {
+    // 1. 42 mm tall PA12-CF actuator-pod enclosure: active cooling boundary layer (`h_eff = 10 mm`)
+    // keeps interfacial peel stress realistic (< 2.0 MPa, NOT 109 MPa!) and passes Smooth PEI.
+    let pod_mesh = parts_geom::build_actuator_pod(&parts_geom::ActuatorPodParams::default());
+    let pod_warp = simulate_print_warpage(
+        &pod_mesh,
+        &WarpConfig {
+            material: ThermalPolymerKind::Pa12Cf,
+            chamber_temp_c: 48.0,
+            bed_temp_c: 95.0,
+            bed_surface: BedSurfaceKind::SmoothPei,
+            layer_height_mm: 0.20,
+            max_warp_mm: 0.25,
+            layer_ratio_m: None,
+            modulus_ratio_n: None,
+        },
+    );
+    println!("Actuator Pod PA12-CF warp: {}", pod_warp.summary);
+    assert!(
+        pod_warp.peak_peel_stress_mpa < 2.0,
+        "42 mm PA12-CF peel stress must be < 2.0 MPa (got {:.2} MPa)",
+        pod_warp.peak_peel_stress_mpa
+    );
+    assert!(
+        pod_warp.peak_peel_stress_mpa <= pod_warp.bed_adhesion_mpa,
+        "PA12-CF on Smooth PEI should stay within adhesion ({:.2} vs {:.2} MPa)",
+        pod_warp.peak_peel_stress_mpa,
+        pod_warp.bed_adhesion_mpa
+    );
+    assert!(
+        pod_warp.max_corner_lift_mm <= 0.25 && pod_warp.warp_passed,
+        "Actuator Pod PA12-CF must pass warp gate cleanly: {}",
+        pod_warp.summary
+    );
+
+    // 2. Peel-stress pass gate: even with a huge `max_warp_mm = 5.0` lift allowance, a print whose
+    // corner peel stress exceeds bed adhesion MUST fail `warp_passed`!
+    let (_, plate_mesh) = build_box_scene(100.0, 60.0, 10.0);
+    let abs_peel_fail = simulate_print_warpage(
+        &plate_mesh,
+        &WarpConfig {
+            material: ThermalPolymerKind::Abs,
+            chamber_temp_c: 25.0,
+            bed_temp_c: 100.0,
+            bed_surface: BedSurfaceKind::GlassWithAdhesive,
+            layer_height_mm: 0.20,
+            max_warp_mm: 5.0, // Lift passes easily (1.14 <= 5.0), peel fails (3.51 > 1.15)
+            layer_ratio_m: Some(1.0),
+            modulus_ratio_n: Some(0.85),
+        },
+    );
+    assert!(abs_peel_fail.max_corner_lift_mm < 5.0);
+    assert!(abs_peel_fail.peak_peel_stress_mpa > abs_peel_fail.bed_adhesion_mpa);
+    assert!(
+        !abs_peel_fail.warp_passed,
+        "print exceeding bed adhesion peel stress must NEVER falsely report PASS"
+    );
+}

@@ -225,10 +225,21 @@ impl FeatureGraph {
         root_h.write_str("assembly.root");
         root_h.write_str(prog.title.as_deref().unwrap_or("Declarative Assembly"));
         if let Some(asm) = &prog.assembly {
-            root_h.write_str(&format!("{asm:?}"));
-            // Include any param hashes referenced inside assembly placements
+            let asm_dbg = format!("{asm:?}");
+            root_h.write_str(&asm_dbg);
+            // Include any param hashes referenced inside assembly placements, mates, or joints
             for (ident, (dep_id, dep_hash)) in &hash_by_ident {
-                if format!("{asm:?}").contains(ident) {
+                if asm_dbg.contains(ident) {
+                    root_h.write_str(dep_id);
+                    root_h.write_u64(*dep_hash);
+                }
+            }
+        }
+        if !prog.joints.is_empty() {
+            let joints_dbg = format!("{:?}", prog.joints);
+            root_h.write_str(&joints_dbg);
+            for (ident, (dep_id, dep_hash)) in &hash_by_ident {
+                if joints_dbg.contains(ident) {
                     root_h.write_str(dep_id);
                     root_h.write_u64(*dep_hash);
                 }

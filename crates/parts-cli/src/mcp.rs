@@ -1213,18 +1213,7 @@ fn call_parts_unfold(args: &Map<String, Value>) -> Result<Value, Value> {
     for (k, v) in &overrides {
         effective.insert(k.clone(), *v);
     }
-    let mut spec = parts_fab::default_sheet_spec_for_scene(stem, &loaded.mesh);
-    if matches!(loaded.doc.model_kind, ModelKind::ServoBracket) {
-        if let Some(&t) = effective.get("sheet_t") {
-            spec.thickness_mm = f64::from(t.clamp(0.5, 10.0));
-        }
-        if let Some(&r) = effective.get("bend_r") {
-            let r64 = f64::from(r.clamp(0.5, 25.0));
-            for fl in &mut spec.flanges {
-                fl.inner_radius_mm = r64;
-            }
-        }
-    }
+    let mut spec = crate::state::sheet_spec_for_doc(&loaded.doc, stem, &loaded.mesh, &effective);
     if let Some(m_str) = mat_opt {
         spec.material = parse_sheet_material(&m_str).map_err(err_json)?;
     }

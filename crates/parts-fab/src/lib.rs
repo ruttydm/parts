@@ -57,7 +57,7 @@ pub use sheet_metal::{
     BendDirection, DfmSeverity, FlangeEdge, FlatBendLine, FlatHole, SheetDfmFinding, SheetFlange,
     SheetHole, SheetMaterial, SheetPartSpec, SheetUnfoldReport, bend_allowance_mm,
     bend_deduction_mm, default_sheet_spec_for_scene, neutral_axis_radius_mm, outside_setback_mm,
-    unfold_sheet_metal,
+    sheet_spec_from_decl, unfold_sheet_metal,
 };
 pub use slicer::{AnalyticArcCircle, SlicedLoop, SlicedPartLayer, SlicedSegment};
 pub use toolpath::{
@@ -68,7 +68,8 @@ pub use tree_support::{TreeBranchNode, TreeSupportPlan, generate_tree_supports};
 pub use urdf::{
     RigidInertia, UrdfBundleReport, UrdfJointLimit, UrdfJointSpec, UrdfJointType, UrdfLinkMesh,
     UrdfPackage, UrdfValidationReport, compute_mesh_inertia_kg_m2, export_urdf, infer_urdf_joints,
-    material_density_kg_m3, part_density_kg_m3, validate_urdf, write_urdf_bundle,
+    material_density_kg_m3, part_density_kg_m3, urdf_joints_from_decls, validate_urdf,
+    write_urdf_bundle,
 };
 pub use warp_comp::{
     ExportedRoadKind, ExportedRoadSegment, ExportedSeamPoint, ExportedToolpathField, MouseEarDisk,
