@@ -534,9 +534,9 @@ impl BRepSolid {
             }
         }
 
-        // Verify faces, loops, analytic radii, and edge manifold pairing
-        let mut edge_fwd: HashMap<u32, usize> = HashMap::new();
-        let mut edge_rev: HashMap<u32, usize> = HashMap::new();
+        // Verify faces, loops, analytic radii, and edge manifold pairing using flat O(1) arrays
+        let mut edge_fwd = vec![0usize; self.edges.len()];
+        let mut edge_rev = vec![0usize; self.edges.len()];
 
         for face in &self.faces {
             if face.loops.is_empty() {
@@ -573,7 +573,8 @@ impl BRepSolid {
                 let m = lp.coedges.len();
                 for i in 0..m {
                     let ce = lp.coedges[i];
-                    let Some(edge) = self.edges.get(ce.edge_id as usize) else {
+                    let eid = ce.edge_id as usize;
+                    let Some(edge) = self.edges.get(eid) else {
                         errors.push(format!(
                             "face '{}' references missing edge {}",
                             face.path, ce.edge_id
@@ -581,9 +582,9 @@ impl BRepSolid {
                         continue;
                     };
                     if ce.reversed {
-                        *edge_rev.entry(ce.edge_id).or_insert(0) += 1;
+                        edge_rev[eid] += 1;
                     } else {
-                        *edge_fwd.entry(ce.edge_id).or_insert(0) += 1;
+                        edge_fwd[eid] += 1;
                     }
 
                     // Verify closed loop connectivity
@@ -608,12 +609,14 @@ impl BRepSolid {
 
         let mut open_edges = 0usize;
         let mut non_manifold_edges = 0usize;
-        for e in &self.edges {
-            let f = edge_fwd.get(&e.id).copied().unwrap_or(0);
-            let r = edge_rev.get(&e.id).copied().unwrap_or(0);
+        let mut e_used = 0i32;
+        for (eid, e) in self.edges.iter().enumerate() {
+            let f = edge_fwd[eid];
+            let r = edge_rev[eid];
             if f == 0 && r == 0 {
                 continue; // unused helper edge
             }
+            e_used += 1;
             if f == 1 && r == 1 {
                 continue; // ideal 2-manifold paired edge
             }
@@ -635,16 +638,19 @@ impl BRepSolid {
         if !watertight {
             errors.push("tessellated shell failed watertight manifold verification".into());
         }
-        if volume_mm3 <= 1e-3 {
+        if volume_mm3 <= 1e-3 || !volume_mm3.is_finite() {
             errors.push(format!("solid has non-positive volume ({volume_mm3})"));
+        }
+        if mesh.vertices.is_empty()
+            || mesh
+                .vertices
+                .iter()
+                .any(|v| v.normal.iter().any(|c| !c.is_finite()))
+        {
+            errors.push("tessellated shell contains non-finite vertex normal".into());
         }
 
         let v = self.vertices.len() as i32;
-        let e_used = edge_fwd
-            .keys()
-            .chain(edge_rev.keys())
-            .collect::<std::collections::HashSet<_>>()
-            .len() as i32;
         let f = self.faces.len() as i32;
 
         TopologyReport {
@@ -695,7 +701,9 @@ impl BRepSolid {
             .collect();
 
         // Synchronize circle edge segment counts across paired loops of Cylinder/Cone/Torus faces
-        for _ in 0..3 {
+        // to fixed point so chained revolved fillets/cones always match 1:1 along shared rings!
+        for _ in 0..32 {
+            let mut changed = false;
             for face in &self.faces {
                 match face.surface {
                     AnalyticSurface::Cylinder { .. }
@@ -718,12 +726,18 @@ impl BRepSolid {
                                 .max()
                                 .unwrap_or(16);
                             for eid in circle_edges {
-                                edge_segs[eid] = max_s;
+                                if edge_segs[eid] != max_s {
+                                    edge_segs[eid] = max_s;
+                                    changed = true;
+                                }
                             }
                         }
                     }
                     _ => {}
                 }
+            }
+            if !changed {
+                break;
             }
         }
 
@@ -856,6 +870,61 @@ impl BRepSolid {
         edge_segs: &[usize],
     ) {
         let n = normal.normalize();
+
+        // Zero-allocation fast path for simple single-loop straight-edged triangles & convex quads
+        if face.loops.len() == 1 {
+            let ces = &face.loops[0].coedges;
+            if ces.len() == 3
+                && ces
+                    .iter()
+                    .all(|ce| matches!(self.edges[ce.edge_id as usize].curve, EdgeCurve::Line))
+            {
+                let vpos = |ce: CoEdge| {
+                    let e = &self.edges[ce.edge_id as usize];
+                    let vid = if ce.reversed { e.end } else { e.start };
+                    self.vertices[vid as usize].pos
+                };
+                let p0 = vpos(ces[0]);
+                let p1 = vpos(ces[1]);
+                let p2 = vpos(ces[2]);
+                if p1.sub(p0).cross(p2.sub(p0)).dot(n) >= 0.0 {
+                    pb.push_tri(fid, p0, p1, p2, n, n, n);
+                } else {
+                    pb.push_tri(fid, p0, p2, p1, n, n, n);
+                }
+                return;
+            }
+            if ces.len() == 4
+                && ces
+                    .iter()
+                    .all(|ce| matches!(self.edges[ce.edge_id as usize].curve, EdgeCurve::Line))
+            {
+                let vpos = |ce: CoEdge| {
+                    let e = &self.edges[ce.edge_id as usize];
+                    let vid = if ce.reversed { e.end } else { e.start };
+                    self.vertices[vid as usize].pos
+                };
+                let p0 = vpos(ces[0]);
+                let p1 = vpos(ces[1]);
+                let p2 = vpos(ces[2]);
+                let p3 = vpos(ces[3]);
+                let c0 = p1.sub(p0).cross(p2.sub(p1)).dot(n);
+                let c1 = p2.sub(p1).cross(p3.sub(p2)).dot(n);
+                let c2 = p3.sub(p2).cross(p0.sub(p3)).dot(n);
+                let c3 = p0.sub(p3).cross(p1.sub(p0)).dot(n);
+                if c0 >= -1e-6 && c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6 {
+                    pb.push_tri(fid, p0, p1, p2, n, n, n);
+                    pb.push_tri(fid, p0, p2, p3, n, n, n);
+                    return;
+                }
+                if c0 <= 1e-6 && c1 <= 1e-6 && c2 <= 1e-6 && c3 <= 1e-6 {
+                    pb.push_tri(fid, p0, p2, p1, n, n, n);
+                    pb.push_tri(fid, p0, p3, p2, n, n, n);
+                    return;
+                }
+            }
+        }
+
         let u = u_axis.sub(n.scale(u_axis.dot(n))).normalize();
         let v = n.cross(u).normalize();
 
@@ -1342,7 +1411,8 @@ impl BRepSolid {
 /// segments for full 360° circles (and proportional `4..=96` for partial arcs).
 pub fn adaptive_circle_segments(radius: f32, sweep_rad: f32, chord_tol_mm: f32) -> usize {
     let r = radius.max(1e-3);
-    let tol = chord_tol_mm.clamp(0.002, r * 0.25);
+    let max_tol = (r * 0.25).max(1e-4);
+    let tol = chord_tol_mm.clamp(1e-4, max_tol);
     let cos_half = (1.0 - tol / r).clamp(-1.0, 1.0);
     let dtheta = 2.0 * cos_half.acos();
     let full = if dtheta > 1e-4 {

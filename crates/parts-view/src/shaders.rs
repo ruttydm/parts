@@ -154,7 +154,52 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 0.5 && mode < 1.5) {
+    if (mode >= 2.5) {
+        // Live 3D FEA Stress Heatmap mode:
+        // - Bought hardware: calm neutral brushed titanium so structural stress stands out clearly.
+        // - Printed parts: 5-stop engineering Turbo/Viridis-inspired palette with crisp iso-stress
+        //   contour lines every 0.125 (ANSYS/Abaqus style).
+        if (is_bought) {
+            albedo_srgb = select(vec3<f32>(0.50, 0.52, 0.55), vec3<f32>(0.72, 0.74, 0.77), is_light);
+        } else {
+            let t = clamp(overhang_deg, 0.0, 1.0);
+            let c0 = vec3<f32>(0.145, 0.388, 0.922); // 0.00 deep cobalt  #2563eb
+            let c1 = vec3<f32>(0.024, 0.714, 0.831); // 0.25 crisp cyan   #06b6d4
+            let c2 = vec3<f32>(0.518, 0.800, 0.086); // 0.50 lime-emerald #84cc16
+            let c3 = vec3<f32>(0.961, 0.620, 0.043); // 0.75 warm amber   #f59e0b
+            let c4 = vec3<f32>(0.937, 0.267, 0.267); // 1.00 vivid crimson #ef4444
+            var ramp = c0;
+            if (t < 0.25) {
+                ramp = mix(c0, c1, t * 4.0);
+            } else if (t < 0.50) {
+                ramp = mix(c1, c2, (t - 0.25) * 4.0);
+            } else if (t < 0.75) {
+                ramp = mix(c2, c3, (t - 0.50) * 4.0);
+            } else {
+                ramp = mix(c3, c4, (t - 0.75) * 4.0);
+            }
+            // Subtle crisp iso-stress contour lines every 0.125 (valid monotonic smoothstep bounds).
+            let contour_raw = smoothstep(0.44, 0.47, abs(fract(t * 8.0) - 0.5));
+            let interior = smoothstep(0.0, 0.015, t) * (1.0 - smoothstep(0.985, 1.0, t));
+            albedo_srgb = ramp * (1.0 - 0.14 * contour_raw * interior);
+        }
+    } else if (mode >= 1.5) {
+        // Spatial Diff mode (`parts_geom::DiffTag::as_f32()`):
+        //  0.0 (Unchanged)        -> calm neutral cool slate/gray
+        //  1.0 (> 0.5 && < 1.5)   -> crisp studio emerald green (#22c55e)
+        // -1.0 (< -0.5)           -> crisp studio coral crimson (#ef4444)
+        //  2.0 (> 1.5)            -> vivid warm amber (#f59e0b) for shifted bores/features
+        let neutral = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.72, 0.73, 0.75), is_light);
+        if (diff_tag > 1.5) {
+            albedo_srgb = vec3<f32>(0.961, 0.620, 0.043);
+        } else if (diff_tag > 0.5) {
+            albedo_srgb = vec3<f32>(0.133, 0.773, 0.369);
+        } else if (diff_tag < -0.5) {
+            albedo_srgb = vec3<f32>(0.937, 0.267, 0.267);
+        } else {
+            albedo_srgb = neutral;
+        }
+    } else if (mode >= 0.5) {
         // DFM Overhang analysis mode:
         // < 30 deg: neutral engineering slate
         // 30..48 deg: warm amber ramp
@@ -175,22 +220,6 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
             let stripe = smoothstep(0.42, 0.58, abs(fract(stripe_coord) - 0.5) * 2.0);
             albedo_srgb = mix(danger_lo, danger_hi, 0.45 + 0.55 * stripe);
         }
-    } else if (mode >= 1.5) {
-        // Spatial Diff mode (`parts_geom::DiffTag::as_f32()`):
-        //  0.0 (Unchanged)        -> calm neutral cool slate/gray
-        //  1.0 (> 0.5 && < 1.5)   -> crisp studio emerald green (#22c55e)
-        // -1.0 (< -0.5)           -> crisp studio coral crimson (#ef4444)
-        //  2.0 (> 1.5)            -> vivid warm amber (#f59e0b) for shifted bores/features
-        let neutral = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.72, 0.73, 0.75), is_light);
-        if (diff_tag > 1.5) {
-            albedo_srgb = vec3<f32>(0.961, 0.620, 0.043);
-        } else if (diff_tag > 0.5) {
-            albedo_srgb = vec3<f32>(0.133, 0.773, 0.369);
-        } else if (diff_tag < -0.5) {
-            albedo_srgb = vec3<f32>(0.937, 0.267, 0.267);
-        } else {
-            albedo_srgb = neutral;
-        }
     }
 
     let is_section_interior = section_active && !front_facing;
@@ -201,7 +230,11 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
         albedo_srgb = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.70, 0.71, 0.73), is_light);
     }
     // Bright bought hardware is metal; dark bought hardware is rubber seals and black oxide.
-    let metal = select(0.0, smoothstep(0.34, 0.58, luma(albedo_srgb)), is_bought && shaded_mode);
+    let metal = select(
+        0.0,
+        smoothstep(0.34, 0.58, luma(albedo_srgb)),
+        is_bought && (shaded_mode || mode >= 2.5),
+    );
     if (shaded_mode && !is_bought) {
         // Real PETG is a little chalkier than its swatch colour.
         albedo_srgb = mix(vec3<f32>(luma(albedo_srgb)), albedo_srgb, 0.90);
@@ -261,7 +294,8 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
 
     // An analysis colour is data: keep it legible on the downward faces it usually lands on.
     let flagged = (mode >= 0.5 && mode < 1.5 && overhang_deg > 30.0)
-        || (mode >= 1.5 && abs(diff_tag) > 0.5);
+        || (mode >= 1.5 && mode < 2.5 && abs(diff_tag) > 0.5)
+        || (mode >= 2.5 && !is_bought);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));
     }

@@ -572,7 +572,8 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
     }
 
     // Synchronize circular edge segment counts on paired loops of Cylinder/Cone/Torus faces
-    for _ in 0..3 {
+    for _ in 0..32 {
+        let mut changed = false;
         for ent in entities.values() {
             if ent.kind != "ADVANCED_FACE" && ent.kind != "FACE_SURFACE" {
                 continue;
@@ -615,9 +616,15 @@ fn load_step_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
                     .max()
                     .unwrap_or(24);
                 for id in circ_ecs {
-                    ec_segs.insert(id, mx);
+                    if ec_segs.get(&id).copied() != Some(mx) {
+                        ec_segs.insert(id, mx);
+                        changed = true;
+                    }
                 }
             }
+        }
+        if !changed {
+            break;
         }
     }
 

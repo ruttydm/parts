@@ -33,10 +33,19 @@ pub struct MeshUploadKey {
     pub explode_bits: u32,
     pub hidden_hash: u64,
     pub edge_color_bits: [u32; 4],
+    pub stress_rev: u64,
+    pub fea_mode: bool,
 }
 
 impl MeshUploadKey {
-    pub fn new(mesh_rev: u64, explode: f32, hidden_parts: &[bool], edge_color: [f32; 4]) -> Self {
+    pub fn new(
+        mesh_rev: u64,
+        explode: f32,
+        hidden_parts: &[bool],
+        edge_color: [f32; 4],
+        stress_rev: u64,
+        fea_mode: bool,
+    ) -> Self {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         hidden_parts.hash(&mut h);
         Self {
@@ -44,6 +53,8 @@ impl MeshUploadKey {
             explode_bits: explode.to_bits(),
             hidden_hash: h.finish(),
             edge_color_bits: edge_color.map(f32::to_bits),
+            stress_rev,
+            fea_mode,
         }
     }
 }
@@ -128,16 +139,16 @@ pub fn grid_extent_for_bounds(bounds: &Aabb) -> f32 {
     }
 }
 
-/// Packs exploded visible mesh geometry into `[f32; 13]` solid vertices, `u32` indices,
-/// and `[f32; 9]` CAD feature edge vertices.
-pub fn pack_scene_geometry(
+/// Packs exploded visible solid mesh geometry into `[f32; 13]` solid vertices and `u32` indices.
+/// When `stress_for_fea` is `Some(vals)`, writes the normalized per-vertex FEA stress value
+/// (`vals.get(orig_vert_idx).copied().unwrap_or(0.0).clamp(0.0, 1.0)`) into the `overhang_deg`
+/// float slot (slot 10) using the original `SceneMesh.vertices` index prior to visibility remapping.
+pub fn pack_solid_vertices(
     mesh: &SceneMesh,
     explode: f32,
     hidden_parts: &[bool],
-    edge_color: [f32; 4],
-) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
-    let (verts, indices, edges) = mesh.exploded_geometry(explode, hidden_parts);
-
+    stress_for_fea: Option<&[f32]>,
+) -> (Vec<f32>, Vec<u32>) {
     let part_bought: HashMap<u32, bool> = mesh
         .parts
         .iter()
@@ -149,28 +160,82 @@ pub fn pack_scene_geometry(
         .map(|f| (f.face_id, f.is_bought))
         .collect();
 
-    let mut solid_floats = Vec::with_capacity(verts.len() * SOLID_VERTEX_FLOATS);
-    for v in &verts {
-        let is_bought = face_bought
-            .get(&v.face_id)
-            .copied()
-            .or_else(|| part_bought.get(&v.part_id).copied())
-            .unwrap_or(false);
-        solid_floats.extend_from_slice(&[
-            v.pos[0],
-            v.pos[1],
-            v.pos[2],
-            v.normal[0],
-            v.normal[1],
-            v.normal[2],
-            v.color[0],
-            v.color[1],
-            v.color[2],
-            v.face_id as f32,
-            v.overhang_deg,
-            v.diff_tag,
-            if is_bought { 1.0 } else { 0.0 },
-        ]);
+    let mut solid_floats = Vec::with_capacity(mesh.vertices.len() * SOLID_VERTEX_FLOATS);
+    let mut indices = Vec::with_capacity(mesh.indices.len());
+    let mut remap = vec![u32::MAX; mesh.vertices.len()];
+    let mut next_vert = 0u32;
+
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let v0 = mesh.vertices[tri[0] as usize];
+        if mesh.is_part_hidden(v0.part_id, hidden_parts) {
+            continue;
+        }
+        let off = mesh.part_explode_offset(v0.part_id, explode);
+        for &idx in tri {
+            let orig_vert_idx = idx as usize;
+            let mapped = if remap[orig_vert_idx] != u32::MAX {
+                remap[orig_vert_idx]
+            } else {
+                let v = mesh.vertices[orig_vert_idx];
+                let is_bought = face_bought
+                    .get(&v.face_id)
+                    .copied()
+                    .or_else(|| part_bought.get(&v.part_id).copied())
+                    .unwrap_or(false);
+                let slot10 = match stress_for_fea {
+                    Some(vals) => vals.get(orig_vert_idx).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                    None => v.overhang_deg,
+                };
+                solid_floats.extend_from_slice(&[
+                    v.pos[0] + off.x,
+                    v.pos[1] + off.y,
+                    v.pos[2] + off.z,
+                    v.normal[0],
+                    v.normal[1],
+                    v.normal[2],
+                    v.color[0],
+                    v.color[1],
+                    v.color[2],
+                    v.face_id as f32,
+                    slot10,
+                    v.diff_tag,
+                    if is_bought { 1.0 } else { 0.0 },
+                ]);
+                let new_i = next_vert;
+                next_vert += 1;
+                remap[orig_vert_idx] = new_i;
+                new_i
+            };
+            indices.push(mapped);
+        }
+    }
+
+    (solid_floats, indices)
+}
+
+/// Packs exploded visible mesh geometry into `[f32; 13]` solid vertices, `u32` indices,
+/// and `[f32; 9]` CAD feature edge vertices.
+pub fn pack_scene_geometry(
+    mesh: &SceneMesh,
+    explode: f32,
+    hidden_parts: &[bool],
+    edge_color: [f32; 4],
+    stress_for_fea: Option<&[f32]>,
+) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
+    let (solid_floats, indices) = pack_solid_vertices(mesh, explode, hidden_parts, stress_for_fea);
+
+    let mut edges = Vec::with_capacity(mesh.edges.len());
+    for e in &mesh.edges {
+        if mesh.is_part_hidden(e.part_id, hidden_parts) {
+            continue;
+        }
+        let off = mesh.part_explode_offset(e.part_id, explode);
+        edges.push(EdgeSegment {
+            a: [e.a[0] + off.x, e.a[1] + off.y, e.a[2] + off.z],
+            b: [e.b[0] + off.x, e.b[1] + off.y, e.b[2] + off.z],
+            part_id: e.part_id,
+            face_id: e.face_id,
+        });
     }
 
     let edge_floats = pack_feature_edges(&edges, edge_color);
@@ -514,6 +579,7 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::Shaded => 0.0,
         crate::RenderMode::DfmOverhang => 1.0,
         crate::RenderMode::SpatialDiff => 2.0,
+        crate::RenderMode::FeaStress => 3.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

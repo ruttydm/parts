@@ -230,6 +230,66 @@ pub fn slice_placed_part_at_z(
     }
 }
 
+/// Fast overhang-only slice at `z_bed_mm` (skips loop chaining and non-overhang triangles)
+/// for sub-5ms live Grid/Tree support preview in `slice_layer_preview`.
+pub fn slice_overhang_segments_at_z(
+    part_tris: &PartTriangles,
+    placement: &PlatePlacement,
+    z_bed_mm: f32,
+) -> Vec<([f32; 2], [f32; 2])> {
+    let z_world = part_tris.z_min + z_bed_mm + 1.37e-4;
+    if z_world > part_tris.z_max || z_world < part_tris.z_min {
+        return Vec::new();
+    }
+    let ox = placement.offset_xy[0];
+    let oy = placement.offset_xy[1];
+    let mut out = Vec::new();
+
+    for tri in &part_tris.tris {
+        if tri.overhang_deg <= 48.0 || z_world < tri.z_min || z_world > tri.z_max {
+            continue;
+        }
+        let d = [
+            tri.p[0].z - z_world,
+            tri.p[1].z - z_world,
+            tri.p[2].z - z_world,
+        ];
+        let above = [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0];
+        if (above[0] && above[1] && above[2]) || (!above[0] && !above[1] && !above[2]) {
+            continue;
+        }
+        let mut hits = [[0.0_f32; 2]; 2];
+        let mut h_count = 0usize;
+        for (ia, ib) in [(0, 1), (1, 2), (2, 0)] {
+            if above[ia] != above[ib] && h_count < 2 {
+                let denom = d[ia] - d[ib];
+                if denom.abs() > 1e-9 {
+                    let t = (d[ia] / denom).clamp(0.0, 1.0);
+                    hits[h_count] = [
+                        tri.p[ia].x + (tri.p[ib].x - tri.p[ia].x) * t + ox,
+                        tri.p[ia].y + (tri.p[ib].y - tri.p[ia].y) * t + oy,
+                    ];
+                    h_count += 1;
+                }
+            }
+        }
+        if h_count == 2 {
+            let mut a = hits[0];
+            let mut b = hits[1];
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            if dx * dx + dy * dy >= 1e-8 {
+                let dot_tangent = dx * (-tri.normal_xy[1]) + dy * tri.normal_xy[0];
+                if dot_tangent < 0.0 {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                out.push((a, b));
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct RawLoop {
     points: Vec<[f32; 2]>,

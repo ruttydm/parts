@@ -1,11 +1,14 @@
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::{
-    FabReport, GcodeOracleReport, InfillPattern, LayerToolpath, PlateLayout, SliceOptions,
+    AssemblyGuide, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
+    OrientationRecommendation, PlateLayout, SeamStyle, SliceOptions, SupportStyle,
 };
 use parts_geom::{BoreDrift, DiffTag, SceneMesh, SurfaceKind, Vec3};
 use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{CalibrationProfile, ProofReport};
-use parts_sim::{SimInputs, SimReport};
+use parts_sim::{
+    FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs, SimReport, TryItSuiteReport,
+};
 use parts_view::{RenderMode, SectionAxis, ViewPreset, ViewportState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -132,6 +135,16 @@ pub struct AppState {
     pub theme_preset: ThemePreset,
     pub palette: Palette,
     pub sim_inputs: SimInputs,
+    pub fea_orientation: PrintOrientation,
+    pub fea_material: FilamentKind,
+    pub creep_hours: f32,
+    pub fea_result: Option<FeaResult>,
+    pub try_it_suite: Option<TryItSuiteReport>,
+    pub xpbd_frame_idx: usize,
+    pub orient_rec: Option<OrientationRecommendation>,
+    pub fea_reinforce_enabled: bool,
+    pub assembly_guide: Option<AssemblyGuide>,
+    pub active_guide_step: Option<usize>,
     pub layer_frac: f32,
     pub rebuild_ms: f32,
     pub status_toast: Option<String>,
@@ -157,8 +170,9 @@ impl AppState {
             .vertical_bore
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
+        let fea_material = FilamentKind::from_material_str(&doc.material);
         let mut state = Self {
-            active_sample: sample_idx.min(2),
+            active_sample: sample_idx.min(3),
             external_path: None,
             doc: doc.clone(),
             source_error,
@@ -193,6 +207,16 @@ impl AppState {
             theme_preset,
             palette,
             sim_inputs: SimInputs::default(),
+            fea_orientation: PrintOrientation::UprightZ,
+            fea_material,
+            creep_hours: 0.0,
+            fea_result: None,
+            try_it_suite: None,
+            xpbd_frame_idx: 0,
+            orient_rec: None,
+            fea_reinforce_enabled: false,
+            assembly_guide: None,
+            active_guide_step: None,
             layer_frac: 0.58,
             rebuild_ms: 0.0,
             status_toast: None,
@@ -223,9 +247,12 @@ impl AppState {
             if lower == "electronics-enclosure" || lower == "electronics-enclosure.parts" {
                 return Ok(Self::new_with_sample(2, theme_preset));
             }
+            if lower == "geared-latch" || lower == "geared-latch.parts" {
+                return Ok(Self::new_with_sample(3, theme_preset));
+            }
         }
         let path = resolve_existing_path(target)?;
-        let (doc, sidecar, file_mtime) = load_doc_from_path(&path)?;
+        let (mut doc, sidecar, file_mtime) = load_doc_from_path(&path)?;
         let palette = theme_preset.resolve();
         let cal = parts_proof::default_calibration();
         let mesh = Arc::new(SceneMesh::default());
@@ -235,18 +262,26 @@ impl AppState {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if file_name == "geared-latch.parts"
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::GearedLatch;
+        }
         let (active_sample, external_path) = match (&doc.model_kind, file_name.as_str()) {
             (ModelKind::BearingBlock, "bearing-block.parts") => (0, None),
             (ModelKind::CableClip, "cable-clip.parts") => (1, None),
             (ModelKind::ElectronicsEnclosure, "electronics-enclosure.parts")
             | (_, "electronics-enclosure.parts") => (2, None),
-            _ => (3, Some(path)),
+            (ModelKind::GearedLatch, "geared-latch.parts") | (_, "geared-latch.parts") => (3, None),
+            _ => (4, Some(path)),
         };
         let mut slice_options = SliceOptions::for_doc(&doc);
         slice_options.vertical_bore_undersize_mm = cal
             .vertical_bore
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
+        let fea_material = FilamentKind::from_material_str(&doc.material);
         let mut state = Self {
             active_sample,
             external_path,
@@ -283,6 +318,16 @@ impl AppState {
             theme_preset,
             palette,
             sim_inputs: SimInputs::default(),
+            fea_orientation: PrintOrientation::UprightZ,
+            fea_material,
+            creep_hours: 0.0,
+            fea_result: None,
+            try_it_suite: None,
+            xpbd_frame_idx: 0,
+            orient_rec: None,
+            fea_reinforce_enabled: false,
+            assembly_guide: None,
+            active_guide_step: None,
             layer_frac: 0.58,
             rebuild_ms: 0.0,
             status_toast: None,
@@ -369,9 +414,11 @@ impl AppState {
                 self.fab = parts_fab::plan_build(&self.doc, &mesh, self.layer_frac);
                 self.mesh = mesh.clone();
                 self.build_oracle = None;
-                if self.tab == Tab::BuildIt {
-                    self.refresh_slicer_preview();
-                }
+                self.fea_result = None;
+                self.try_it_suite = None;
+                self.xpbd_frame_idx = 0;
+                self.orient_rec = None;
+                self.assembly_guide = None;
 
                 if let Some(sel) = self.selected_face
                     && self.mesh.face_by_id(sel).is_none()
@@ -392,6 +439,8 @@ impl AppState {
                     }
                     vp.mesh = mesh.clone();
                     vp.mesh_rev = vp.mesh_rev.wrapping_add(1);
+                    vp.stress_values = None;
+                    vp.stress_rev = vp.stress_rev.wrapping_add(1);
                     vp.selected_face = self.selected_face;
                     vp.hovered_face = self.hovered_face;
                     if reset_camera {
@@ -407,6 +456,21 @@ impl AppState {
                         }
                     }
                     vp.dirty = true;
+                }
+                if self.render_mode() == RenderMode::FeaStress
+                    || self.tab == Tab::TryIt
+                    || self.fea_reinforce_enabled
+                {
+                    self.refresh_fea();
+                } else {
+                    self.slice_options.stress_zones.clear();
+                }
+                if self.tab == Tab::TryIt {
+                    self.refresh_try_it();
+                }
+                if self.tab == Tab::BuildIt {
+                    self.refresh_slicer_preview();
+                    self.refresh_guide();
                 }
                 self.measure_changes();
                 self.rebuild_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -533,6 +597,16 @@ impl AppState {
                     "Verify USB-C cable shroud clearance on front wall",
                 ),
                 ("body.rim", "Check lid alignment lip engagement"),
+            ],
+            ModelKind::GearedLatch => &[
+                (
+                    "body.pawl",
+                    "Inspect compliant spring pawl root fillet and detent clearance",
+                ),
+                (
+                    "cam_gear.pivot_bore",
+                    "Verify Ø3 mm DIN 6325 dowel pin sliding clearance",
+                ),
             ],
             ModelKind::Declarative | ModelKind::External(_) => &[],
         };
@@ -1055,11 +1129,11 @@ impl AppState {
         if idx == self.active_sample {
             return;
         }
-        if idx == 3 {
+        if idx == 4 {
             if let Some(path) = self.external_path.clone()
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
-                self.active_sample = 3;
+                self.active_sample = 4;
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -1069,6 +1143,13 @@ impl AppState {
                 self.hovered_face = None;
                 self.highlighted_code_line = None;
                 self.sim_inputs.latch_angle_deg = 0.0;
+                self.fea_material = FilamentKind::from_material_str(&self.doc.material);
+                self.fea_result = None;
+                self.try_it_suite = None;
+                self.xpbd_frame_idx = 0;
+                self.orient_rec = None;
+                self.assembly_guide = None;
+                self.active_guide_step = None;
                 self.sync_slice_options_from_doc();
                 if self.tab != Tab::BuildIt {
                     self.layer_toolpath = None;
@@ -1080,13 +1161,15 @@ impl AppState {
                     vp.hidden_parts.clear();
                     vp.explode = 0.0;
                     vp.section_axis = SectionAxis::None;
+                    vp.stress_values = None;
+                    vp.stress_rev = vp.stress_rev.wrapping_add(1);
                 }
                 self.rebuild_geometry_and_frame_camera(true);
                 self.refresh_code_diff();
             }
             return;
         }
-        let sample_idx = idx.min(2);
+        let sample_idx = idx.min(3);
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -1098,6 +1181,13 @@ impl AppState {
         self.hovered_face = None;
         self.highlighted_code_line = None;
         self.sim_inputs.latch_angle_deg = 0.0;
+        self.fea_material = FilamentKind::from_material_str(&self.doc.material);
+        self.fea_result = None;
+        self.try_it_suite = None;
+        self.xpbd_frame_idx = 0;
+        self.orient_rec = None;
+        self.assembly_guide = None;
+        self.active_guide_step = None;
         self.status_toast = None;
         self.sync_slice_options_from_doc();
         if self.tab != Tab::BuildIt {
@@ -1111,6 +1201,8 @@ impl AppState {
             vp.explode = 0.0;
             vp.section_axis = SectionAxis::None;
             vp.mode = RenderMode::Shaded;
+            vp.stress_values = None;
+            vp.stress_rev = vp.stress_rev.wrapping_add(1);
         }
         self.rebuild_geometry_and_frame_camera(true);
         self.ensure_demo_pins_if_in_memory();
@@ -1136,6 +1228,9 @@ impl AppState {
         if let Ok(mut vp) = self.viewport.lock() {
             vp.mode = mode;
             vp.dirty = true;
+        }
+        if mode == RenderMode::FeaStress && self.fea_result.is_none() {
+            self.refresh_fea();
         }
         self.measure_changes();
     }
@@ -1208,24 +1303,307 @@ impl AppState {
         self.sim_inputs.load_n = load_n.clamp(10.0, 120.0);
         let effective = self.effective_params();
         self.sim = parts_sim::simulate(&self.doc, &self.mesh, &effective, &self.sim_inputs);
+        if self.tab == Tab::TryIt
+            || self.render_mode() == RenderMode::FeaStress
+            || self.fea_reinforce_enabled
+        {
+            self.refresh_fea();
+            if self.fea_reinforce_enabled && self.tab == Tab::BuildIt {
+                self.refresh_slicer_preview();
+            }
+        } else {
+            self.fea_result = None;
+        }
     }
 
     pub fn set_latch_angle(&mut self, deg: f32) {
-        self.sim_inputs.latch_angle_deg = deg.clamp(0.0, 65.0);
+        self.sim_inputs.latch_angle_deg = deg.clamp(0.0, 95.0);
         self.rebuild_geometry();
     }
 
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        if tab == Tab::BuildIt {
-            self.refresh_slicer_preview();
+        match tab {
+            Tab::TryIt => {
+                if self.fea_result.is_none() {
+                    self.refresh_fea();
+                }
+                if self.try_it_suite.is_none() {
+                    self.refresh_try_it();
+                }
+            }
+            Tab::BuildIt => {
+                if self.fea_reinforce_enabled && self.fea_result.is_none() {
+                    self.refresh_fea();
+                }
+                self.refresh_slicer_preview();
+                self.refresh_guide();
+            }
+            Tab::View | Tab::Code => {}
         }
+    }
+
+    pub fn refresh_fea(&mut self) {
+        let cfg = FeaConfig {
+            material: self.fea_material,
+            orientation: self.fea_orientation,
+            wall_loops: self.slice_options.wall_loops.max(1) as u32,
+            infill_density: self.slice_options.infill_density.clamp(0.15, 1.0),
+            creep_hours: self.creep_hours,
+            load_n: self.sim_inputs.load_n,
+            target_voxels_longest: 16,
+        };
+        let res = parts_sim::solve_h8_mesh_fea(&self.doc, &self.mesh, &cfg);
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.stress_values = Some(Arc::new(res.stress_field.vertex_stress_01.clone()));
+            vp.stress_rev = vp.stress_rev.wrapping_add(1);
+            vp.dirty = true;
+        }
+        self.orient_rec = Some(parts_fab::recommend_orientation(
+            &self.mesh,
+            &res.stress_field.zones,
+        ));
+        if self.fea_reinforce_enabled {
+            self.slice_options.stress_zones = res.stress_field.zones.clone();
+        }
+        self.fea_result = Some(res);
+    }
+
+    pub fn refresh_try_it(&mut self) {
+        let effective = self.effective_params();
+        let report =
+            parts_sim::run_try_it_suite(&self.doc, &self.mesh, &effective, &self.sim_inputs);
+        let len = report.trajectory.len();
+        if len > 0 {
+            self.xpbd_frame_idx = self.xpbd_frame_idx.min(len - 1);
+        } else {
+            self.xpbd_frame_idx = 0;
+        }
+        self.try_it_suite = Some(report);
+    }
+
+    pub fn refresh_guide(&mut self) {
+        if self.orient_rec.is_none() {
+            let zones = self
+                .fea_result
+                .as_ref()
+                .map(|r| r.stress_field.zones.as_slice())
+                .unwrap_or(&[]);
+            self.orient_rec = Some(parts_fab::recommend_orientation(&self.mesh, zones));
+        }
+        let guide = parts_fab::build_assembly_guide(
+            &self.doc,
+            &self.mesh,
+            &self.fab,
+            self.orient_rec.as_ref(),
+        );
+        if let Some(step) = self.active_guide_step {
+            if guide.steps.is_empty() {
+                self.active_guide_step = None;
+            } else {
+                self.active_guide_step = Some(step.min(guide.steps.len() - 1));
+            }
+        }
+        self.assembly_guide = Some(guide);
+    }
+
+    pub fn set_fea_orientation(&mut self, orientation: PrintOrientation) {
+        if self.fea_orientation == orientation {
+            return;
+        }
+        self.fea_orientation = orientation;
+        self.refresh_fea();
+    }
+
+    pub fn set_fea_material(&mut self, material: FilamentKind) {
+        if self.fea_material == material {
+            return;
+        }
+        self.fea_material = material;
+        self.refresh_fea();
+    }
+
+    pub fn set_creep_hours(&mut self, hours: f32) {
+        let clamped = hours.clamp(0.0, 50_000.0);
+        if (self.creep_hours - clamped).abs() < 1e-3 {
+            return;
+        }
+        self.creep_hours = clamped;
+        self.refresh_fea();
+    }
+
+    pub fn step_xpbd_frame(&mut self) {
+        if self.try_it_suite.is_none() {
+            self.refresh_try_it();
+        }
+        let next_angle = {
+            let Some(suite) = self.try_it_suite.as_ref() else {
+                return;
+            };
+            if suite.trajectory.is_empty() {
+                return;
+            }
+            self.xpbd_frame_idx = (self.xpbd_frame_idx + 1) % suite.trajectory.len();
+            let frame = &suite.trajectory[self.xpbd_frame_idx];
+            frame
+                .angles_deg
+                .get("latch")
+                .or_else(|| frame.angles_deg.get("latch_pawl"))
+                .or_else(|| frame.angles_deg.get("drive_gear"))
+                .copied()
+        };
+        if let Some(angle) = next_angle
+            && matches!(
+                self.doc.model_kind,
+                ModelKind::CableClip | ModelKind::GearedLatch
+            )
+        {
+            self.sim_inputs.latch_angle_deg = angle.abs().clamp(0.0, 95.0);
+            if let Ok((mesh, dag_stats)) = parts_lang::build_scene_incremental(
+                &self.doc,
+                &self.overrides,
+                self.sim_inputs.latch_angle_deg,
+                &mut self.dag_cache,
+            ) {
+                let mesh = Arc::new(mesh);
+                self.dag_stats = dag_stats;
+                self.mesh = mesh.clone();
+                if let Ok(mut vp) = self.viewport.lock() {
+                    vp.mesh = mesh;
+                    vp.mesh_rev = vp.mesh_rev.wrapping_add(1);
+                    vp.dirty = true;
+                }
+            }
+        }
+    }
+
+    pub fn set_support_style(&mut self, style: SupportStyle) {
+        if self.slice_options.support_style == style {
+            return;
+        }
+        self.slice_options.support_style = style;
+        self.build_oracle = None;
+        self.refresh_slicer_preview();
+    }
+
+    /// `None` prints without supports, and keeps the last style for when they come back.
+    pub fn set_supports(&mut self, style: Option<SupportStyle>) {
+        let next = (
+            style.is_some(),
+            style.unwrap_or(self.slice_options.support_style),
+        );
+        if next
+            == (
+                self.slice_options.supports,
+                self.slice_options.support_style,
+            )
+        {
+            return;
+        }
+        (
+            self.slice_options.supports,
+            self.slice_options.support_style,
+        ) = next;
+        self.build_oracle = None;
+        self.refresh_slicer_preview();
+    }
+
+    pub fn set_seam_style(&mut self, style: SeamStyle) {
+        if self.slice_options.seam_style == style {
+            return;
+        }
+        self.slice_options.seam_style = style;
+        self.build_oracle = None;
+        self.refresh_slicer_preview();
+    }
+
+    pub fn toggle_fea_reinforce(&mut self) {
+        self.fea_reinforce_enabled = !self.fea_reinforce_enabled;
+        self.build_oracle = None;
+        if self.fea_reinforce_enabled {
+            if self.fea_result.is_none() {
+                self.refresh_fea();
+            }
+            self.slice_options.stress_zones = self
+                .fea_result
+                .as_ref()
+                .map(|r| r.stress_field.zones.clone())
+                .unwrap_or_default();
+        } else {
+            self.slice_options.stress_zones.clear();
+        }
+        self.refresh_slicer_preview();
+    }
+
+    pub fn step_guide(&mut self, delta: isize) {
+        if self.assembly_guide.is_none() {
+            self.refresh_guide();
+        }
+        let total = self
+            .assembly_guide
+            .as_ref()
+            .map(|g| g.steps.len())
+            .unwrap_or(0);
+        if total == 0 {
+            self.active_guide_step = None;
+            return;
+        }
+        let cur = self.active_guide_step.unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, (total - 1) as isize) as usize;
+        self.active_guide_step = Some(next);
+    }
+
+    pub fn export_guide_pdf(&mut self) -> Result<PathBuf, String> {
+        if self.fea_result.is_none() {
+            self.refresh_fea();
+        }
+        self.refresh_guide();
+        let guide = self
+            .assembly_guide
+            .as_ref()
+            .ok_or_else(|| "assembly guide unavailable".to_string())?;
+        let pdf_bytes = parts_fab::export_guide_pdf(guide, &self.mesh);
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-guide.pdf", self.export_stem()));
+        std::fs::write(&out_path, &pdf_bytes)
+            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        self.status_toast = Some(format!(
+            "Exported {} ({} steps)",
+            out_path.display(),
+            guide.steps.len()
+        ));
+        Ok(out_path)
+    }
+
+    pub fn export_guide_md(&mut self) -> Result<PathBuf, String> {
+        if self.fea_result.is_none() {
+            self.refresh_fea();
+        }
+        self.refresh_guide();
+        let guide = self
+            .assembly_guide
+            .as_ref()
+            .ok_or_else(|| "assembly guide unavailable".to_string())?;
+        let md = parts_fab::export_guide_markdown(guide);
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-guide.md", self.export_stem()));
+        std::fs::write(&out_path, md.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        self.status_toast = Some(format!("Exported {}", out_path.display()));
+        Ok(out_path)
     }
 
     fn sync_slice_options_from_doc(&mut self) {
         let mut opts = SliceOptions::for_doc(&self.doc);
         opts.infill_pattern = self.slice_options.infill_pattern;
         opts.supports = self.slice_options.supports;
+        opts.support_style = self.slice_options.support_style;
+        opts.seam_style = self.slice_options.seam_style;
+        opts.scarf_length_mm = self.slice_options.scarf_length_mm;
         opts.vertical_bore_undersize_mm = self
             .cal
             .vertical_bore
@@ -1454,6 +1832,7 @@ impl AppState {
                 ModelKind::BearingBlock => "bearing-block".into(),
                 ModelKind::CableClip => "cable-clip".into(),
                 ModelKind::ElectronicsEnclosure => "electronics-enclosure".into(),
+                ModelKind::GearedLatch => "geared-latch".into(),
                 ModelKind::Declarative | ModelKind::External(_) => "model".into(),
             })
     }
@@ -1591,6 +1970,7 @@ impl AppState {
             ModelKind::BearingBlock => "bearing-block.parts".into(),
             ModelKind::CableClip => "cable-clip.parts".into(),
             ModelKind::ElectronicsEnclosure => "electronics-enclosure.parts".into(),
+            ModelKind::GearedLatch => "geared-latch.parts".into(),
             ModelKind::Declarative => "design.parts".into(),
             ModelKind::External(_) => "external.cad".into(),
         }
@@ -1743,6 +2123,12 @@ fn load_sample_doc(
             ModelKind::ElectronicsEnclosure,
             "ESP32 Sensor Enclosure",
         ),
+        3 => (
+            "samples/geared-latch.parts",
+            parts_lang::sample_geared_latch_source(),
+            ModelKind::GearedLatch,
+            "Geared Compliant Latch",
+        ),
         _ => (
             "samples/bearing-block.parts",
             parts_lang::sample_bearing_block_source(),
@@ -1761,6 +2147,12 @@ fn load_sample_doc(
         {
             doc.model_kind = ModelKind::ElectronicsEnclosure;
         }
+        if sample_idx == 3
+            && let ModelKind::External(ref p) = doc.model_kind
+            && !p.is_file()
+        {
+            doc.model_kind = ModelKind::GearedLatch;
+        }
         return (doc, None, sidecar, mtime);
     }
 
@@ -1771,6 +2163,12 @@ fn load_sample_doc(
                 && !p.is_file()
             {
                 doc.model_kind = ModelKind::ElectronicsEnclosure;
+            }
+            if sample_idx == 3
+                && let ModelKind::External(ref p) = doc.model_kind
+                && !p.is_file()
+            {
+                doc.model_kind = ModelKind::GearedLatch;
             }
             (doc, None, SidecarView::default(), None)
         }

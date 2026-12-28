@@ -16,6 +16,7 @@ pub enum RenderMode {
     Shaded,
     DfmOverhang,
     SpatialDiff,
+    FeaStress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,8 @@ pub struct ViewportState {
     pub hidden_parts: Vec<bool>,
     pub show_grid: bool,
     pub show_edges: bool,
+    pub stress_values: Option<Arc<Vec<f32>>>,
+    pub stress_rev: u64,
     pub dirty: bool,
     pub last_viewport_rect: [f32; 4],
 }
@@ -203,6 +206,8 @@ impl ViewportState {
             hidden_parts,
             show_grid: true,
             show_edges: true,
+            stress_values: None,
+            stress_rev: 0,
             dirty: true,
             last_viewport_rect: [0.0; 4],
         }
@@ -283,6 +288,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                     state.hidden_parts.clone(),
                     state.show_grid,
                     state.show_edges,
+                    state.stress_values.clone(),
+                    state.stress_rev,
                 )
             };
 
@@ -302,6 +309,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 hidden_parts,
                 show_grid,
                 show_edges,
+                stress_values,
+                stress_rev,
             ) = snapshot;
 
             let params = engine::DrawParams {
@@ -321,6 +330,12 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 hidden_parts: &hidden_parts,
                 show_grid,
                 show_edges,
+                stress_values: if mode == RenderMode::FeaStress {
+                    stress_values.as_deref().map(Vec::as_slice)
+                } else {
+                    None
+                },
+                stress_rev,
             };
 
             let (device, queue, ui) = (f.device, f.queue, &mut *f.ui);
@@ -399,6 +414,7 @@ pub struct HeadlessRenderOpts {
     pub accent_color: [f32; 3],
     pub selected_face: Option<u32>,
     pub hidden_parts: Vec<bool>,
+    pub stress_values: Option<Arc<Vec<f32>>>,
 }
 
 impl Default for HeadlessRenderOpts {
@@ -418,6 +434,7 @@ impl Default for HeadlessRenderOpts {
             accent_color: [0.95, 0.52, 0.24],
             selected_face: None,
             hidden_parts: Vec::new(),
+            stress_values: None,
         }
     }
 }
@@ -1027,5 +1044,173 @@ mod tests {
                 "[{label}] expected >400 calm neutral Unchanged pixels, got {neutral_panel_px}"
             );
         }
+    }
+
+    #[test]
+    fn headless_fea_stress_heatmap_renders_cobalt_and_crimson() {
+        let mut mesh = SceneMesh {
+            name: "test_fea_stress_heatmap".into(),
+            bounds: Aabb::EMPTY,
+            watertight: true,
+            ..Default::default()
+        };
+
+        // Three printed panels (low stress = 0.0 cobalt, mid stress = 0.5 lime-emerald,
+        // peak stress = 1.0 crimson) plus one bought steel panel (neutral titanium).
+        // Set non-zero overhang_deg on the low-stress panel so we verify FEA mode overwrites slot 10!
+        let panels = [
+            (-46.0f32, -26.0f32, 1u32, 1u32, 85.0f32), // printed low-stress
+            (-22.0f32, -2.0f32, 2u32, 1u32, 0.0f32),   // printed mid-stress
+            (2.0f32, 22.0f32, 3u32, 1u32, 0.0f32),     // printed peak-stress
+            (26.0f32, 46.0f32, 4u32, 2u32, 0.0f32),    // bought hardware (neutral titanium)
+        ];
+        for (x0, x1, face_id, part_id, overhang_deg) in panels {
+            push_quad(
+                &mut mesh,
+                [
+                    [x0, -8.0, 4.0],
+                    [x1, -8.0, 4.0],
+                    [x1, -8.0, 34.0],
+                    [x0, -8.0, 34.0],
+                ],
+                QuadMeta {
+                    normal: [0.0, -1.0, 0.0],
+                    color: [0.55, 0.55, 0.55],
+                    face_id,
+                    part_id,
+                    overhang_deg,
+                    diff_tag: DiffTag::Unchanged.as_f32(),
+                },
+            );
+        }
+
+        mesh.parts.push(PartInstance {
+            part_id: 1,
+            name: "printed_body".into(),
+            label: "Printed Body".into(),
+            material: "PETG".into(),
+            kind: PartKind::Printed,
+            color: [0.55, 0.55, 0.55],
+            explode_dir: Vec3::ZERO,
+            mass_g: 12.0,
+            volume_mm3: 6000.0,
+            bounds: mesh.bounds,
+            watertight: true,
+            visible: true,
+        });
+        mesh.parts.push(PartInstance {
+            part_id: 2,
+            name: "steel_pin".into(),
+            label: "Steel Pin".into(),
+            material: "Steel".into(),
+            kind: PartKind::Bought {
+                sku: "din6325/d3x16-steel".into(),
+            },
+            color: [0.76, 0.78, 0.82],
+            explode_dir: Vec3::ZERO,
+            mass_g: 4.0,
+            volume_mm3: 500.0,
+            bounds: mesh.bounds,
+            watertight: true,
+            visible: true,
+        });
+
+        // Per-vertex stress values aligned to original `mesh.vertices` indices (4 verts per quad):
+        // quad 0 -> 0.0 (cobalt), quad 1 -> 0.5 (lime-emerald), quad 2 -> 1.0 (crimson), quad 3 -> 1.0 (ignored because bought)
+        let mut stress = Vec::with_capacity(mesh.vertices.len());
+        stress.extend_from_slice(&[0.0; 4]);
+        stress.extend_from_slice(&[0.5; 4]);
+        stress.extend_from_slice(&[1.0; 4]);
+        stress.extend_from_slice(&[1.0; 4]);
+        let stress_arc = Arc::new(stress);
+
+        for (label, bg_color) in [
+            ("dark", [0.10, 0.11, 0.13, 1.0]),
+            ("light", [0.93, 0.94, 0.96, 1.0]),
+        ] {
+            let opts = HeadlessRenderOpts {
+                width: 400,
+                height: 240,
+                quad: false,
+                preset: ViewPreset::Front,
+                mode: RenderMode::FeaStress,
+                bg_color,
+                stress_values: Some(Arc::clone(&stress_arc)),
+                ..Default::default()
+            };
+            let (w, h, rgba) = render_mesh_rgba(&mesh, &opts).expect("FEA stress render succeeds");
+            assert_eq!((w, h), (400, 240));
+
+            let mut cobalt_px = 0usize;
+            let mut lime_px = 0usize;
+            let mut crimson_px = 0usize;
+            let y_lo = h / 4;
+            let y_hi = (h * 3) / 4;
+            for y in y_lo..y_hi {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
+                    if b > r.saturating_add(70) && b > g.saturating_add(30) && b > 140 {
+                        cobalt_px += 1;
+                    } else if g > b.saturating_add(70) && g > 130 && r > 70 {
+                        lime_px += 1;
+                    } else if r > g.saturating_add(80)
+                        && r > b.saturating_add(80)
+                        && (g as i32 - b as i32).abs() < 35
+                        && r > 140
+                    {
+                        crimson_px += 1;
+                    }
+                }
+            }
+
+            assert!(
+                cobalt_px > 400,
+                "[{label}] expected >400 deep cobalt low-stress pixels, got {cobalt_px}"
+            );
+            assert!(
+                lime_px > 400,
+                "[{label}] expected >400 vibrant lime-emerald mid-stress pixels, got {lime_px}"
+            );
+            assert!(
+                crimson_px > 400,
+                "[{label}] expected >400 vivid crimson peak-stress pixels, got {crimson_px}"
+            );
+        }
+
+        // Verify graceful fallback when stress_values is None in FeaStress mode:
+        // all printed panels render low-stress cobalt blue with 0 crimson pixels!
+        let none_opts = HeadlessRenderOpts {
+            width: 320,
+            height: 200,
+            quad: false,
+            preset: ViewPreset::Front,
+            mode: RenderMode::FeaStress,
+            stress_values: None,
+            ..Default::default()
+        };
+        let (nw, nh, nrgba) =
+            render_mesh_rgba(&mesh, &none_opts).expect("FEA render with None stress succeeds");
+        let mut none_cobalt = 0usize;
+        let mut none_crimson = 0usize;
+        for y in (nh / 4)..((nh * 3) / 4) {
+            for x in 0..nw {
+                let i = ((y * nw + x) * 4) as usize;
+                let (r, g, b) = (nrgba[i], nrgba[i + 1], nrgba[i + 2]);
+                if b > r.saturating_add(70) && b > g.saturating_add(30) && b > 140 {
+                    none_cobalt += 1;
+                } else if r > g.saturating_add(80) && r > b.saturating_add(80) && r > 140 {
+                    none_crimson += 1;
+                }
+            }
+        }
+        assert!(
+            none_cobalt > 800,
+            "FeaStress with stress_values=None should render cobalt blue, got {none_cobalt}"
+        );
+        assert_eq!(
+            none_crimson, 0,
+            "FeaStress with stress_values=None must not leak overhang_deg as crimson, got {none_crimson}"
+        );
     }
 }

@@ -116,6 +116,13 @@ pub enum ProfileExpr {
     CJaw { opening: String, depth: String, wall: String, line: usize },
     ArchProfile { w: String, h: String, r: String, line: usize },
     Polygon { pts: Vec<(String, String)>, line: usize },
+    Gear {
+        teeth: String,
+        module: String,
+        bore: String,
+        pressure_angle: Option<String>,
+        line: usize,
+    },
     Var { name: String, line: usize },
     Union(Box<ProfileExpr>, Box<ProfileExpr>),
     Subtract(Box<ProfileExpr>, Box<ProfileExpr>),
@@ -137,10 +144,35 @@ pub enum ProfilePipeOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoftSectionDecl {
+    pub profile: ProfileExpr,
+    pub z: String,
+    pub rot: Option<String>,
+    pub scale: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SolidExpr {
     Extrude {
         profile: ProfileExpr,
         height: String,
+        line: usize,
+    },
+    Draft {
+        profile: ProfileExpr,
+        height: String,
+        angle: String,
+        line: usize,
+    },
+    Thread {
+        major_d: String,
+        pitch: String,
+        length: String,
+        internal: bool,
+        line: usize,
+    },
+    Loft {
+        sections: Vec<LoftSectionDecl>,
         line: usize,
     },
     Revolve {
@@ -183,9 +215,19 @@ pub enum SolidExpr {
         name: String,
         line: usize,
     },
+    Union {
+        a: Box<SolidExpr>,
+        b: Box<SolidExpr>,
+        line: usize,
+    },
     Subtract {
         base: Box<SolidExpr>,
         tool: Box<SolidExpr>,
+        line: usize,
+    },
+    Intersect {
+        a: Box<SolidExpr>,
+        b: Box<SolidExpr>,
         line: usize,
     },
     Pipe {
@@ -203,6 +245,10 @@ pub enum SolidPipeOp {
     Shell { wall: String, floor: Option<String> },
     Chamfer(String),
     Fillet(String),
+    VariableFillet {
+        r_top: String,
+        r_bottom: String,
+    },
     PatternLinear {
         count: String,
         dx: String,
@@ -231,7 +277,9 @@ pub enum SolidPipeOp {
         name: Option<String>,
         spec: BossDecl,
     },
+    Union(Box<SolidExpr>),
     Subtract(Box<SolidExpr>),
+    Intersect(Box<SolidExpr>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +415,20 @@ fn collect_profile_idents(p: &ProfileExpr, out: &mut BTreeSet<String>) {
                 out.extend(collect_expr_idents(y));
             }
         }
+        ProfileExpr::Gear {
+            teeth,
+            module,
+            bore,
+            pressure_angle,
+            ..
+        } => {
+            out.extend(collect_expr_idents(teeth));
+            out.extend(collect_expr_idents(module));
+            out.extend(collect_expr_idents(bore));
+            if let Some(pa) = pressure_angle {
+                out.extend(collect_expr_idents(pa));
+            }
+        }
         ProfileExpr::Var { name, .. } => {
             out.insert(name.clone());
         }
@@ -397,6 +459,38 @@ fn collect_solid_idents(s: &SolidExpr, out: &mut BTreeSet<String>) {
         } => {
             collect_profile_idents(profile, out);
             out.extend(collect_expr_idents(height));
+        }
+        SolidExpr::Draft {
+            profile,
+            height,
+            angle,
+            ..
+        } => {
+            collect_profile_idents(profile, out);
+            out.extend(collect_expr_idents(height));
+            out.extend(collect_expr_idents(angle));
+        }
+        SolidExpr::Thread {
+            major_d,
+            pitch,
+            length,
+            ..
+        } => {
+            out.extend(collect_expr_idents(major_d));
+            out.extend(collect_expr_idents(pitch));
+            out.extend(collect_expr_idents(length));
+        }
+        SolidExpr::Loft { sections, .. } => {
+            for sec in sections {
+                collect_profile_idents(&sec.profile, out);
+                out.extend(collect_expr_idents(&sec.z));
+                if let Some(r) = &sec.rot {
+                    out.extend(collect_expr_idents(r));
+                }
+                if let Some(sc) = &sec.scale {
+                    out.extend(collect_expr_idents(sc));
+                }
+            }
         }
         SolidExpr::Revolve { points, angle, .. } => {
             for (r, z) in points {
@@ -432,6 +526,10 @@ fn collect_solid_idents(s: &SolidExpr, out: &mut BTreeSet<String>) {
         SolidExpr::Var { name, .. } => {
             out.insert(name.clone());
         }
+        SolidExpr::Union { a, b, .. } | SolidExpr::Intersect { a, b, .. } => {
+            collect_solid_idents(a, out);
+            collect_solid_idents(b, out);
+        }
         SolidExpr::Subtract { base, tool, .. } => {
             collect_solid_idents(base, out);
             collect_solid_idents(tool, out);
@@ -460,6 +558,10 @@ fn collect_pipe_idents(op: &SolidPipeOp, out: &mut BTreeSet<String>) {
         SolidPipeOp::Chamfer(e) | SolidPipeOp::Fillet(e) => {
             out.extend(collect_expr_idents(e));
         }
+        SolidPipeOp::VariableFillet { r_top, r_bottom } => {
+            out.extend(collect_expr_idents(r_top));
+            out.extend(collect_expr_idents(r_bottom));
+        }
         SolidPipeOp::PatternLinear { count, dx, dy, dz } => {
             for e in [count, dx, dy, dz] {
                 out.extend(collect_expr_idents(e));
@@ -475,7 +577,9 @@ fn collect_pipe_idents(op: &SolidPipeOp, out: &mut BTreeSet<String>) {
         SolidPipeOp::Bore { spec, .. } => collect_bore_idents(spec, out),
         SolidPipeOp::Pocket { spec, .. } => collect_pocket_idents(spec, out),
         SolidPipeOp::Boss { spec, .. } => collect_boss_idents(spec, out),
-        SolidPipeOp::Subtract(tool) => collect_solid_idents(tool, out),
+        SolidPipeOp::Union(other)
+        | SolidPipeOp::Subtract(other)
+        | SolidPipeOp::Intersect(other) => collect_solid_idents(other, out),
     }
 }
 
@@ -1451,6 +1555,7 @@ fn looks_like_profile_expr(s: &str, known_profiles: &BTreeSet<String>) -> bool {
         "c_jaw(",
         "arch_profile(",
         "polygon(",
+        "gear(",
         "union(",
         "intersect(",
         "subtract(",
@@ -1488,6 +1593,11 @@ fn leading_ident(s: &str) -> Option<&str> {
 fn looks_like_solid_inside_call(s: &str) -> bool {
     let solid_keywords = [
         "extrude(",
+        "draft(",
+        "draft_extrude(",
+        "thread(",
+        "helical_thread(",
+        "loft(",
         "revolve(",
         "box(",
         "cylinder(",
@@ -1499,10 +1609,44 @@ fn looks_like_solid_inside_call(s: &str) -> bool {
     solid_keywords.iter().any(|k| s.contains(k))
 }
 
+fn references_known_solid(s: &str, known_solids: &BTreeSet<String>) -> bool {
+    if known_solids.is_empty() {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut in_q = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+            in_q = !in_q;
+            i += 1;
+            continue;
+        }
+        if !in_q && (b.is_ascii_alphabetic() || b == b'_') {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if known_solids.contains(&s[start..i]) {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn looks_like_solid_expr(s: &str, known_solids: &BTreeSet<String>) -> bool {
     let t = s.trim();
     let heads = [
         "extrude(",
+        "draft(",
+        "draft_extrude(",
+        "thread(",
+        "helical_thread(",
+        "loft(",
         "revolve(",
         "box(",
         "cylinder(",
@@ -1519,12 +1663,18 @@ fn looks_like_solid_expr(s: &str, known_solids: &BTreeSet<String>) -> bool {
     {
         return true;
     }
-    if (t.starts_with("subtract(") || t.starts_with("translate(") || t.starts_with("rotate("))
-        && looks_like_solid_inside_call(t)
+    if (t.starts_with("union(")
+        || t.starts_with("subtract(")
+        || t.starts_with("intersect(")
+        || t.starts_with("translate(")
+        || t.starts_with("rotate("))
+        && (looks_like_solid_inside_call(t) || references_known_solid(t, known_solids))
     {
         return true;
     }
-    if t.contains("|>") && looks_like_solid_inside_call(t) {
+    if t.contains("|>")
+        && (looks_like_solid_inside_call(t) || references_known_solid(t, known_solids))
+    {
         return true;
     }
     false
@@ -1662,6 +1812,47 @@ fn parse_profile_atom(input: &str, line: usize) -> Result<ProfileExpr, String> {
         let pts = parse_point2_list(inner.trim(), line, "polygon")?;
         return Ok(ProfileExpr::Polygon { pts, line });
     }
+    if let Some(inner) = strip_call(s, "gear") {
+        let args = split_args(inner, line)?;
+        if args.len() < 2 || args.len() > 4 {
+            return Err(format!(
+                "line {line}: `gear(teeth, module[, bore[, pressure_angle]])` expects 2 to 4 arguments"
+            ));
+        }
+        let mut teeth = None;
+        let mut module = None;
+        let mut bore = None;
+        let mut pressure_angle = None;
+        let mut pos_idx = 0usize;
+        for arg in &args {
+            if let Some((k, v)) = split_kw(arg) {
+                match k {
+                    "teeth" | "z" => teeth = Some(v.to_string()),
+                    "module" | "m" => module = Some(v.to_string()),
+                    "bore" | "bore_d" => bore = Some(v.to_string()),
+                    "pressure_angle" | "pa" | "alpha" => pressure_angle = Some(v.to_string()),
+                    _ => return Err(format!("line {line}: unknown `gear` keyword `{k}`")),
+                }
+            } else {
+                match pos_idx {
+                    0 => teeth = Some(arg.trim().to_string()),
+                    1 => module = Some(arg.trim().to_string()),
+                    2 => bore = Some(arg.trim().to_string()),
+                    3 => pressure_angle = Some(arg.trim().to_string()),
+                    _ => {}
+                }
+                pos_idx += 1;
+            }
+        }
+        return Ok(ProfileExpr::Gear {
+            teeth: teeth.ok_or_else(|| format!("line {line}: missing `teeth` in `gear(...)`"))?,
+            module: module
+                .ok_or_else(|| format!("line {line}: missing `module` in `gear(...)`"))?,
+            bore: bore.unwrap_or_else(|| "0 mm".to_string()),
+            pressure_angle,
+            line,
+        });
+    }
     if let Some(inner) = strip_call(s, "union") {
         let args = split_args(inner, line)?;
         if args.len() < 2 {
@@ -1762,6 +1953,68 @@ fn parse_solid_atom(input: &str, line: usize) -> Result<SolidExpr, String> {
             line,
         });
     }
+    if let Some(inner) = strip_call(s, "draft").or_else(|| strip_call(s, "draft_extrude")) {
+        let args = split_args(inner, line)?;
+        if args.len() != 3 {
+            return Err(format!(
+                "line {line}: `draft(profile, height, angle_deg)` expects 3 arguments"
+            ));
+        }
+        let profile = parse_profile_expr(&strip_kw(&args[0]), line)?;
+        return Ok(SolidExpr::Draft {
+            profile,
+            height: strip_kw(&args[1]),
+            angle: strip_kw(&args[2]),
+            line,
+        });
+    }
+    if let Some(inner) = strip_call(s, "thread").or_else(|| strip_call(s, "helical_thread")) {
+        let args = split_args(inner, line)?;
+        if args.len() < 3 || args.len() > 4 {
+            return Err(format!(
+                "line {line}: `thread(major_d, pitch, length[, internal: true|false])` expects 3 or 4 arguments"
+            ));
+        }
+        let mut major_d = None;
+        let mut pitch = None;
+        let mut length = None;
+        let mut internal = false;
+        let mut pos_idx = 0usize;
+        for arg in &args {
+            if let Some((k, v)) = split_kw(arg) {
+                match k {
+                    "major_d" | "d" | "diameter" => major_d = Some(v.to_string()),
+                    "pitch" | "p" => pitch = Some(v.to_string()),
+                    "length" | "len" | "h" => length = Some(v.to_string()),
+                    "internal" => internal = v.eq_ignore_ascii_case("true"),
+                    "external" => internal = !v.eq_ignore_ascii_case("true"),
+                    _ => return Err(format!("line {line}: unknown `thread` keyword `{k}`")),
+                }
+            } else {
+                match pos_idx {
+                    0 => major_d = Some(arg.trim().to_string()),
+                    1 => pitch = Some(arg.trim().to_string()),
+                    2 => length = Some(arg.trim().to_string()),
+                    3 => internal = arg.trim().eq_ignore_ascii_case("internal") || arg.trim().eq_ignore_ascii_case("true"),
+                    _ => {}
+                }
+                pos_idx += 1;
+            }
+        }
+        return Ok(SolidExpr::Thread {
+            major_d: major_d
+                .ok_or_else(|| format!("line {line}: missing `major_d` in `thread(...)`"))?,
+            pitch: pitch.ok_or_else(|| format!("line {line}: missing `pitch` in `thread(...)`"))?,
+            length: length
+                .ok_or_else(|| format!("line {line}: missing `length` in `thread(...)`"))?,
+            internal,
+            line,
+        });
+    }
+    if let Some(inner) = strip_call(s, "loft") {
+        let sections = parse_loft_args(inner, line)?;
+        return Ok(SolidExpr::Loft { sections, line });
+    }
     if let Some(inner) = strip_call(s, "revolve") {
         let args = split_args(inner, line)?;
         if args.is_empty() || args.len() > 2 {
@@ -1853,6 +2106,23 @@ fn parse_solid_atom(input: &str, line: usize) -> Result<SolidExpr, String> {
         let path = parse_quoted_or_raw(inner.trim());
         return Ok(SolidExpr::Import { path, line });
     }
+    if let Some(inner) = strip_call(s, "union") {
+        let args = split_args(inner, line)?;
+        if args.len() < 2 {
+            return Err(format!(
+                "line {line}: `union(a, b)` expects at least 2 solid arguments"
+            ));
+        }
+        let mut acc = parse_solid_expr(&args[0], line)?;
+        for a in &args[1..] {
+            acc = SolidExpr::Union {
+                a: Box::new(acc),
+                b: Box::new(parse_solid_expr(a, line)?),
+                line,
+            };
+        }
+        return Ok(acc);
+    }
     if let Some(inner) = strip_call(s, "subtract") {
         let args = split_args(inner, line)?;
         if args.len() != 2 {
@@ -1865,6 +2135,23 @@ fn parse_solid_atom(input: &str, line: usize) -> Result<SolidExpr, String> {
             tool: Box::new(parse_solid_expr(&args[1], line)?),
             line,
         });
+    }
+    if let Some(inner) = strip_call(s, "intersect") {
+        let args = split_args(inner, line)?;
+        if args.len() < 2 {
+            return Err(format!(
+                "line {line}: `intersect(a, b)` expects at least 2 solid arguments"
+            ));
+        }
+        let mut acc = parse_solid_expr(&args[0], line)?;
+        for a in &args[1..] {
+            acc = SolidExpr::Intersect {
+                a: Box::new(acc),
+                b: Box::new(parse_solid_expr(a, line)?),
+                line,
+            };
+        }
+        return Ok(acc);
     }
     if let Some(inner) = strip_call(s, "translate") {
         let args = split_args(inner, line)?;
@@ -1980,6 +2267,25 @@ fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
     if let Some(inner) = strip_call(s, "chamfer") {
         return Ok(SolidPipeOp::Chamfer(strip_kw(inner.trim())));
     }
+    if let Some(inner) = strip_call(s, "variable_fillet") {
+        let args = split_args(inner, line)?;
+        if args.len() == 1 {
+            let r = strip_kw(&args[0]);
+            return Ok(SolidPipeOp::VariableFillet {
+                r_top: r.clone(),
+                r_bottom: r,
+            });
+        }
+        if args.len() != 2 {
+            return Err(format!(
+                "line {line}: `variable_fillet(r_top, r_bottom)` expects 2 arguments"
+            ));
+        }
+        return Ok(SolidPipeOp::VariableFillet {
+            r_top: strip_kw(&args[0]),
+            r_bottom: strip_kw(&args[1]),
+        });
+    }
     if let Some(inner) = strip_call(s, "fillet").or_else(|| strip_call(s, "round")) {
         return Ok(SolidPipeOp::Fillet(strip_kw(inner.trim())));
     }
@@ -2039,11 +2345,125 @@ fn parse_solid_pipe_op(seg: &str, line: usize) -> Result<SolidPipeOp, String> {
         let spec = parse_boss_args(inner, line)?;
         return Ok(SolidPipeOp::Boss { name: None, spec });
     }
+    if let Some(inner) = strip_call(s, "union") {
+        let other = parse_solid_expr(inner.trim(), line)?;
+        return Ok(SolidPipeOp::Union(Box::new(other)));
+    }
     if let Some(inner) = strip_call(s, "subtract") {
         let tool = parse_solid_expr(inner.trim(), line)?;
         return Ok(SolidPipeOp::Subtract(Box::new(tool)));
     }
+    if let Some(inner) = strip_call(s, "intersect") {
+        let other = parse_solid_expr(inner.trim(), line)?;
+        return Ok(SolidPipeOp::Intersect(Box::new(other)));
+    }
     Err(format!("line {line}: unknown 3D solid pipe modifier `{s}`"))
+}
+
+fn parse_loft_args(inner: &str, line: usize) -> Result<Vec<LoftSectionDecl>, String> {
+    let args = split_args(inner, line)?;
+    if args.is_empty() {
+        return Err(format!(
+            "line {line}: `loft(...)` requires at least 2 cross-sections"
+        ));
+    }
+
+    // Form 1: `loft([(profile0, z0), (profile1, z1), ...])`
+    let raw_items: Vec<String> = if args.len() == 1 {
+        let t = args[0].trim();
+        let list_body = t
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .ok_or_else(|| {
+                format!(
+                    "line {line}: `loft(...)` expects 2+ `(profile, z)` sections or `[(profile, z), ...]`"
+                )
+            })?;
+        split_args(list_body, line)?
+    } else if args.len() == 3
+        && !args[0].trim().starts_with('(')
+        && !args[0].trim().starts_with("section(")
+        && !args[1].trim().starts_with('(')
+        && !args[1].trim().starts_with("section(")
+    {
+        // Form 3: shorthand `loft(bottom_profile, top_profile, height)`
+        let p0 = parse_profile_expr(&strip_kw(&args[0]), line)?;
+        let p1 = parse_profile_expr(&strip_kw(&args[1]), line)?;
+        return Ok(vec![
+            LoftSectionDecl {
+                profile: p0,
+                z: "0 mm".to_string(),
+                rot: None,
+                scale: None,
+            },
+            LoftSectionDecl {
+                profile: p1,
+                z: strip_kw(&args[2]),
+                rot: None,
+                scale: None,
+            },
+        ]);
+    } else {
+        // Form 2: `loft((profile0, z0), (profile1, z1), ...)` or `loft(section(...), section(...))`
+        args
+    };
+
+    if raw_items.len() < 2 {
+        return Err(format!(
+            "line {line}: `loft(...)` requires at least 2 sections, got {}",
+            raw_items.len()
+        ));
+    }
+
+    let mut sections = Vec::with_capacity(raw_items.len());
+    for item in &raw_items {
+        let t = item.trim();
+        let body = if let Some(sec_inner) = strip_call(t, "section") {
+            sec_inner
+        } else {
+            strip_outer_parens(t)
+        };
+        let parts = split_args(body, line)?;
+        if parts.len() < 2 || parts.len() > 4 {
+            return Err(format!(
+                "line {line}: loft section `{item}` must be `(profile, z[, rot[, scale]])`"
+            ));
+        }
+        let mut profile = None;
+        let mut z = None;
+        let mut rot = None;
+        let mut scale = None;
+        let mut pos_idx = 0usize;
+        for p in &parts {
+            if let Some((k, v)) = split_kw(p) {
+                match k {
+                    "profile" | "p" => profile = Some(parse_profile_expr(v, line)?),
+                    "z" | "height" => z = Some(v.to_string()),
+                    "rot" | "rotate" | "angle" => rot = Some(v.to_string()),
+                    "scale" => scale = Some(v.to_string()),
+                    _ => return Err(format!("line {line}: unknown loft section keyword `{k}`")),
+                }
+            } else {
+                match pos_idx {
+                    0 => profile = Some(parse_profile_expr(p, line)?),
+                    1 => z = Some(p.trim().to_string()),
+                    2 => rot = Some(p.trim().to_string()),
+                    3 => scale = Some(p.trim().to_string()),
+                    _ => {}
+                }
+                pos_idx += 1;
+            }
+        }
+        sections.push(LoftSectionDecl {
+            profile: profile
+                .ok_or_else(|| format!("line {line}: missing profile in loft section `{item}`"))?,
+            z: z.ok_or_else(|| format!("line {line}: missing `z` in loft section `{item}`"))?,
+            rot,
+            scale,
+        });
+    }
+
+    Ok(sections)
 }
 
 fn parse_bore_args(inner: &str, line: usize) -> Result<BoreDecl, String> {

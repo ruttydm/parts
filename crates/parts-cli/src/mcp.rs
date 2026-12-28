@@ -1,19 +1,24 @@
 #![forbid(unsafe_code)]
 
-//! Five-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Six-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
-//! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, and `parts_notes`
-//! directly over newline-delimited stdin/stdout with zero external transport dependencies.
+//! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
+//! and `parts_try` directly over newline-delimited stdin/stdout with zero external transport dependencies.
 
-use crate::cli::{load_git_head_mesh, load_model_for_cli, resolve_model_disk_path};
+use crate::cli::{
+    FEA_PROVENANCE_NOTE, OrientationArg, fea_summary_json, load_git_head_mesh,
+    load_model_for_cli_at, parse_filament_kind, parse_print_orientation, resolve_model_disk_path,
+};
 use crate::theme::ThemePreset;
 use parts_geom::{SceneMesh, SurfaceKind};
 use parts_lang::{PartDoc, ReviewPin, SidecarView};
+use parts_sim::{FeaConfig, FilamentKind, PrintOrientation, SimInputs};
 use parts_view::{HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "parts";
@@ -126,7 +131,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 5 MCP verbs.
+/// Returns the JSON Schema definitions for all 6 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -143,7 +148,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "file": {
                         "type": "string",
-                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`bearing-block`, `cable-clip`, `electronics-enclosure`)."
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`bearing-block`, `cable-clip`, `electronics-enclosure`, `geared-latch`)."
                     },
                     "strict": {
                         "type": "boolean",
@@ -181,7 +186,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "parts_render",
-            "description": "Render a headless `wgpu` PNG via the shared desktop viewport (single view or 2x2 quad, DFM overhang heatmap, 3D spatial diff, section cut, explode).",
+            "description": "Render a headless `wgpu` PNG via the shared desktop viewport (single view or 2x2 quad, DFM overhang heatmap, 3D spatial diff, 3D orthotropic H8 FEA stress heatmap, section cut, explode).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -201,6 +206,14 @@ pub fn tool_definitions() -> Value {
                     "changes": {
                         "type": "boolean",
                         "description": "Enable 3D spatial diff shading: green=added, red=removed, amber=shifted (default: false)."
+                    },
+                    "fea": {
+                        "type": "boolean",
+                        "description": "Run live orthotropic H8 FEA and render 3D von Mises stress heatmap (default: false)."
+                    },
+                    "latch": {
+                        "type": "number",
+                        "description": "Optional articulation angle in degrees for hinged/geared mechanisms (default: 0.0)."
                     },
                     "section": {
                         "type": "string",
@@ -280,6 +293,56 @@ pub fn tool_definitions() -> Value {
                 "required": ["file"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "parts_try",
+            "description": "Run 120 Hz XPBD mechanism playback (Featherstone gear coupling, tipping stability, snap-fit strain, swept clearance) and pure-Rust matrix-free orthotropic H8 FEA, optionally rendering a 3D FEA stress heatmap PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`bearing-block`, `cable-clip`, `electronics-enclosure`, `geared-latch`)."
+                    },
+                    "load_n": {
+                        "type": "number",
+                        "description": "Applied load in Newtons (default: 35.0)."
+                    },
+                    "latch_deg": {
+                        "type": "number",
+                        "description": "Articulation angle in degrees (default: 0.0)."
+                    },
+                    "creep_hours": {
+                        "type": "number",
+                        "description": "Sustained load creep duration in hours (default: 0.0)."
+                    },
+                    "material": {
+                        "type": "string",
+                        "enum": ["pla", "petg", "asa", "pa12cf"],
+                        "description": "Optional filament override (`pla`, `petg`, `asa`, `pa12cf`)."
+                    },
+                    "orientation": {
+                        "type": "string",
+                        "enum": ["upright", "flat-x", "flat-y", "compare"],
+                        "description": "Print build orientation or `compare` all 3 axes (default: `upright`)."
+                    },
+                    "infill": {
+                        "type": "number",
+                        "description": "Infill density in 0.0..1.0 (default: 1.0)."
+                    },
+                    "walls": {
+                        "type": "integer",
+                        "description": "Outer wall perimeter loops (default: 3)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output PNG path to render the 3D FEA von Mises stress heatmap."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -310,6 +373,7 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_render" => call_parts_render(args),
         "parts_diff" => call_parts_diff(args),
         "parts_notes" => call_parts_notes(args),
+        "parts_try" => call_parts_try(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -441,6 +505,8 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     let views_str = optional_str(args, "views")?.unwrap_or_else(|| "iso".into());
     let dfm = optional_bool(args, "dfm")?.unwrap_or(false);
     let changes = optional_bool(args, "changes")?.unwrap_or(false);
+    let fea = optional_bool(args, "fea")?.unwrap_or(false);
+    let latch_deg = optional_f32(args, "latch")?.unwrap_or(0.0).clamp(0.0, 115.0);
     let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
     let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
     let theme_str = optional_str(args, "theme")?.unwrap_or_else(|| "graphite".into());
@@ -478,7 +544,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         ))
     })?;
 
-    let mode = if changes {
+    let mode = if fea {
+        RenderMode::FeaStress
+    } else if changes {
         RenderMode::SpatialDiff
     } else if dfm {
         RenderMode::DfmOverhang
@@ -486,13 +554,22 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::Shaded
     };
 
-    let loaded = load_model(&file, &overrides).map_err(err_json)?;
-    let render_mesh = if changes && !overrides.is_empty() {
-        let base = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+    let loaded = load_model_at(&file, &overrides, latch_deg).map_err(err_json)?;
+    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::FeaStress {
+        let fea_cfg = FeaConfig {
+            material: FilamentKind::from_material_str(&loaded.doc.material),
+            ..FeaConfig::default()
+        };
+        let res = parts_sim::solve_h8_mesh_fea(&loaded.doc, &loaded.mesh, &fea_cfg);
+        let sv = Some(Arc::new(res.stress_field.vertex_stress_01.clone()));
+        let meta = Some(fea_summary_json(&res));
+        (loaded.mesh, sv, meta)
+    } else if changes && !overrides.is_empty() {
+        let base = load_model_at(&file, &BTreeMap::new(), latch_deg).map_err(err_json)?;
         let report = parts_geom::compute_spatial_diff(&loaded.mesh, &base.mesh);
-        report.diff_mesh
+        (report.diff_mesh, None, None)
     } else {
-        loaded.mesh
+        (loaded.mesh, None, None)
     };
 
     let pal = theme.resolve();
@@ -509,6 +586,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         grid_color: grid,
         edge_color: edge,
         accent_color: accent,
+        stress_values,
         ..HeadlessRenderOpts::default()
     };
 
@@ -526,6 +604,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::Shaded => "shaded",
         RenderMode::DfmOverhang => "dfm",
         RenderMode::SpatialDiff => "changes",
+        RenderMode::FeaStress => "fea",
     };
 
     Ok(json!({
@@ -536,6 +615,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         "bytes": png.len(),
         "views": views_str,
         "mode": mode_label,
+        "fea": fea_meta,
         "section": section_str,
         "explode": explode,
         "theme": theme.label(),
@@ -721,6 +801,125 @@ fn call_parts_notes(args: &Map<String, Value>) -> Result<Value, Value> {
     }
 }
 
+fn call_parts_try(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let load_n = optional_f32(args, "load_n")?.unwrap_or(35.0).max(0.1);
+    let latch_deg = optional_f32(args, "latch_deg")?.unwrap_or(0.0).clamp(0.0, 115.0);
+    let creep_hours = optional_f32(args, "creep_hours")?.unwrap_or(0.0).max(0.0);
+    let mat_opt = optional_str(args, "material")?;
+    let orient_str = optional_str(args, "orientation")?.unwrap_or_else(|| "upright".into());
+    let infill_opt = optional_f32(args, "infill")?;
+    let walls_opt = args
+        .get("walls")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(1, 20) as u32);
+    let out_opt = optional_str(args, "out")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let orientation = parse_print_orientation(&orient_str).map_err(err_json)?;
+    let loaded = load_model_at(&file, &overrides, latch_deg).map_err(err_json)?;
+
+    let mut effective = loaded.doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+
+    let sim_inputs = SimInputs {
+        load_n,
+        latch_angle_deg: latch_deg,
+        ..SimInputs::default()
+    };
+    let try_it = parts_sim::run_try_it_suite(&loaded.doc, &loaded.mesh, &effective, &sim_inputs);
+
+    let material = match mat_opt {
+        Some(m) => parse_filament_kind(&m).map_err(err_json)?,
+        None => FilamentKind::from_material_str(&loaded.doc.material),
+    };
+    let base_cfg = FeaConfig {
+        material,
+        orientation: match orientation {
+            OrientationArg::Single(o) => o,
+            OrientationArg::Compare => PrintOrientation::UprightZ,
+        },
+        wall_loops: walls_opt.unwrap_or(FeaConfig::default().wall_loops),
+        infill_density: infill_opt
+            .map(|d| d.clamp(0.0, 1.0))
+            .unwrap_or(FeaConfig::default().infill_density),
+        creep_hours,
+        load_n,
+        ..FeaConfig::default()
+    };
+
+    let (fea, comparisons) = match orientation {
+        OrientationArg::Single(_) => (
+            parts_sim::solve_h8_mesh_fea(&loaded.doc, &loaded.mesh, &base_cfg),
+            None,
+        ),
+        OrientationArg::Compare => {
+            let results = parts_sim::compare_orientations_fea(&loaded.doc, &loaded.mesh, &base_cfg);
+            let best = results
+                .iter()
+                .max_by(|a, b| {
+                    a.safety_factor_xy
+                        .min(a.safety_factor_z)
+                        .total_cmp(&b.safety_factor_xy.min(b.safety_factor_z))
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    parts_sim::solve_h8_mesh_fea(&loaded.doc, &loaded.mesh, &base_cfg)
+                });
+            (best, Some(results))
+        }
+    };
+
+    let (rendered_out, rendered_bytes) = if let Some(out_str) = out_opt {
+        let pal = ThemePreset::Graphite.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let opts = HeadlessRenderOpts {
+            width: 1200,
+            height: 840,
+            quad: false,
+            preset: ViewPreset::Iso,
+            mode: RenderMode::FeaStress,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            stress_values: Some(Arc::new(fea.stress_field.vertex_stress_01.clone())),
+            ..HeadlessRenderOpts::default()
+        };
+        let png = parts_view::render_mesh_png(&loaded.mesh, &opts).map_err(err_json)?;
+        let out_path = PathBuf::from(&out_str);
+        write_output_file(&out_path, &png).map_err(err_json)?;
+        (Some(out_path.display().to_string()), Some(png.len()))
+    } else {
+        (None, None)
+    };
+
+    let xpbd_passed = try_it.passed;
+    let fea_passed = match &comparisons {
+        Some(list) => list.iter().any(|r| r.passed),
+        None => fea.passed,
+    };
+    let passed = xpbd_passed && fea_passed;
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "passed": passed,
+        "xpbd_passed": xpbd_passed,
+        "fea_passed": fea_passed,
+        "provenance": FEA_PROVENANCE_NOTE,
+        "try_it": try_it,
+        "fea": fea_summary_json(&fea),
+        "orientation_comparison": comparisons
+            .as_ref()
+            .map(|list| list.iter().map(fea_summary_json).collect::<Vec<_>>()),
+        "out": rendered_out,
+        "bytes": rendered_bytes,
+    }))
+}
+
 // ============================================================================
 // Model Loading & JSON Argument Helpers
 // ============================================================================
@@ -732,7 +931,15 @@ struct LoadedModel {
 }
 
 fn load_model(file: &str, overrides: &BTreeMap<String, f32>) -> Result<LoadedModel, String> {
-    let (doc, mesh, sidecar) = load_model_for_cli(file, overrides)?;
+    load_model_at(file, overrides, 0.0)
+}
+
+fn load_model_at(
+    file: &str,
+    overrides: &BTreeMap<String, f32>,
+    latch_deg: f32,
+) -> Result<LoadedModel, String> {
+    let (doc, mesh, sidecar) = load_model_for_cli_at(file, overrides, latch_deg)?;
     Ok(LoadedModel { doc, mesh, sidecar })
 }
 
@@ -877,7 +1084,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 5 verbs
+        // tools/list returns exact 6 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -891,7 +1098,8 @@ mod tests {
                 "parts_inspect",
                 "parts_render",
                 "parts_diff",
-                "parts_notes"
+                "parts_notes",
+                "parts_try"
             ]
         );
     }
@@ -1116,5 +1324,54 @@ mod tests {
 
         let _ = std::fs::remove_file(&v_only_path);
         let _ = std::fs::remove_file(&full_path);
+    }
+
+    #[test]
+    fn mcp_try_and_fea_render_succeed_end_to_end() {
+        let fea_png = temp_path("mcp_fea.png");
+        let try_png = temp_path("mcp_try.png");
+
+        let try_req = json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": {
+                "name": "parts_try",
+                "arguments": {
+                    "file": "cable-clip",
+                    "out": try_png.display().to_string()
+                }
+            }
+        });
+        let try_resp = parse_resp(&try_req.to_string());
+        let (try_body, is_err) = extract_tool_json(&try_resp);
+        assert!(!is_err, "parts_try error: {try_body}");
+        assert_eq!(try_body["passed"], true);
+        assert!(try_body["fea"]["element_count"].as_u64().unwrap() > 50);
+        assert!(try_png.is_file());
+
+        let render_req = json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "tools/call",
+            "params": {
+                "name": "parts_render",
+                "arguments": {
+                    "file": "geared-latch",
+                    "fea": true,
+                    "latch": 30.0,
+                    "out": fea_png.display().to_string()
+                }
+            }
+        });
+        let render_resp = parse_resp(&render_req.to_string());
+        let (render_body, is_err) = extract_tool_json(&render_resp);
+        assert!(!is_err, "parts_render fea error: {render_body}");
+        assert_eq!(render_body["mode"], "fea");
+        assert!(render_body["fea"]["element_count"].as_u64().unwrap() > 50);
+        assert!(fea_png.is_file());
+
+        let _ = std::fs::remove_file(&try_png);
+        let _ = std::fs::remove_file(&fea_png);
     }
 }

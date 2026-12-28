@@ -1,0 +1,33 @@
+parts 1
+
+# Articulated Geared Compliant Latch Mechanism (involute cam gear + pinion + spring pawl)
+name     = "Geared Compliant Latch"
+model    = "geared_latch"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param gear_module = 1.6 mm  in 1.2..2.4  step 0.1  "Gear module"
+param teeth       = 14 t    in 10..20    step 1    "Cam teeth"
+param wall        = 3.6 mm  in 2.0..6.0  step 0.2  "Housing wall"
+param clearance   = 0.25 mm in 0.10..0.50 step 0.05 "Tooth clearance"
+param width       = 16.0 mm in 12.0..24.0 step 1.0  "Mechanism width"
+
+# Off-the-shelf hardware (exact solids + BOM costing)
+buy pins   = "din6325/d3x16-steel" x 2 @ 0.22 "DIN 6325 Ø3×16 Hardened Dowel Pin"
+buy screws = "din912/m3x10"        x 2 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# Inline physical proofs (checked by `parts check` & `parts try --test all`)
+must watertight(latch_body, cam_gear, drive_knob)
+must no_clash(latch_body, cam_gear, drive_knob, pins, screws)
+must wall >= 1.8 mm
+must fit(pins in body.pivot_cam)
+must hold 20 N on cam.hook, safety_factor: 1.8
+
+build geared_latch {
+  step "Press pivot dowel pins"  install pins   into body.pivot_cam  tool: "arbor press / pliers"
+  step "Mesh cam & pinion gears" install cam_gear into body.pivot_cam tool: "by hand"
+  step "Fasten housing mounts"   fasten  screws into body.mount_l    tool: "2.5 mm hex key"
+}

@@ -41,7 +41,24 @@ pub struct GcodeOracleReport {
     pub exclusion_zone_violations: usize,
     pub flow_violations: usize,
     pub protected_seam_violations: usize,
+    #[serde(default)]
+    pub scarf_seams: usize,
+    #[serde(default)]
+    pub reinforced_moves: usize,
+    #[serde(default)]
+    pub tree_support_moves: usize,
+    #[serde(default)]
+    pub tool_swaps: usize,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveFeatureType {
+    Other,
+    ReinforcedWall,
+    ReinforcedInfill,
+    TreeSupport,
+    ScarfSeam,
 }
 
 /// Independent pure-Rust line-by-line G-code kinematic, bed-bounds, exclusion-zone,
@@ -56,6 +73,8 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
     let mut abs_xyz = true;
     let mut rel_e = true;
     let mut prev_e = 0.0_f64;
+    let mut active_feature = ActiveFeatureType::Other;
+    let mut active_tool: Option<u32> = None;
 
     let plate_x = spec.plate_mm[0] as f64;
     let plate_y = spec.plate_mm[1] as f64;
@@ -76,16 +95,25 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
             None => (raw_line.trim(), None),
         };
 
-        // 1. Check semantic seam comments: `; SEAM: <face_path> X... Y...`
-        if let Some(cm) = comment_part
-            && let Some(seam_face) = extract_seam_face_from_comment(cm)
-            && face_matches_protected(seam_face, &spec.protected_seam_faces)
-        {
-            rep.protected_seam_violations += 1;
-            push_err(
-                &mut rep.errors,
-                format!("line {line_no}: Z-seam placed on protected face `{seam_face}`"),
-            );
+        // 1. Check semantic seam comments & `; TYPE:...` feature tags
+        if let Some(cm) = comment_part {
+            if let Some(ftype) = parse_feature_type_comment(cm) {
+                if ftype == ActiveFeatureType::ScarfSeam
+                    && active_feature != ActiveFeatureType::ScarfSeam
+                {
+                    rep.scarf_seams += 1;
+                }
+                active_feature = ftype;
+            }
+            if let Some(seam_face) = extract_seam_face_from_comment(cm)
+                && face_matches_protected(seam_face, &spec.protected_seam_faces)
+            {
+                rep.protected_seam_violations += 1;
+                push_err(
+                    &mut rep.errors,
+                    format!("line {line_no}: Z-seam placed on protected face `{seam_face}`"),
+                );
+            }
         }
 
         if code_part.is_empty() {
@@ -136,6 +164,20 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
                 continue;
             }
             "G0" | "G00" | "G1" | "G01" | "G2" | "G02" | "G3" | "G03" => {}
+            other if other.starts_with('T')
+                && other.len() >= 2
+                && other[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                if let Ok(tool_id) = other[1..].parse::<u32>() {
+                    if let Some(prev) = active_tool
+                        && prev != tool_id
+                    {
+                        rep.tool_swaps += 1;
+                    }
+                    active_tool = Some(tool_id);
+                }
+                continue;
+            }
             _ => continue,
         }
 
@@ -217,6 +259,17 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
         let is_cw = matches!(cmd.as_str(), "G2" | "G02");
 
         rep.total_moves += 1;
+        if is_extruding {
+            match active_feature {
+                ActiveFeatureType::ReinforcedWall | ActiveFeatureType::ReinforcedInfill => {
+                    rep.reinforced_moves += 1;
+                }
+                ActiveFeatureType::TreeSupport => {
+                    rep.tree_support_moves += 1;
+                }
+                ActiveFeatureType::ScarfSeam | ActiveFeatureType::Other => {}
+            }
+        }
 
         // 2. Bed bounds verification: [0, plate_x] x [0, plate_y] x [0, max_z]
         let out_of_bounds = |px: f64, py: f64, pz: f64| -> bool {
@@ -363,6 +416,24 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
         && rep.errors.is_empty();
 
     rep
+}
+
+fn parse_feature_type_comment(comment: &str) -> Option<ActiveFeatureType> {
+    let trimmed = comment.trim();
+    let rest = trimmed
+        .strip_prefix("TYPE:")
+        .or_else(|| trimmed.strip_prefix("type:"))?
+        .trim()
+        .to_ascii_uppercase();
+    let tag = rest.split_whitespace().next().unwrap_or("");
+    let ftype = match tag {
+        "REINFORCED-WALL" => ActiveFeatureType::ReinforcedWall,
+        "REINFORCED-INFILL" => ActiveFeatureType::ReinforcedInfill,
+        "TREE-SUPPORT" => ActiveFeatureType::TreeSupport,
+        "SCARF-SEAM" => ActiveFeatureType::ScarfSeam,
+        _ => ActiveFeatureType::Other,
+    };
+    Some(ftype)
 }
 
 fn extract_seam_face_from_comment(comment: &str) -> Option<&str> {

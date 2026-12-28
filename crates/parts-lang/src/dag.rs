@@ -515,6 +515,7 @@ fn hash_builtin_request(
         ModelKind::BearingBlock => h.write_str("bearing_block"),
         ModelKind::CableClip => h.write_str("cable_clip"),
         ModelKind::ElectronicsEnclosure => h.write_str("electronics_enclosure"),
+        ModelKind::GearedLatch => h.write_str("geared_latch"),
         ModelKind::Declarative => h.write_str("declarative"),
         ModelKind::External(p) => {
             h.write_str("external");

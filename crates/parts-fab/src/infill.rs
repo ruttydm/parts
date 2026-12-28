@@ -10,6 +10,153 @@ pub enum InfillPattern {
     Grid,
 }
 
+/// 2D build-plate cross-section of a 3D FEA `StressZone` sphere at the current slice height.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PlateStressCircle {
+    pub center_xy: [f32; 2],
+    pub radius_mm: f32,
+    pub stress_mpa: f32,
+}
+
+impl PlateStressCircle {
+    #[inline]
+    pub fn contains_point(&self, p: [f32; 2], margin: f32) -> bool {
+        let r = (self.radius_mm + margin).max(0.0);
+        let dx = p[0] - self.center_xy[0];
+        let dy = p[1] - self.center_xy[1];
+        dx * dx + dy * dy <= r * r
+    }
+}
+
+pub type Polyline2D = Vec<[f32; 2]>;
+
+/// Generate regular infill outside `stress_zones` plus `2×` denser reinforced infill strictly
+/// clipped inside `stress_zones`. Returns `(regular_infill, reinforced_infill)`.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_infill_polylines_with_stress_zones(
+    loops: &[SlicedLoop],
+    z_mm: f32,
+    pattern: InfillPattern,
+    density: f32,
+    nozzle_mm: f32,
+    wall_loops: usize,
+    layer_index: usize,
+    stress_zones: &[PlateStressCircle],
+) -> (Vec<Polyline2D>, Vec<Polyline2D>) {
+    if stress_zones.is_empty() {
+        return (
+            generate_infill_polylines(
+                loops,
+                z_mm,
+                pattern,
+                density,
+                nozzle_mm,
+                wall_loops,
+                layer_index,
+            ),
+            Vec::new(),
+        );
+    }
+
+    let base_lines = generate_infill_polylines(
+        loops,
+        z_mm,
+        pattern,
+        density,
+        nozzle_mm,
+        wall_loops,
+        layer_index,
+    );
+    let regular_outside = clip_polylines_by_zones(&base_lines, stress_zones, false);
+
+    // 2x denser infill inside FEA stress hotspots (clamped to printable max 90% density)
+    let dense_density = (density.max(0.15) * 2.0).clamp(0.30, 0.90);
+    let mut dense_lines = generate_infill_polylines(
+        loops,
+        z_mm,
+        pattern,
+        dense_density,
+        nozzle_mm,
+        wall_loops,
+        layer_index,
+    );
+    let mut reinforced_inside = clip_polylines_by_zones(&dense_lines, stress_zones, true);
+
+    // Fallback for narrow high-stress sections where standard wall inset left very tight cavity
+    if reinforced_inside.is_empty() && wall_loops > 1 {
+        dense_lines = generate_infill_polylines(
+            loops,
+            z_mm,
+            pattern,
+            dense_density,
+            nozzle_mm,
+            wall_loops.saturating_sub(1).max(1),
+            layer_index,
+        );
+        reinforced_inside = clip_polylines_by_zones(&dense_lines, stress_zones, true);
+    }
+
+    (regular_outside, reinforced_inside)
+}
+
+fn point_in_any_stress_zone(p: [f32; 2], zones: &[PlateStressCircle]) -> bool {
+    zones.iter().any(|z| z.contains_point(p, 0.0))
+}
+
+fn clip_polylines_by_zones(
+    lines: &[Vec<[f32; 2]>],
+    zones: &[PlateStressCircle],
+    keep_inside: bool,
+) -> Vec<Vec<[f32; 2]>> {
+    let mut out = Vec::new();
+    for line in lines {
+        if line.len() < 2 {
+            continue;
+        }
+        let mut cur: Vec<[f32; 2]> = Vec::new();
+        for seg in line.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if len < 1e-4 {
+                continue;
+            }
+            let steps = ((len / 0.5).ceil() as usize).clamp(1, 64);
+            for s in 0..steps {
+                let t0 = s as f32 / steps as f32;
+                let t1 = (s + 1) as f32 / steps as f32;
+                let p0 = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
+                let p1 = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
+                let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
+                let in_z = point_in_any_stress_zone(mid, zones);
+                if in_z == keep_inside {
+                    if cur.is_empty() {
+                        cur.push(p0);
+                    } else if let Some(&last) = cur.last()
+                        && (last[0] - p0[0]).hypot(last[1] - p0[1]) > 0.05
+                    {
+                        if cur.len() >= 2 {
+                            out.push(std::mem::take(&mut cur));
+                        } else {
+                            cur.clear();
+                        }
+                        cur.push(p0);
+                    }
+                    cur.push(p1);
+                } else if cur.len() >= 2 {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+            }
+        }
+        if cur.len() >= 2 {
+            out.push(cur);
+        }
+    }
+    out
+}
+
 /// Generate clipped continuous infill polylines strictly inside the solid cavity of `loops`
 /// (inset inward from outer walls & outward from hole walls by perimeter thickness).
 pub fn generate_infill_polylines(

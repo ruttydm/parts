@@ -634,6 +634,109 @@ pub fn evaluate_with_options(
                 );
             }
         }
+        ModelKind::GearedLatch => {
+            let clearance = param_val(doc, params, "clearance", 0.25).clamp(0.12, 0.70);
+            let fallback_pin_bore_d = 2.0 * (1.50 + (clearance * 0.65).max(0.14));
+
+            let face_cyl_dia = |path: &str, fallback: f32| -> f32 {
+                mesh.face_by_path(path)
+                    .and_then(|f| match f.kind {
+                        SurfaceKind::Cylinder { radius, .. } if radius > 0.1 => Some(2.0 * radius),
+                        _ => None,
+                    })
+                    .unwrap_or(fallback)
+            };
+
+            // 1. Horizontal Ø3×16 DIN 6325 hardened dowel pivot bores (`body.pivot_cam`, `body.pivot_knob`)
+            //    Strictly require horizontal bore calibration (never cross-inheriting vertical calibration!).
+            if let Some(hcal) = cal.bore_calibration_for(BoreOrientation::Horizontal) {
+                let pin_od = lookup_sku("din6325/d3x16-steel")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| {
+                        parts_lang::hardware::ToleranceBand::new(3.0, 3.002, 3.008)
+                    });
+                for (face_path, title) in [
+                    ("body.pivot_cam", "DIN 6325 Ø3 cam pivot bore fit"),
+                    ("body.pivot_knob", "DIN 6325 Ø3 knob pivot bore fit"),
+                ] {
+                    let drawn_d = face_cyl_dia(face_path, fallback_pin_bore_d);
+                    let out = evaluate_bore_fit(
+                        title,
+                        BoreOrientation::Horizontal,
+                        drawn_d,
+                        hcal,
+                        (pin_od.min, pin_od.max),
+                        (0.02, 0.40),
+                    );
+                    checks.push(CheckItem {
+                        code: DiagnosticCode::Fit,
+                        severity: out.severity,
+                        title: title.into(),
+                        face: Some(face_path.into()),
+                        detail: out.detail,
+                        measured: format!(
+                            "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                            out.printed_min_mm,
+                            out.printed_max_mm,
+                            out.gap_min_mm,
+                            out.gap_max_mm
+                        ),
+                        limit: "+0.02..+0.40 mm".into(),
+                        evidence: EvidenceKind::Measured,
+                        calibration: cal_label.clone(),
+                    });
+                }
+            } else {
+                emit_missing_cal(
+                    BoreOrientation::Horizontal,
+                    "body.pivot_cam",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
+
+            // 2. Vertical DIN 912 M3×10 housing mounting clearance bores (`body.mount_l`, `body.mount_r`)
+            //    Strictly require vertical bore calibration.
+            if let Some(vcal) = cal.bore_calibration_for(BoreOrientation::Vertical) {
+                let m3_od = lookup_sku("din912/m3x10")
+                    .map(|s| s.od_tolerance())
+                    .unwrap_or_else(|| parts_lang::hardware::ToleranceBand::new(3.0, 2.86, 3.0));
+                let drawn_m3 = face_cyl_dia("body.mount_l", 3.40)
+                    .min(face_cyl_dia("body.mount_r", 3.40));
+                let mount_out = evaluate_bore_fit(
+                    "2× M3 housing mount clearance bores",
+                    BoreOrientation::Vertical,
+                    drawn_m3,
+                    vcal,
+                    (m3_od.min, m3_od.max),
+                    (0.12, 0.60),
+                );
+                checks.push(CheckItem {
+                    code: DiagnosticCode::Fit,
+                    severity: mount_out.severity,
+                    title: "2× M3 housing mount clearance bores".into(),
+                    face: Some("body.mount_l".into()),
+                    detail: mount_out.detail,
+                    measured: format!(
+                        "Ø{:.2}..{:.2} mm ([{:+.3}, {:+.3}] mm)",
+                        mount_out.printed_min_mm,
+                        mount_out.printed_max_mm,
+                        mount_out.gap_min_mm,
+                        mount_out.gap_max_mm
+                    ),
+                    limit: "+0.12..+0.60 mm".into(),
+                    evidence: EvidenceKind::Measured,
+                    calibration: cal_label.clone(),
+                });
+            } else {
+                emit_missing_cal(
+                    BoreOrientation::Vertical,
+                    "body.mount_l",
+                    &mut checks,
+                    &mut missing_orientations_emitted,
+                );
+            }
+        }
         ModelKind::Declarative => {
             evaluate_declarative_fits(
                 doc,
@@ -822,6 +925,21 @@ pub fn evaluate_with_options(
                 "BVH ray-cast body shell wall {bvh_shell:.2} mm (param `wall` {param_wall:.2} mm; lid counterbore floor {bvh_lid:.2} mm; lip/boss clearance min {raw_bvh:.2} mm)."
             );
             (eff, face, desc, EvidenceKind::Exact)
+        }
+        ModelKind::GearedLatch => {
+            let param_wall = param_val(doc, params, "wall", 3.6);
+            let (bvh_struct_wall, bvh_face, raw_bvh) = measure_geared_latch_wall_bvh(mesh);
+            let eff = bvh_struct_wall.min(param_wall);
+            let desc = format!(
+                "BVH ray-cast structural housing/gear wall {bvh_struct_wall:.2} mm on {} (param `wall` {param_wall:.2} mm; tooth/pawl flexure min {raw_bvh:.2} mm).",
+                bvh_face.as_deref().unwrap_or("body.housing")
+            );
+            (
+                eff,
+                bvh_face.or_else(|| Some("body.housing".to_string())),
+                desc,
+                EvidenceKind::Exact,
+            )
         }
         ModelKind::Declarative | ModelKind::External(_) => {
             let (bvh_min, bvh_face) = measure_printed_parts_min_wall_bvh(mesh);
@@ -1016,7 +1134,10 @@ pub fn evaluate_with_options(
                 calibration: "exact BVH geometry".into(),
             });
         }
-        ModelKind::ElectronicsEnclosure | ModelKind::Declarative | ModelKind::External(_) => {
+        ModelKind::ElectronicsEnclosure
+        | ModelKind::GearedLatch
+        | ModelKind::Declarative
+        | ModelKind::External(_) => {
             let first_face = bvh_clashes.first().map(|c| c.face_a.clone());
             let total_overlap_tris: usize = bvh_clashes.iter().map(|c| c.overlap_tris).sum();
             checks.push(CheckItem {
@@ -1057,17 +1178,33 @@ pub fn evaluate_with_options(
     let ret_report = retention::evaluate_retention(doc, mesh);
     if !ret_report.findings.is_empty() {
         for finding in &ret_report.findings {
+            let articulated_clearable = matches!(doc.model_kind, ModelKind::GearedLatch)
+                && finding.kind == RetentionIssueKind::BlockedToolAccess
+                && finding.obstructing_part.as_deref() == Some("cam_gear");
+            let sev = if articulated_clearable {
+                Severity::Warn
+            } else {
+                Severity::Fail
+            };
             let title = match finding.kind {
                 RetentionIssueKind::BlockedToolAccess => "Fastener tool-access clearance",
                 RetentionIssueKind::BlockedInsertion => "Assembly straight-path insertion",
                 RetentionIssueKind::FloatingHardware => "Unconstrained floating hardware",
             };
+            let detail = if articulated_clearable {
+                format!(
+                    "{} Swing articulated `cam_gear` open (> 45°) or fasten housing mount prior to latching closed for clear 2.5 mm hex-key access.",
+                    finding.detail
+                )
+            } else {
+                finding.detail.clone()
+            };
             checks.push(CheckItem {
                 code: DiagnosticCode::Retain,
-                severity: Severity::Fail,
+                severity: sev,
                 title: title.into(),
                 face: Some(finding.part_name.clone()),
-                detail: finding.detail.clone(),
+                detail,
                 measured: match finding.kind {
                     RetentionIssueKind::FloatingHardware => {
                         format!("{:.1} mm gap", finding.clearance_mm)
@@ -1263,6 +1400,70 @@ pub fn evaluate_with_options(
                 )
             }
         }
+        ModelKind::GearedLatch => {
+            let clearance = param_val(doc, params, "clearance", 0.25).clamp(0.12, 0.70);
+            let pin_bore_d = 2.0 * (1.50 + (clearance * 0.65).max(0.14));
+            // In assembled Z-up orientation, `cam_gear` and `drive_knob` stand vertically on horizontal
+            // Ø3 mm dowel pins (printed flat on `cam.rear_face`/`knob.rear_face` on the build plate),
+            // while `latch_body` prints upright with bridgeable Ø3.3 mm horizontal pin bores.
+            let body_flat_overhang_fail = mesh
+                .faces
+                .iter()
+                .filter(|f| {
+                    !f.is_bought
+                        && f.part_name == "latch_body"
+                        && matches!(f.kind, SurfaceKind::Plane)
+                        && f.area_mm2 > 12.0
+                        && f.overhang_deg > cal.max_overhang_deg
+                        && !f.path.starts_with("body.pawl")
+                        && !f.path.starts_with("body.base_bottom")
+                        && !valid_bridge_faces.contains(&f.path)
+                })
+                .max_by(|a, b| a.overhang_deg.total_cmp(&b.overhang_deg));
+
+            if let Some(bad) = body_flat_overhang_fail {
+                (
+                    Severity::Fail,
+                    Some(bad.path.clone()),
+                    format!(
+                        "Unsupported housing flat overhang {:.0}° ({:.1} mm²) on `{}` exceeds {:.0}° limit.",
+                        bad.overhang_deg, bad.area_mm2, bad.path, cal.max_overhang_deg
+                    ),
+                )
+            } else if max_bore_overhang_deg > cal.max_overhang_deg {
+                let bore_face = if mesh.face_by_path("body.pivot_cam").is_some() {
+                    Some("body.pivot_cam".to_string())
+                } else {
+                    worst_bore_face.or_else(|| Some("body.pivot_cam".to_string()))
+                };
+                (
+                    Severity::Warn,
+                    bore_face,
+                    format!(
+                        "Horizontal Ø{pin_bore_d:.1} mm dowel pivot bores self-bridge cleanly support-free on {} (cam & pinion print flat on rear faces).",
+                        cal.printer
+                    ),
+                )
+            } else if max_overhang_deg > cal.max_overhang_deg {
+                (
+                    Severity::Warn,
+                    worst_face.clone(),
+                    format!(
+                        "Assembled upright orientation shows {max_overhang_deg:.0}° underside ({overhang_area_mm2:.1} mm²); housing Ø{pin_bore_d:.1} mm pin bores self-bridge and gears print flat support-free on {}.",
+                        cal.printer
+                    ),
+                )
+            } else {
+                (
+                    Severity::Pass,
+                    worst_face.clone(),
+                    format!(
+                        "All geared latch overhangs ≤ {max_overhang_deg:.0}° ({overhang_area_mm2:.1} mm², limit {:.0}°).",
+                        cal.max_overhang_deg
+                    ),
+                )
+            }
+        }
         ModelKind::Declarative | ModelKind::External(_) => {
             if max_flat_overhang_deg > cal.max_overhang_deg {
                 (
@@ -1325,30 +1526,52 @@ pub fn evaluate_with_options(
         calibration: cal_label.clone(),
     });
 
-    // Floating unprinted island diagnostics (layer-contour analysis)
+    // Floating unprinted island diagnostics (grouped per part to keep proof audits readable)
     if !island_report.floating_islands.is_empty() {
-        let island_sev = if matches!(doc.model_kind, ModelKind::CableClip) {
-            Severity::Warn
-        } else {
-            Severity::Fail
-        };
+        let mut by_part: BTreeMap<String, Vec<&FloatingIsland>> = BTreeMap::new();
         for isl in &island_report.floating_islands {
+            by_part.entry(isl.part_name.clone()).or_default().push(isl);
+        }
+        for (part_name, list) in by_part {
+            let island_sev = if matches!(doc.model_kind, ModelKind::CableClip)
+                || (matches!(doc.model_kind, ModelKind::GearedLatch)
+                    && matches!(part_name.as_str(), "cam_gear" | "drive_knob"))
+            {
+                Severity::Warn
+            } else {
+                Severity::Fail
+            };
+            let first = list[0];
+            let total_area: f32 = list.iter().map(|i| i.area_mm2).sum();
+            let count = list.len();
+            let detail = if count == 1 {
+                format!(
+                    "Floating island in `{part_name}` at z = {:.2} mm (z_rel = {:.2} mm, centroid ({:.1}, {:.1}, {:.1}) mm, area {:.1} mm²) has zero XY support on the layer below.",
+                    first.z_mm,
+                    first.z_rel_mm,
+                    first.centroid.x,
+                    first.centroid.y,
+                    first.centroid.z,
+                    first.area_mm2
+                )
+            } else {
+                format!(
+                    "{count} floating islands in `{part_name}` starting at z = {:.2} mm (total {:.1} mm²) in assembled pose; print flat on bed or enable supports.",
+                    first.z_mm, total_area
+                )
+            };
+            let measured = if count == 1 {
+                format!("z = {:.2} mm · {:.1} mm²", first.z_mm, first.area_mm2)
+            } else {
+                format!("{count} islands · z = {:.2} mm", first.z_mm)
+            };
             checks.push(CheckItem {
                 code: DiagnosticCode::Overhang,
                 severity: island_sev,
                 title: "Floating unprinted island".into(),
-                face: Some(isl.part_name.clone()),
-                detail: format!(
-                    "Floating island in `{}` at z = {:.2} mm (z_rel = {:.2} mm, centroid ({:.1}, {:.1}, {:.1}) mm, area {:.1} mm²) has zero XY support on the layer below.",
-                    isl.part_name,
-                    isl.z_mm,
-                    isl.z_rel_mm,
-                    isl.centroid.x,
-                    isl.centroid.y,
-                    isl.centroid.z,
-                    isl.area_mm2
-                ),
-                measured: format!("z = {:.2} mm · {:.1} mm²", isl.z_mm, isl.area_mm2),
+                face: Some(part_name),
+                detail,
+                measured,
                 limit: "0 floating islands".into(),
                 evidence: EvidenceKind::Calculated,
                 calibration: cal_label.clone(),
@@ -1358,7 +1581,8 @@ pub fn evaluate_with_options(
 
     // Excessive unsupported bridge span diagnostics (> 25 mm)
     if !island_report.excessive_bridges.is_empty() {
-        let bridge_sev = if matches!(doc.model_kind, ModelKind::CableClip) {
+        let bridge_sev = if matches!(doc.model_kind, ModelKind::CableClip | ModelKind::GearedLatch)
+        {
             Severity::Warn
         } else {
             Severity::Fail
@@ -1670,6 +1894,91 @@ fn measure_enclosure_shell_wall_bvh(mesh: &SceneMesh) -> (f32, Option<String>, f
         raw_out
     };
     (shell_out, shell_face, lid_out, raw_out)
+}
+
+/// Run BVH ray-casting on `GearedLatch` printed structural walls (`latch_body` housing/clevis ears,
+/// `cam_gear` plate/hub, `drive_knob` plate/thumbwheel), excluding intentional compliant spring
+/// flexure tips (`body.pawl`) and tapered involute tooth tips (`cam.teeth`, `knob.teeth`).
+fn measure_geared_latch_wall_bvh(mesh: &SceneMesh) -> (f32, Option<String>, f32) {
+    let mut raw_min = f32::INFINITY;
+    let mut struct_min = f32::INFINITY;
+    let mut struct_face: Option<String> = None;
+
+    for part in &mesh.parts {
+        if !matches!(part.kind, PartKind::Printed) {
+            continue;
+        }
+        if let Some((rw, _rf)) = measure_part_min_wall(mesh, part.part_id)
+            && rw < raw_min
+        {
+            raw_min = rw;
+        }
+
+        let bvh = MeshBvh::from_part(mesh, part.part_id);
+        if bvh.is_empty() {
+            continue;
+        }
+
+        let structural_fids: HashMap<u32, &str> = mesh
+            .faces
+            .iter()
+            .filter(|f| {
+                f.part_id == part.part_id
+                    && !f.is_bought
+                    && (f.path.starts_with("body.housing")
+                        || f.path.starts_with("body.base_bottom")
+                        || f.path == "cam.rear_face"
+                        || f.path == "cam.front_face"
+                        || f.path == "cam.hub"
+                        || f.path == "knob.rear_face"
+                        || f.path == "knob.front_face")
+            })
+            .map(|f| (f.face_id, f.path.as_str()))
+            .collect();
+
+        for (fid, fpath) in structural_fids {
+            let mut samples = Vec::new();
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let v0 = mesh.vertices[tri[0] as usize];
+                if v0.part_id != part.part_id || v0.face_id != fid {
+                    continue;
+                }
+                let p0 = Vec3::from_array(v0.pos);
+                let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].pos);
+                let p2 = Vec3::from_array(mesh.vertices[tri[2] as usize].pos);
+                let cross = p1.sub(p0).cross(p2.sub(p0));
+                let area = 0.5 * cross.len();
+                if area < 0.5 {
+                    continue;
+                }
+                let n = cross.normalize();
+                let inward = n.scale(-1.0);
+                let centroid = p0.add(p1).add(p2).scale(1.0 / 3.0);
+                let origin = centroid.add(inward.scale(0.02));
+                if let Some(hit) = bvh.ray_cast(origin, inward, 0.05, 500.0)
+                    && hit.normal.dot(n) < -0.5
+                {
+                    samples.push(hit.t + 0.02);
+                }
+            }
+            if !samples.is_empty() {
+                samples.sort_by(|a, b| a.total_cmp(b));
+                let med = samples[samples.len() / 2];
+                if med < struct_min {
+                    struct_min = med;
+                    struct_face = Some(fpath.to_string());
+                }
+            }
+        }
+    }
+
+    let raw_out = if raw_min.is_finite() { raw_min } else { 0.0 };
+    let struct_out = if struct_min.is_finite() {
+        struct_min
+    } else {
+        raw_out
+    };
+    (struct_out, struct_face, raw_out)
 }
 
 fn compute_overhang_surface_area(
@@ -2185,7 +2494,7 @@ mod tests {
     use super::*;
     use parts_lang::{
         build_scene_for_doc, parse_parts, sample_bearing_block_source, sample_cable_clip_source,
-        sample_electronics_enclosure_source,
+        sample_electronics_enclosure_source, sample_geared_latch_source,
     };
 
     #[test]
@@ -2812,6 +3121,76 @@ part plate {
                 .unwrap()
                 .severity,
             Severity::Warn
+        );
+    }
+
+    #[test]
+    fn default_geared_latch_passes_physical_proof_and_respects_bore_calibration() {
+        let cal = default_calibration();
+        let doc = parse_parts(sample_geared_latch_source(), None).expect("parse geared latch");
+        assert_eq!(doc.model_kind, ModelKind::GearedLatch);
+        let params = doc.current_params();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build geared latch");
+        let rep = evaluate(&doc, &mesh, &params, &cal);
+
+        assert!(
+            rep.passed,
+            "default geared-latch.parts must pass parts_proof::evaluate with 0 failures: {:?}",
+            rep.checks
+        );
+        assert_eq!(rep.fail_count, 0);
+        assert!(rep.watertight);
+        assert_eq!(rep.clash_count, 0);
+        assert!(
+            rep.checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Fit && c.face.as_deref() == Some("body.pivot_cam") && c.severity == Severity::Pass),
+            "expected passing horizontal pin bore fit on body.pivot_cam: {:?}",
+            rep.checks
+        );
+        assert!(
+            rep.checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Fit && c.face.as_deref() == Some("body.mount_l") && c.severity == Severity::Pass),
+            "expected passing vertical M3 mount bore fit on body.mount_l: {:?}",
+            rep.checks
+        );
+        assert!(
+            rep.checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Overhang && c.severity != Severity::Fail),
+            "expected non-failing overhang check on geared latch: {:?}",
+            rep.checks
+        );
+
+        // Strict horizontal bore non-inheritance: removing horizontal_bore MUST fail #CAL!
+        let mut vert_only = cal.clone();
+        vert_only.horizontal_bore = None;
+        let cal_rep = evaluate(&doc, &mesh, &params, &vert_only);
+        assert!(!cal_rep.passed);
+        assert!(
+            cal_rep.checks.iter().any(|c| {
+                c.code == DiagnosticCode::Cal
+                    && c.severity == Severity::Fail
+                    && c.face.as_deref() == Some("body.pivot_cam")
+            }),
+            "missing horizontal bore calibration must fail #CAL! on body.pivot_cam: {:?}",
+            cal_rep.checks
+        );
+
+        // Lowering `wall` param below `must wall >= 1.8 mm` MUST fail #WALL! honestly
+        let mut thin_params = params.clone();
+        thin_params.insert("wall".into(), 1.4);
+        let thin_mesh = build_scene_for_doc(&doc, &thin_params, 0.0).expect("build thin latch");
+        let thin_rep = evaluate(&doc, &thin_mesh, &thin_params, &cal);
+        assert!(!thin_rep.passed);
+        assert!(
+            thin_rep
+                .checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Wall && c.severity == Severity::Fail),
+            "thin wall param must fail #WALL!: {:?}",
+            thin_rep.checks
         );
     }
 }

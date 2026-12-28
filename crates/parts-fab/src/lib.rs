@@ -3,21 +3,34 @@
 pub mod bom;
 pub mod dispatch;
 pub mod gcode;
+pub mod guide;
 pub mod infill;
 pub mod oracle;
+pub mod orient;
 pub mod plate;
 pub mod provider;
+pub mod purge;
 pub mod slicer;
 pub mod toolpath;
+pub mod tree_support;
 
 pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
 pub use dispatch::{
     DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
     dispatch_gcode,
 };
-pub use gcode::{PrinterFlavor, SliceOptions, SlicedBuild, slice_layer_preview, slice_model};
-pub use infill::InfillPattern;
+pub use gcode::{
+    PrinterFlavor, SeamStyle, SliceOptions, SlicedBuild, SupportStyle, slice_layer_preview,
+    slice_model,
+};
+pub use guide::{
+    AssemblyGuide, GuideStep, build_assembly_guide, export_guide_markdown, export_guide_pdf,
+};
+pub use infill::{InfillPattern, PlateStressCircle};
 pub use oracle::{GcodeOracleReport, GcodeOracleSpec, verify_gcode};
+pub use orient::{
+    BuildOrientation, OrientationCandidate, OrientationRecommendation, recommend_orientation,
+};
 pub use plate::{
     BedExclusionZone, DEFAULT_MAX_Z_MM, DEFAULT_PLATE_MM, PART_SPACING_MM, PlateLayout,
     PlatePlacement, default_bambu_p1s_exclusions, nest_printed_parts,
@@ -26,11 +39,16 @@ pub use provider::{
     BuildBundleManifest, PROVIDER_SCHEMA, ProviderConfig, export_build_bundle,
     generate_parts_lock, parse_providers_toml,
 };
+pub use purge::{
+    FLUSH_WASTE_PER_SWAP_G, PURGE_TOWER_SIZE_MM, PurgeReport, assign_part_tools,
+    detect_tool_count, place_purge_tower,
+};
 pub use slicer::{AnalyticArcCircle, SlicedLoop, SlicedPartLayer, SlicedSegment};
 pub use toolpath::{
     LayerToolpath, SeamMarker, ToolpathKind, ToolpathMove, face_matches_protected,
     parse_seam_directives,
 };
+pub use tree_support::{TreeBranchNode, TreeSupportPlan, generate_tree_supports};
 
 use parts_geom::{Aabb, PartKind, SceneMesh, Vec3};
 use parts_lang::PartDoc;
@@ -949,5 +967,393 @@ enabled = true
                 "Arachne variable width {w:.3} mm out of [0.30..0.68] range"
             );
         }
+    }
+
+    #[test]
+    fn fea_auto_orientation_recommends_side_rotation_for_high_z_tension_bracket() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        // Feed a severe Z-delamination tensile hotspot on the upright bearing tower
+        let housing_center = mesh
+            .parts
+            .iter()
+            .find(|p| matches!(p.kind, PartKind::Printed))
+            .map(|p| p.bounds.center())
+            .unwrap_or(Vec3::new(0.0, 0.0, 20.0));
+        let stress_zones = vec![parts_geom::StressZone {
+            center: housing_center,
+            radius_mm: 9.0,
+            stress_mpa: 28.5,
+            z_tension_ratio: 0.90,
+            face_path: Some("housing.seat".into()),
+        }];
+
+        let rec = recommend_orientation(&mesh, &stress_zones);
+        assert_eq!(rec.candidates.len(), 6);
+        assert_eq!(rec.current.orientation, BuildOrientation::UprightPosZ);
+        assert!(
+            rec.should_reorient,
+            "high Z-tension hotspot should trigger reorientation: {}",
+            rec.summary
+        );
+        assert!(
+            matches!(
+                rec.recommended.orientation,
+                BuildOrientation::SidePosX
+                    | BuildOrientation::SideNegX
+                    | BuildOrientation::SidePosY
+                    | BuildOrientation::SideNegY
+            ),
+            "expected a side orientation to align tension with XY layers, got {:?}",
+            rec.recommended.orientation
+        );
+        assert!(
+            rec.recommended.z_strength_score > rec.current.z_strength_score + 0.30,
+            "side orientation z_strength_score ({:.3}) should significantly beat upright ({:.3})",
+            rec.recommended.z_strength_score,
+            rec.current.z_strength_score
+        );
+        assert!(
+            rec.summary.contains("interlayer strength"),
+            "summary should explain FEA interlayer strength gain: {}",
+            rec.summary
+        );
+    }
+
+    #[test]
+    fn fea_local_stress_zone_reinforcement_boosts_walls_and_infill_cleanly() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let housing = mesh
+            .parts
+            .iter()
+            .find(|p| matches!(p.kind, PartKind::Printed))
+            .expect("printed housing");
+        let b = housing.bounds;
+        // Place hotspot in the thick base flange & lower tower region (z ~ 4 mm)
+        let zone_center = Vec3::new(
+            (b.min.x + b.max.x) * 0.5,
+            (b.min.y + b.max.y) * 0.5,
+            b.min.z + 4.0,
+        );
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.layer_height_mm = 0.40; // fast full-build test
+        opts.infill_pattern = InfillPattern::Grid;
+        opts.infill_density = 0.20;
+        opts.supports = false;
+        opts.stress_zones = vec![parts_geom::StressZone {
+            center: zone_center,
+            radius_mm: 12.0,
+            stress_mpa: 24.0,
+            z_tension_ratio: 0.75,
+            face_path: Some("housing.seat".into()),
+        }];
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "reinforced build failed G-code oracle: {:?}",
+            build.oracle.errors
+        );
+        assert!(
+            build.total_reinforced_moves > 0,
+            "expected > 0 reinforced moves inside stress zone"
+        );
+        assert!(
+            build.gcode.contains("; TYPE:REINFORCED-WALL"),
+            "expected `; TYPE:REINFORCED-WALL` in G-code"
+        );
+        assert!(
+            build.gcode.contains("; TYPE:REINFORCED-INFILL"),
+            "expected `; TYPE:REINFORCED-INFILL` in G-code"
+        );
+        assert!(
+            build.oracle.reinforced_moves > 0,
+            "oracle should count reinforced moves, got {}",
+            build.oracle.reinforced_moves
+        );
+    }
+
+    #[test]
+    fn organic_tree_supports_emit_clean_branches_and_live_preview_supports() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.layer_height_mm = 0.40;
+        opts.supports = true;
+        opts.support_style = SupportStyle::Tree;
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "tree-support build failed oracle: {:?}",
+            build.oracle.errors
+        );
+        assert_eq!(build.oracle.exclusion_zone_violations, 0);
+        assert_eq!(build.oracle.bed_bounds_violations, 0);
+        assert!(
+            build.tree_branch_count > 0,
+            "expected at least 1 tree branch on overhanging bearing bore"
+        );
+        assert!(
+            build.gcode.contains("; TYPE:TREE-SUPPORT"),
+            "expected `; TYPE:TREE-SUPPORT` in G-code"
+        );
+        assert!(
+            build.oracle.tree_support_moves > 0,
+            "oracle should count tree_support_moves, got {}",
+            build.oracle.tree_support_moves
+        );
+
+        // Bonus verification: `slice_layer_preview` renders live Grid AND Tree supports when `opts.supports == true`!
+        for style in [SupportStyle::Grid, SupportStyle::Tree] {
+            let mut popts = opts.clone();
+            popts.support_style = style;
+            let (preview, _plate, oracle) = slice_layer_preview(&doc, &mesh, 0.55, &popts);
+            assert!(
+                oracle.passed,
+                "preview oracle failed for {style:?}: {:?}",
+                oracle.errors
+            );
+            let sup_moves = preview
+                .moves
+                .iter()
+                .filter(|m| m.kind == ToolpathKind::Support)
+                .count();
+            assert!(
+                sup_moves > 0,
+                "slice_layer_preview with supports=true ({style:?}) should render support moves"
+            );
+            if style == SupportStyle::Tree {
+                assert!(preview.tree_support_moves > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn scarf_joint_seams_ramp_smoothly_and_obey_protected_faces() {
+        let doc = parse_parts(sample_bearing_block_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.layer_height_mm = 0.40;
+        opts.supports = false;
+        opts.seam_style = SeamStyle::Scarf;
+        opts.scarf_length_mm = 8.0;
+        opts.protected_seam_faces = vec!["housing.front".into()];
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "scarf-seam build failed oracle: {:?}",
+            build.oracle.errors
+        );
+        assert_eq!(build.oracle.protected_seam_violations, 0);
+        assert_eq!(build.oracle.flow_violations, 0);
+        assert_eq!(build.oracle.bed_bounds_violations, 0);
+        assert!(
+            build.gcode.contains("; TYPE:SCARF-SEAM"),
+            "expected `; TYPE:SCARF-SEAM` in G-code"
+        );
+        assert!(
+            build.oracle.scarf_seams > 20,
+            "expected scarf seams across outer perimeters, got {}",
+            build.oracle.scarf_seams
+        );
+        // Verify Z-ramped G1 moves were emitted inside scarf blocks
+        assert!(
+            build
+                .layers
+                .iter()
+                .flat_map(|l| l.moves.iter())
+                .any(|m| m.scarf && m.z_override_mm.is_some()),
+            "scarf moves should carry ramped z_override_mm"
+        );
+    }
+
+    #[test]
+    fn multi_material_purge_tower_clears_parts_and_accounts_swap_waste() {
+        let doc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+
+        let mut opts = SliceOptions::for_doc(&doc);
+        opts.layer_height_mm = 0.40;
+        opts.supports = false;
+        opts.multi_material_colors = 2;
+
+        let build = slice_model(&doc, &mesh, &opts);
+        assert!(
+            build.oracle.passed,
+            "multi-material build failed oracle: {:?}",
+            build.oracle.errors
+        );
+        assert_eq!(build.oracle.bed_bounds_violations, 0);
+        assert_eq!(build.oracle.exclusion_zone_violations, 0);
+        assert!(build.purge.tool_count >= 2);
+        assert!(
+            build.purge.tool_swaps > 0,
+            "expected tool swaps > 0 on multi-material build"
+        );
+        assert_eq!(build.purge.tool_swaps, build.oracle.tool_swaps);
+        assert!(build.purge.prime_tower_g > 0.0);
+        assert!(build.purge.flush_waste_g > 0.0);
+        assert!(build.purge.total_purge_g > 0.5);
+        assert!(build.gcode.contains("T0"));
+        assert!(build.gcode.contains("T1"));
+        assert!(build.gcode.contains("; TYPE:PRIME-TOWER"));
+
+        // Verify placed 24x24 mm tower clears every placed part and every bed exclusion zone
+        let tb = build
+            .purge
+            .tower_bounds_xy
+            .expect("multi-material build must place a purge tower");
+        assert!((tb[2] - tb[0] - PURGE_TOWER_SIZE_MM).abs() < 1e-3);
+        assert!((tb[3] - tb[1] - PURGE_TOWER_SIZE_MM).abs() < 1e-3);
+        for ez in &opts.exclusion_zones {
+            assert!(
+                !ez.intersects_aabb([tb[0], tb[1]], [tb[2], tb[3]], 0.0),
+                "purge tower {tb:?} overlaps exclusion zone `{}`",
+                ez.name
+            );
+        }
+        for pl in &build.plates[0].placements {
+            let b = pl.bounds_xy;
+            let overlaps = tb[2] > b[0] && tb[0] < b[2] && tb[3] > b[1] && tb[1] < b[3];
+            assert!(
+                !overlaps,
+                "purge tower {tb:?} overlaps placed part `{}` {b:?}",
+                pl.part_name
+            );
+        }
+    }
+
+    #[test]
+    fn assembly_guide_and_pure_rust_a4_vector_pdf_export_valid_multi_page_pdf() {
+        let doc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
+        let fab = plan_build(&doc, &mesh, 0.50);
+        let orient = recommend_orientation(&mesh, &[]);
+
+        let guide = build_assembly_guide(&doc, &mesh, &fab, Some(&orient));
+        assert_eq!(guide.model_title, doc.title);
+        assert!(guide.steps.len() >= 4, "expected >= 4 assembly steps, got {}", guide.steps.len());
+        assert!(!guide.bom.is_empty());
+        assert!(
+            guide
+                .steps
+                .iter()
+                .any(|s| s.hardware_sku.as_deref() == Some("ruthex/rx-m3x5.7")),
+            "expected Ruthex heat-set insert step in guide"
+        );
+        assert!(
+            guide
+                .steps
+                .iter()
+                .any(|s| s.target_face.as_deref() == Some("body.boss[0]")),
+            "expected target face `body.boss[0]` from must fit rule"
+        );
+
+        let md = export_guide_markdown(&guide);
+        assert!(md.contains("# Assembly Guide"));
+        assert!(md.contains(&doc.title));
+        assert!(md.contains("## Bill of Materials"));
+        assert!(md.contains("### Step 1:"));
+
+        let pdf = export_guide_pdf(&guide, &mesh);
+        assert!(
+            pdf.starts_with(b"%PDF-1.4\n"),
+            "PDF must start with %PDF-1.4 header"
+        );
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(
+            pdf_text.trim_end().ends_with("%%EOF"),
+            "PDF must end with %%EOF"
+        );
+        assert!(pdf_text.contains("\nxref\n"), "PDF must contain xref table");
+        assert!(pdf_text.contains("\ntrailer\n"), "PDF must contain trailer");
+        assert!(pdf_text.contains("\nstartxref\n"), "PDF must contain startxref");
+        assert!(
+            pdf_text.contains("/MediaBox [0 0 595 842]"),
+            "PDF pages must use A4 595x842 pt MediaBox"
+        );
+        assert!(
+            pdf_text.contains("/Count 2") || pdf_text.contains("/Count 3"),
+            "PDF must contain multiple pages"
+        );
+        assert!(
+            pdf_text.contains(&doc.title),
+            "PDF must embed model title `{}`",
+            doc.title
+        );
+        assert!(
+            pdf_text.contains("BILL OF MATERIALS"),
+            "PDF must include formatted BOM section"
+        );
+        assert!(
+            pdf_text.contains("ruthex/rx-m3x5.7"),
+            "PDF must embed hardware SKU callouts"
+        );
+        assert!(
+            pdf_text.contains("STEP 01"),
+            "PDF must include numbered step cards"
+        );
+
+        // Strict PDF 1.4 structural xref byte-offset verification!
+        let startxref_pos = pdf_text
+            .rfind("startxref\n")
+            .expect("PDF must contain startxref");
+        let xref_offset: usize = pdf_text[startxref_pos + "startxref\n".len()..]
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .expect("startxref offset must be a valid integer");
+        assert!(
+            pdf[xref_offset..].starts_with(b"xref\n"),
+            "startxref byte offset {xref_offset} must point directly to `xref\\n`"
+        );
+        let xref_section = std::str::from_utf8(&pdf[xref_offset..startxref_pos]).unwrap();
+        let mut obj_id = 1usize;
+        for line in xref_section.lines().skip(3) {
+            if line.starts_with("trailer") {
+                break;
+            }
+            let off: usize = line
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .expect("xref offset integer");
+            let expected_hdr = format!("{obj_id} 0 obj\n");
+            assert!(
+                pdf[off..].starts_with(expected_hdr.as_bytes()),
+                "xref entry for object {obj_id} offset {off} does not point to `{expected_hdr:?}`"
+            );
+            obj_id += 1;
+        }
+        assert!(obj_id >= 9, "expected >= 8 PDF objects (catalog, pages, 3 fonts, >=2 pages)");
+
+        // Verify explicit `build { step "..." }` parsing path as well
+        let custom_src = format!(
+            "{}\nbuild {{\n    step \"Press brass inserts into corners\" parts: body tool: \"Soldering iron\" face: body.boss[0]\n    step \"Attach lid with M3 screws\" parts: lid sku: \"din912/m3x10\" tool: \"2.5 mm hex key\"\n}}\n",
+            sample_electronics_enclosure_source()
+        );
+        let custom_doc = parse_parts(&custom_src, None).expect("parse custom build steps");
+        let custom_guide = build_assembly_guide(&custom_doc, &mesh, &fab, None);
+        assert_eq!(custom_guide.steps.len(), 2);
+        assert_eq!(custom_guide.steps[0].title, "Press brass inserts into corners");
+        assert_eq!(
+            custom_guide.steps[0].target_face.as_deref(),
+            Some("body.boss[0]")
+        );
+        assert_eq!(
+            custom_guide.steps[1].hardware_sku.as_deref(),
+            Some("din912/m3x10")
+        );
     }
 }

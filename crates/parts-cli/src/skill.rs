@@ -39,7 +39,7 @@ part housing {
   # 2D profiles (+, -, &) piped via |>
   profile = rect(56 mm, 24 mm) + circle(28 mm) - slot(12 mm, 5 mm) |> round(1.5 mm)
 
-  # 3D ops: extrude, revolve, box, cylinder, shell, bore, pocket, chamfer, fillet, pattern
+  # 3D ops: extrude, revolve, box, cylinder, shell, bore, pocket, chamfer, fillet, pattern, gear, draft, thread, loft
   solid = extrude(profile, 18 mm)
     |> pocket(rect(16 mm, 10 mm), depth: 4 mm) as recess
     |> shell(wall, open: solid.bottom)
@@ -80,8 +80,11 @@ parts build model.parts --format step|3mf|stl -o out.step        # 6. Export STE
 parts calibrate generate|record|show [-o cal.toml]               # 7. Coupon & dated cal TOML
 parts check model.parts --cal cal.toml --require-exact --json    # 8. Calibrated & exact check
 parts slice model.parts [--infill gyroid|grid] [--cal cal.toml] -o out.gcode  # 9. Native G-code
-parts bom|bundle|dispatch|packs <file>                           # 10. BOM, bundle, LAN, SKUs
-parts mcp # Stdio MCP: parts_check (cal), parts_inspect, parts_render, parts_diff, parts_notes
+parts slice model.parts --support-style tree --seam-style scarf --reinforce-fea --auto-orient # 10. FEA/tree/scarf
+parts try model.parts --test all --fea [--orientation compare] [-o fea.png] # 11. XPBD + H8 FEA
+parts guide model.parts --format pdf|md -o guide.pdf             # 12. PDF/MD assembly guide
+parts bom|bundle|dispatch|packs <file>                           # 13. BOM, bundle, LAN, SKUs
+parts mcp # MCP: parts_check, parts_inspect, parts_render (fea), parts_diff, parts_notes, parts_try
 ```
 
 ## Example (`bracket.parts`)

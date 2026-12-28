@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod advanced_ops;
+pub mod boolean3d;
 pub mod brep;
 mod builder;
 pub mod bvh;
@@ -8,6 +10,14 @@ mod models;
 pub mod ops;
 pub mod profile2d;
 pub mod step_ap214;
+
+pub use advanced_ops::{
+    LoftSection, ThreadSpec, draft_extrude, fillet_edges, fillet_top_bottom_edges, helical_thread,
+    involute_gear_2d, loft, shell_solid, sweep_helix, variable_fillet, variable_fillet_extrude,
+};
+pub use boolean3d::{
+    BooleanOp, boolean_intersect, boolean_op, boolean_scene_meshes, boolean_subtract, boolean_union,
+};
 
 pub use brep::{
     AnalyticSurface, BRepAssembly, BRepEdge, BRepFace, BRepSolid, BRepVertex, CoEdge, EdgeCurve,
@@ -365,6 +375,26 @@ pub struct PickHit {
     pub distance: f32,
 }
 
+/// Localized high-stress zone computed by `parts-sim` orthotropic FEA and consumed by
+/// `parts-fab` for local wall/infill reinforcement and strength-optimal auto-orientation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StressZone {
+    pub center: Vec3,
+    pub radius_mm: f32,
+    pub stress_mpa: f32,
+    /// Ratio of tensile stress aligned with the print Z-axis (`0.0..1.0`).
+    pub z_tension_ratio: f32,
+    pub face_path: Option<String>,
+}
+
+/// Per-vertex normalized stress field (`0.0..1.0`) and discrete hotspot zones produced by FEA.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StressField {
+    pub vertex_stress_01: Vec<f32>,
+    pub peak_mpa: f32,
+    pub zones: Vec<StressZone>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SceneMesh {
     pub name: String,
@@ -554,6 +584,22 @@ pub fn build_electronics_enclosure_brep(
     baseline: Option<&BTreeMap<String, f32>>,
 ) -> Vec<BRepSolid> {
     models::build_electronics_enclosure_brep(params, baseline)
+}
+
+pub fn build_geared_latch(
+    params: &BTreeMap<String, f32>,
+    latch_angle_deg: f32,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> SceneMesh {
+    models::build_geared_latch(params, latch_angle_deg, baseline)
+}
+
+pub fn build_geared_latch_brep(
+    params: &BTreeMap<String, f32>,
+    latch_angle_deg: f32,
+    baseline: Option<&BTreeMap<String, f32>>,
+) -> Vec<BRepSolid> {
+    models::build_geared_latch_brep(params, latch_angle_deg, baseline)
 }
 
 pub fn load_external_cad(path: &Path) -> Result<SceneMesh, String> {
@@ -1072,6 +1118,99 @@ END-ISO-10303-21;
         assert!(
             reimported.watertight,
             "reimported analytic STEP enclosure must remain watertight"
+        );
+    }
+
+    #[test]
+    fn geared_latch_is_watertight_articulates_clash_free_and_exports_step() {
+        let params = BTreeMap::new();
+        let closed_solids = build_geared_latch_brep(&params, 0.0, None);
+        assert_eq!(closed_solids.len(), 7);
+        for s in &closed_solids {
+            let rep = s.validate_topology();
+            assert!(
+                rep.valid && rep.watertight,
+                "geared latch solid '{}' invalid: {:?}",
+                s.name,
+                rep.errors
+            );
+        }
+
+        let closed = build_geared_latch(&params, 0.0, None);
+        assert_eq!(closed.parts.len(), 7);
+        assert!(closed.watertight, "geared latch assembly must be watertight");
+        assert!(
+            closed.parts[0].bounds.min.z.abs() < 1e-3,
+            "latch_body must sit on Z = 0, got {}",
+            closed.parts[0].bounds.min.z
+        );
+        for p in &closed.parts {
+            assert!(
+                p.bounds.min.z >= -1e-3,
+                "part '{}' extends below Z=0: {}",
+                p.name,
+                p.bounds.min.z
+            );
+        }
+
+        // Verify all required semantic faces exist
+        for path in [
+            "body.pawl",
+            "cam.hook",
+            "cam.teeth",
+            "cam.pivot_bore",
+            "knob.teeth",
+            "knob.grip",
+            "knob.pivot_bore",
+            "pin_cam.shaft",
+            "pin_knob.shaft",
+            "screw_l.head",
+            "screw_r.head",
+        ] {
+            assert!(
+                closed.face_by_path(path).is_some(),
+                "missing geared latch face '{path}'"
+            );
+        }
+
+        // Zero BVH volumetric interference across the entire actuation stroke 0° -> 95°!
+        for ang in [0.0f32, 30.0, 60.0, 95.0] {
+            let m = build_geared_latch(&params, ang, None);
+            assert!(m.watertight, "geared latch at {ang}° must be watertight");
+            let clashes = check_part_interference(&m);
+            assert!(
+                clashes.is_empty(),
+                "geared latch at {ang}° should have 0 clashes, found: {clashes:?}"
+            );
+        }
+
+        // Verify cam hook rises significantly in +Z when opening 0° -> 95° AND drive_knob rotates
+        let open = build_geared_latch(&params, 95.0, None);
+        let hook_closed = closed.face_by_path("cam.hook").unwrap().centroid;
+        let hook_open = open.face_by_path("cam.hook").unwrap().centroid;
+        assert!(
+            hook_open.z > hook_closed.z + 4.0,
+            "cam.hook should swing upward from locked ({}) to open ({})",
+            hook_closed.z,
+            hook_open.z
+        );
+
+        let grip_closed = closed.face_by_path("knob.grip").unwrap().centroid;
+        let grip_open = open.face_by_path("knob.grip").unwrap().centroid;
+        assert!(
+            grip_open.sub(grip_closed).len() > 2.0,
+            "drive_knob should visibly counter-rotate as latch opens"
+        );
+
+        // STEP AP214 export + reimport roundtrip!
+        let step_path = tmp_path("geared_latch.step");
+        export_brep_step(&closed_solids, &step_path).expect("export geared latch STEP");
+        let reimported = load_external_cad(&step_path).expect("reimport geared latch STEP");
+        let _ = std::fs::remove_file(&step_path);
+        assert_eq!(reimported.parts.len(), 7);
+        assert!(
+            reimported.watertight,
+            "reimported STEP geared latch must stay watertight"
         );
     }
 }

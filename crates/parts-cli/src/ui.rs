@@ -12,12 +12,13 @@
 use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, Tab};
 use crate::theme::{Palette, ToolpathInks, blend};
 use parts_fab::{
-    BedExclusionZone, InfillPattern, LayerToolpath, PlatePlacement, SliceSegment, ToolpathKind,
-    ToolpathMove,
+    BedExclusionZone, InfillPattern, LayerToolpath, OrientationRecommendation, PlatePlacement,
+    SeamStyle, SliceSegment, SupportStyle, ToolpathKind, ToolpathMove,
 };
 use parts_geom::{Aabb, DiffTag, FaceMeta, PartKind, SurfaceKind};
 use parts_lang::ModelKind;
 use parts_proof::{CheckItem, DiagnosticCode, Severity};
+use parts_sim::PrintOrientation;
 use parts_view::{RenderMode, SectionAxis, VIEWPORT_SLOT, ViewPreset};
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, FillRule, Key, KeyEvent, LineCap, LineJoin, Path, Phase,
@@ -54,6 +55,10 @@ const DIFF_TEXT_X: f32 = 94.0;
 
 const TOP_BAR_H: f32 = 42.0;
 const STATUS_BAR_H: f32 = 26.0;
+/// What the fullest test bench needs, from its title down to the scale under both safety factors.
+const BENCH_H: f32 = 412.0;
+/// Label column shared by the slicer settings, so their controls start on one line.
+const SETTING_LABEL_W: f32 = 66.0;
 /// Advance of one monospace character as a fraction of its size, for fit decisions made before
 /// layout. The usual UI monos (JetBrains Mono, Cascadia, SF Mono, DejaVu) are all 0.59–0.62.
 const MONO_ADVANCE: f32 = 0.61;
@@ -92,6 +97,24 @@ impl Frame {
 
     fn content_h(self) -> f32 {
         (self.height - TOP_BAR_H - STATUS_BAR_H).max(320.0)
+    }
+
+    /// Height the proof audit may take in the Try It tab. Its rows scroll, so it gives way until
+    /// the bench beside the viewport shows both safety factors.
+    fn audit_h(self) -> f32 {
+        let h = self.content_h();
+        let most = h * if self.compact { 0.40 } else { 0.46 };
+        (h - BENCH_H).clamp(h * 0.28, most)
+    }
+
+    /// Width of the plate in the Build It tab; the summary beside it takes the rest.
+    fn plate_w(self) -> f32 {
+        (self.content_w() * if self.compact { 0.52 } else { 0.58 }).round()
+    }
+
+    /// Side padding of the Build It summary.
+    fn summary_pad(self) -> f32 {
+        if self.compact { 18.0 } else { 24.0 }
     }
 }
 
@@ -137,6 +160,15 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                     RenderMode::Shaded
                 } else {
                     RenderMode::DfmOverhang
+                };
+                s.set_render_mode(next);
+                true
+            }
+            "f" | "F" => {
+                let next = if s.render_mode() == RenderMode::FeaStress {
+                    RenderMode::Shaded
+                } else {
+                    RenderMode::FeaStress
                 };
                 s.set_render_mode(next);
                 true
@@ -434,7 +466,7 @@ fn sidebar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .px(8.0)
         .pt(6.0)
         .pb(8.0)
-        .gap(12.0)
+        .gap(9.0)
         .child(models_section(s, p))
         .child(parts_section(s, p))
         .child(checks_section(s, p, frame))
@@ -464,6 +496,10 @@ fn models_section(s: &AppState, p: &Palette) -> El {
             "ESP32 Sensor Enclosure".to_string(),
             "electronics-enclosure.parts".to_string(),
         ),
+        (
+            "Geared Compliant Latch".to_string(),
+            "geared-latch.parts".to_string(),
+        ),
     ];
     if let Some(ext) = &s.external_path {
         let name = ext
@@ -473,27 +509,27 @@ fn models_section(s: &AppState, p: &Palette) -> El {
         models.push((name.to_string(), "Opened file".to_string()));
     }
 
+    // Rows share the 22-point step of the part rows below. Only the open model spends a second
+    // line on its file name, so a longer list never pushes the pins out of a default window.
     let mut sec = col().gap(1.0).child(section_label("Models", None, p));
     for (idx, (title, file)) in models.into_iter().enumerate() {
         let active = s.active_sample == idx;
-        sec = sec.child(
-            list_row(format!("model_pick_{idx}"), active, p)
-                .py(4.0)
-                .on_press(move |st: &mut AppState| st.switch_model(idx))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(title)
-                                .font(LABEL)
-                                .color(if active { p.text } else { p.text_muted })
-                                .truncate_middle(),
-                        )
-                        .child(text(file).font(META).color(p.text_dim).truncate_middle()),
-                ),
+        let mut lines = col().grow(1.0).min_w(0.0).child(
+            text(title)
+                .font(LABEL)
+                .color(if active { p.text } else { p.text_muted })
+                .truncate_middle(),
         );
+        let mut line = list_row(format!("model_pick_{idx}"), active, p)
+            .min_h(22.0)
+            .on_press(move |st: &mut AppState| st.switch_model(idx));
+        if active {
+            lines = lines.child(text(file).font(META).color(p.text_dim).truncate_middle());
+            line = line.py(2.0);
+        } else {
+            line = line.help(file);
+        }
+        sec = sec.child(line.child(lines));
     }
     sec
 }
@@ -920,6 +956,12 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
             RenderMode::SpatialDiff,
             "Changes since the kept file (C)",
         ),
+        (
+            "mode_fea",
+            "FEA",
+            RenderMode::FeaStress,
+            "3D von Mises stress heatmap (F)",
+        ),
     ];
 
     let mut dock = hud(p)
@@ -1163,6 +1205,12 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             ("Added", Color::srgb_u8(34, 197, 94)),
             ("Removed", red),
             ("Shifted", amber),
+        ],
+        RenderMode::FeaStress => &[
+            ("Low", Color::srgb_u8(37, 99, 235)),
+            ("Mid", Color::srgb_u8(132, 204, 22)),
+            ("High", amber),
+            ("Peak", red),
         ],
     };
     let mut keys = row().gap(14.0).items_center();
@@ -2078,6 +2126,25 @@ fn face_path(path: &str, p: &Palette) -> El {
         .truncate_middle()
 }
 
+/// What a summary calls a face. Cuts and facets number the pieces of one face (`housing`,
+/// `housing[1]` … `housing[774]`), which tells a reader nothing, so a piece goes by the name of
+/// the whole. An index that tells equals apart (`boss[0]` of four, with no plain `boss`) stays.
+fn face_title<'a>(path: &'a str, s: &AppState) -> &'a str {
+    let Some((whole, index)) = path
+        .strip_suffix(']')
+        .and_then(|open| open.rsplit_once('['))
+    else {
+        return path;
+    };
+    let numbered = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
+    // `vent[2][0]` is a side of `vent[2]`.
+    if numbered && (whole.ends_with(']') || s.mesh.face_by_path(whole).is_some()) {
+        whole
+    } else {
+        path
+    }
+}
+
 struct MustResult {
     /// `None` when no check covers the rule: unknown never reads as a pass.
     severity: Option<Severity>,
@@ -2303,22 +2370,37 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .h_full()
                         .child(viewport_stage(s, p, frame, false)),
                 )
-                .child(test_bench(s, p).w(bench_w)),
+                .child(test_bench(s, p, frame).w(bench_w)),
         )
         .child(proof_audit(s, p, frame))
 }
 
-fn test_bench(s: &AppState, p: &Palette) -> El {
-    let target = s.sim_target();
-    let (status, severity) = if s.sim.swept_collision {
-        ("Collision", Severity::Fail)
-    } else {
-        match sim_severity(s, target) {
-            Severity::Fail => ("Overloaded", Severity::Fail),
-            Severity::Warn => ("Below target", Severity::Warn),
-            Severity::Pass => ("Within limits", Severity::Pass),
-        }
+/// The one word on the bench, judged on the same numbers the bench shows: the solved stress field
+/// when there is one, the beam estimate until then.
+fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severity) {
+    let (holds, margin) = match &s.fea_result {
+        Some(fea) => (fea.passed, fea.safety_factor_xy.min(fea.safety_factor_z)),
+        None => (
+            s.sim.passed,
+            s.sim.safety_factor_xy.min(s.sim.safety_factor_z),
+        ),
     };
+    if s.sim.swept_collision {
+        ("Collision", Severity::Fail)
+    } else if !holds {
+        ("Overloaded", Severity::Fail)
+    } else if s.try_it_suite.as_ref().is_some_and(|suite| !suite.passed) {
+        ("Motion fails", Severity::Fail)
+    } else if margin < target {
+        ("Below target", Severity::Warn)
+    } else {
+        ("Within limits", Severity::Pass)
+    }
+}
+
+fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
+    let target = s.sim_target();
+    let (status, severity) = bench_verdict(s, target);
 
     let mut inputs = row().w_full().gap(24.0).child(bench_input(
         "load",
@@ -2332,15 +2414,23 @@ fn test_bench(s: &AppState, p: &Palette) -> El {
         p,
         AppState::set_load_n,
     ));
-    let articulated = s.doc.model_kind == ModelKind::CableClip;
+    let articulated = matches!(
+        s.doc.model_kind,
+        ModelKind::CableClip | ModelKind::GearedLatch
+    );
     if articulated {
+        let swing_label = if s.doc.model_kind == ModelKind::GearedLatch {
+            "Cam angle"
+        } else {
+            "Latch swing"
+        };
         inputs = inputs.child(bench_input(
             "swing",
             BenchInput {
-                label: "Latch swing",
+                label: swing_label,
                 value: s.sim_inputs.latch_angle_deg,
                 unit: "°",
-                range: [0.0, 65.0],
+                range: [0.0, 95.0],
                 step: 5.0,
             },
             p,
@@ -2348,77 +2438,172 @@ fn test_bench(s: &AppState, p: &Palette) -> El {
         ));
     }
 
-    let mut load = col().w_full().gap(12.0).child(inputs);
-    if articulated || s.sim.swept_collision {
-        // The headline fits one line; the swept range behind it stays in the tooltip.
-        let note = s.sim.swept_note.replace("..", " to ");
-        let headline = note.split(" (").next().unwrap_or(&note).to_string();
-        load = load.child(
-            text(if s.sim.swept_collision {
-                note.clone()
+    let (peak_stress_mpa, deflection_mm, sf_xy, sf_z, critical, source) = match &s.fea_result {
+        Some(fea) => (
+            fea.peak_von_mises_mpa,
+            fea.max_deflection_mm,
+            fea.safety_factor_xy,
+            fea.safety_factor_z,
+            fea.critical_face.clone(),
+            // A narrow bench keeps the method and drops the size of the mesh.
+            if frame.compact {
+                "H8 FEA".to_string()
             } else {
-                headline
-            })
-            .help(note)
-            .font(NOTE)
-            .color(if s.sim.swept_collision {
-                p.fail
-            } else {
-                p.text_dim
-            })
-            .wrap(),
-        );
-    }
-
-    let critical = s.sim.critical_face.clone();
-    let critical_label = if critical.is_empty() {
-        "None".to_string()
-    } else {
-        critical.clone()
+                format!("H8 FEA · {} elems", fea.element_count)
+            },
+        ),
+        None => (
+            s.sim.peak_stress_mpa,
+            s.sim.deflection_mm,
+            s.sim.safety_factor_xy,
+            s.sim.safety_factor_z,
+            s.sim.critical_face.clone(),
+            "Estimated".to_string(),
+        ),
     };
-    let stats = row()
+    let mat_props = s
+        .fea_material
+        .props()
+        .effective_at_creep_hours(s.creep_hours);
+    let yield_xy_mpa = mat_props.yield_xy_mpa as f32;
+    let yield_z_mpa = mat_props.yield_z_mpa as f32;
+
+    let heatmap = s.render_mode() == RenderMode::FeaStress;
+    let stress_header = row()
         .w_full()
-        .gap(20.0)
-        .items_start()
-        .child(stat(
-            "Peak stress",
-            measure(&format!("{:.1}", s.sim.peak_stress_mpa), "MPa", STAT, p),
-            p,
-        ))
-        .child(stat(
-            "Deflection",
-            measure(&format!("{:.3}", s.sim.deflection_mm), "mm", STAT, p),
-            p,
-        ))
+        .h(24.0)
+        .items_center()
+        .justify_between()
         .child(
-            quiet(col().key("crit_face_tile"), p)
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .help("Show this face in the viewport")
-                .on_press(move |st: &mut AppState| {
-                    if !critical.is_empty() {
-                        st.select_face_by_path(&critical);
-                    }
-                })
-                .child(text("Critical face").font(META).color(p.text_dim))
+            row()
+                .gap(8.0)
+                .items_baseline()
+                .child(text("Anisotropic stress").font(TITLE).color(p.text))
+                .child(text(source).font(META).color(p.text_dim)),
+        )
+        .child(
+            switch(
+                "btn_try_fea_stress",
+                "3D stress",
+                "Colour the model by von Mises stress (F)",
+                heatmap,
+                p,
+                |st| {
+                    let next = if st.render_mode() == RenderMode::FeaStress {
+                        RenderMode::Shaded
+                    } else {
+                        RenderMode::FeaStress
+                    };
+                    st.set_render_mode(next);
+                },
+            )
+            .h(24.0)
+            .mr(-8.0),
+        );
+
+    let pill_pad = if frame.compact { 7.0 } else { 8.0 };
+    let orient = |key: &'static str, label: &'static str, orient: PrintOrientation| {
+        choice(key, label, s.fea_orientation == orient, p, move |st| {
+            st.set_fea_orientation(orient)
+        })
+        .px(pill_pad)
+    };
+    let aged = s.creep_hours >= 100.0;
+    let creep = |key: &'static str, label: &'static str, hours: f32| {
+        choice(key, label, aged == (hours >= 100.0), p, move |st| {
+            st.set_creep_hours(hours)
+        })
+        .px(pill_pad)
+    };
+    // How the part was printed, then how long it has carried the load.
+    let fea_controls = row()
+        .key("try_fea_controls")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            segmented("fea_orient_toggle", p)
+                .help("How the part lies on the plate, which sets its weak direction")
+                .child(orient(
+                    "fea_orient_upright",
+                    "Upright",
+                    PrintOrientation::UprightZ,
+                ))
+                .child(orient(
+                    "fea_orient_flat_x",
+                    "Flat X",
+                    PrintOrientation::FlatOnSideX,
+                ))
+                .child(orient(
+                    "fea_orient_flat_y",
+                    "Flat Y",
+                    PrintOrientation::FlatOnSideY,
+                )),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .help("Strength left after carrying the load this long")
+                .child(text("Creep").font(META).color(p.text_dim))
                 .child(
-                    row()
-                        .h(22.5)
-                        .items_center()
-                        .child(text(critical_label).font(MONO).color(p.text)),
+                    segmented("fea_creep_toggle", p)
+                        .child(creep("fea_creep_0h", "0 h", 0.0))
+                        .child(creep("fea_creep_1000h", "1000 h", 1000.0)),
                 ),
         );
 
-    let highest = s
-        .sim
-        .safety_factor_xy
-        .max(s.sim.safety_factor_z)
-        .max(target);
+    let mut critical_tile = quiet(col().key("crit_face_tile"), p)
+        .w(0.0)
+        .grow(1.0)
+        .gap(3.0)
+        .child(text("Critical face").font(META).color(p.text_dim))
+        // Sits on the baseline of the two figures beside it.
+        .child(
+            match face_title(&critical, s) {
+                "" => text("None").font(META).color(p.text_dim),
+                name => face_path(name, p).wrap_anywhere(),
+            }
+            .w_full()
+            .pt(6.0),
+        );
+    if !critical.is_empty() {
+        critical_tile = critical_tile
+            .help(format!("Show {critical} in the viewport"))
+            .on_press(move |st: &mut AppState| st.select_face_by_path(&critical));
+    }
+    let stat_w = if frame.compact { 74.0 } else { 88.0 };
+    let stats = row()
+        .key("try_stats")
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(
+            stat(
+                "Peak stress",
+                measure(&format!("{peak_stress_mpa:.1}"), "MPa", STAT, p),
+                p,
+            )
+            .w(stat_w),
+        )
+        .child(
+            stat(
+                "Deflection",
+                measure(&format!("{deflection_mm:.3}"), "mm", STAT, p),
+                p,
+            )
+            .w(stat_w),
+        )
+        .child(critical_tile);
+
+    let highest = sf_xy.max(sf_z).max(target);
     let scale = [5.0, 10.0, 20.0, 50.0]
         .into_iter()
         .find(|top| highest <= *top * 0.98)
         .unwrap_or(100.0);
+    let gauge = |title: &'static str, axis: &'static str, factor: f32, yield_mpa: f32| {
+        safety_gauge(title, axis, factor, yield_mpa, target, scale, p)
+    };
 
     col()
         .key("try_bench_pane")
@@ -2427,10 +2612,10 @@ fn test_bench(s: &AppState, p: &Palette) -> El {
         .fill(p.sidebar)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
-        .px(24.0)
-        .pt(14.0)
-        .pb(16.0)
-        .gap(15.0)
+        .px(if frame.compact { 18.0 } else { 24.0 })
+        .pt(12.0)
+        .pb(12.0)
+        .gap(10.0)
         .child(
             row()
                 .w_full()
@@ -2439,46 +2624,87 @@ fn test_bench(s: &AppState, p: &Palette) -> El {
                 .child(text("Test bench").font(TITLE).color(p.text))
                 .child(
                     row()
+                        .key("bench_status")
                         .gap(6.0)
                         .items_center()
                         .child(severity_glyph(severity, 13.0, p))
                         .child(text(status).font(LABEL).color(p.text)),
                 ),
         )
-        .child(load)
+        .child(inputs)
+        .children(motion_summary(s, articulated, p))
         .child(hairline(p))
-        .child(
-            row()
-                .w_full()
-                .items_baseline()
-                .justify_between()
-                .child(text("Anisotropic stress").font(TITLE).color(p.text))
-                .child(text("Estimated").font(META).color(p.text_dim)),
-        )
+        .child(stress_header)
+        .child(fea_controls)
         .child(stats)
         .child(
             col()
+                .key("safety_gauges")
                 .w_full()
-                .gap(13.0)
-                .child(safety_gauge(
-                    "Along layers",
-                    "XY",
-                    s.sim.safety_factor_xy,
-                    s.sim.yield_xy_mpa,
-                    target,
-                    scale,
-                    p,
-                ))
-                .child(safety_gauge(
-                    "Across layers",
-                    "Z",
-                    s.sim.safety_factor_z,
-                    s.sim.yield_z_mpa,
-                    target,
-                    scale,
-                    p,
-                )),
+                .mt(2.0)
+                .gap(7.0)
+                .child(gauge("Along layers", "XY", sf_xy, yield_xy_mpa))
+                .child(gauge("Across layers", "Z", sf_z, yield_z_mpa))
+                .child(safety_scale(target, scale, p).mt(-4.0)),
         )
+}
+
+/// What moving the parts showed: whether the swing is clear, and what the 120 Hz run measured.
+fn motion_summary(s: &AppState, articulated: bool, p: &Palette) -> Option<El> {
+    let collides = s.sim.swept_collision;
+    let swing = (articulated || collides).then(|| {
+        // The headline fits one line; the swept range behind it stays in the tooltip.
+        let note = s.sim.swept_note.replace("..", " to ");
+        let headline = note.split(" (").next().unwrap_or(&note).to_string();
+        text(if collides { note.clone() } else { headline })
+            .help(note)
+            .font(NOTE)
+            .color(if collides { p.fail } else { p.text_muted })
+            .wrap()
+    });
+    let Some(suite) = &s.try_it_suite else {
+        return swing;
+    };
+    let passed = suite.assertions.iter().filter(|a| a.passed).count();
+    let severity = if suite.passed && !collides {
+        Severity::Pass
+    } else {
+        Severity::Fail
+    };
+    let mut detail = format!(
+        "XPBD {passed}/{} pass · tip {:.0}°",
+        suite.assertions.len(),
+        suite.tipping.critical_tilt_deg
+    );
+    if let Some(snap) = &suite.snap_fit {
+        detail.push_str(&format!(" · snap {:.1}%", snap.max_strain_pct));
+    }
+    let alone = swing.is_none();
+    Some(
+        row()
+            .key("try_xpbd_summary")
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(severity_glyph(severity, 13.0, p))
+            .child(
+                col().w(0.0).grow(1.0).children(swing).child(
+                    text(detail).font(NOTE).wrap().color(if alone {
+                        p.text_muted
+                    } else {
+                        p.text_dim
+                    }),
+                ),
+            )
+            .child(
+                soft_button("btn_xpbd_step", p)
+                    .h(22.0)
+                    .px(8.0)
+                    .help("Advance 120 Hz XPBD mechanism playback")
+                    .on_press(AppState::step_xpbd_frame)
+                    .child(text("Step").font(META_STRONG).color(p.text)),
+            ),
+    )
 }
 
 struct BenchInput {
@@ -2506,13 +2732,14 @@ fn bench_input(
         .key(format!("bench_{key}"))
         .w(0.0)
         .grow(1.0)
-        .gap(4.0)
+        .gap(1.0)
+        .child(text(label).font(META).color(p.text_dim))
         .child(
             row()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .child(text(label).font(META).color(p.text_dim))
+                .child(measure(&format!("{value:.0}"), unit, READOUT, p))
                 .child(
                     row()
                         .gap(2.0)
@@ -2534,7 +2761,6 @@ fn bench_input(
                         )),
                 ),
         )
-        .child(measure(&format!("{value:.0}"), unit, READOUT, p))
         .child(slider(
             format!("bench_{key}_slider"),
             SliderLook {
@@ -2598,7 +2824,7 @@ fn safety_gauge(
     col()
         .key(format!("gauge_{axis}"))
         .w_full()
-        .gap(5.0)
+        .gap(1.0)
         .child(
             row()
                 .w_full()
@@ -2633,22 +2859,25 @@ fn safety_gauge(
                 "{title}: safety factor {factor:.1}, target {target:.1}"
             )),
         )
+}
+
+/// The scale both gauges share, with the target named under its mark.
+fn safety_scale(target: f32, scale: f32, p: &Palette) -> El {
+    row()
+        .key("gauge_scale")
+        .w_full()
+        .child(el().w_frac((target / scale).clamp(0.0, 1.0)))
         .child(
-            row()
-                .w_full()
-                .child(el().w_frac(mark))
-                .child(
-                    text(format!("{target:.1}× min"))
-                        .font(META_STRONG)
-                        .color(p.text_muted)
-                        .ml(-1.0),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    text(format!("{scale:.0}×"))
-                        .font(META_NUM)
-                        .color(p.text_dim),
-                ),
+            text(format!("{target:.1}× min"))
+                .font(META_STRONG)
+                .color(p.text_muted)
+                .ml(-1.0),
+        )
+        .child(el().grow(1.0))
+        .child(
+            text(format!("{scale:.0}×"))
+                .font(META_NUM)
+                .color(p.text_dim),
         )
 }
 
@@ -2716,13 +2945,21 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     });
     for (idx, chk) in ordered {
         let face = chk.face.clone();
+        let named = chk.face.as_deref().map(|path| face_title(path, s));
+        // The table names the face; the exact path of a numbered piece stays one hover away.
+        let detail = match &chk.face {
+            Some(path) if named != Some(path) => {
+                format!("{} ({path})", typographic(&chk.detail))
+            }
+            _ => typographic(&chk.detail),
+        };
         let passed = chk.severity == Severity::Pass;
         let mut line =
             list_row(format!("audit_row_{idx}"), false, p)
                 .min_h(row_h)
                 .py(4.0)
                 .gap(16.0)
-                .help(typographic(&chk.detail))
+                .help(detail)
                 .on_press(move |st: &mut AppState| {
                     if let Some(face) = &face {
                         st.select_face_by_path(face);
@@ -2755,8 +2992,8 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
                         ),
                 );
         if wide {
-            line = line.child(match &chk.face {
-                Some(path) => face_path(path, p).w(FACE_W),
+            line = line.child(match named {
+                Some(name) => face_path(name, p).w(FACE_W),
                 None => text("Whole model").font(META).color(p.text_dim).w(FACE_W),
             });
         }
@@ -2777,7 +3014,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     col()
         .key("proof_audit_table")
         .w_full()
-        .max_h(frame.content_h() * if frame.compact { 0.40 } else { 0.46 })
+        .max_h(frame.audit_h())
         .min_h(0.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
@@ -2845,7 +3082,7 @@ fn proof_tally(s: &AppState) -> String {
 // ------------------------------------------------------------------------------------------------
 
 fn build_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
-    let left_w = (frame.content_w() * if frame.compact { 0.52 } else { 0.58 }).round();
+    let left_w = frame.plate_w();
     row()
         .key("tab_body_build")
         .grow(1.0)
@@ -3055,17 +3292,26 @@ fn toolpath_legend(s: &AppState, p: &Palette, roomy: bool) -> El {
     let zone =
         canvas(exclusion_hatch(Shape::new(), [0.5, 0.5, 8.0, 8.0], 4.0, p).view_box(9.0, 9.0));
 
+    // Closer together when every optional kind is on, so the plate below keeps its place.
+    let full = s.gcode_show_travel && s.fea_reinforce_enabled;
     let mut legend = row()
         .key("toolpath_legend")
         .flex_wrap()
         .items_center()
-        .gaps(3.0, if roomy { 14.0 } else { 9.0 })
+        .gaps(3.0, if roomy && !full { 14.0 } else { 9.0 })
         .child(kind("Outer", inks.outer, ToolpathKind::OuterPerimeter))
         .child(kind("G2/G3 arc", inks.arc, ToolpathKind::AnalyticBoreArc))
         .child(kind("Inner", inks.inner, ToolpathKind::InnerPerimeter))
         .child(kind("Infill", inks.infill, ToolpathKind::Infill));
     if has(ToolpathKind::Support) {
         legend = legend.child(kind("Support", inks.support, ToolpathKind::Support));
+    }
+    if s.fea_reinforce_enabled {
+        let on = s
+            .layer_toolpath
+            .as_ref()
+            .is_some_and(|tp| tp.moves.iter().any(|m| m.reinforced));
+        legend = legend.child(entry("Reinforced", dot(inks.reinforced, on), on));
     }
     if s.gcode_show_travel {
         legend = legend.child(kind("Travel", inks.travel, ToolpathKind::Travel));
@@ -3407,6 +3653,40 @@ fn draw_toolpath_moves(
         }
         flush(&mut run, run_width);
     }
+
+    // What the stress field added goes over the walls and infill it strengthens.
+    let mut r_run: Vec<[f32; 2]> = Vec::new();
+    let mut r_width = 0.0_f32;
+    let mut r_tail = [f32::NAN; 2];
+    let mut flush_r = |run: &mut Vec<[f32; 2]>, width: f32| {
+        if run.len() > 1 {
+            let points = std::mem::take(run);
+            shape = std::mem::take(&mut shape).stroke_styled(
+                points,
+                false,
+                width,
+                style.clone(),
+                inks.reinforced,
+            );
+        }
+        run.clear();
+    };
+    for m in tp.moves.iter().filter(|m| m.reinforced && visible(m)) {
+        let width = bead(m, 1.55);
+        let follows = (m.from[0] - r_tail[0]).hypot(m.from[1] - r_tail[1]) < 1e-3
+            && (width - r_width).abs() < 0.05;
+        if !follows {
+            flush_r(&mut r_run, r_width);
+            r_run.push(map.at(m.from));
+            r_width = width;
+        }
+        match sample_arc_points(m, map) {
+            Some(arc) => r_run.extend(arc.into_iter().skip(1)),
+            None => r_run.push(map.at(m.to)),
+        }
+        r_tail = m.to;
+    }
+    flush_r(&mut r_run, r_width);
 
     let radius = (map.scale * 0.42).clamp(2.3, 4.6);
     for seam in &tp.seams {
@@ -3898,51 +4178,6 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
             .child(text(label).font(LABEL).color(p.text))
     };
 
-    let pattern = |key: &'static str, label: &'static str, pattern: InfillPattern| {
-        let active = s.slice_options.infill_pattern == pattern;
-        pill_button(key, active, p)
-            .h(24.0)
-            .px(11.0)
-            .help(format!("{label} infill"))
-            .on_press(move |st: &mut AppState| st.set_infill_pattern(pattern))
-            .child(
-                text(label)
-                    .font(META_STRONG)
-                    .color(if active { p.text } else { p.text_muted }),
-            )
-    };
-    let controls = row()
-        .key("slicer_controls")
-        .w_full()
-        .items_center()
-        .justify_between()
-        .child(
-            segmented("infill_pattern_toggle", p)
-                .child(pattern("infill_gyroid_btn", "Gyroid", InfillPattern::Gyroid))
-                .child(pattern("infill_grid_btn", "Grid", InfillPattern::Grid)),
-        )
-        .child(
-            row()
-                .gap(if frame.compact { 2.0 } else { 6.0 })
-                .mr(-8.0)
-                .child(switch(
-                    "toggle_supports_btn",
-                    "Supports",
-                    "Print supports under overhangs. They are part of the exported G-code; this preview does not draw them.",
-                    s.slice_options.supports,
-                    p,
-                    AppState::toggle_supports,
-                ))
-                .child(switch(
-                    "toggle_travel_btn",
-                    "Travel",
-                    "Show moves made without printing",
-                    s.gcode_show_travel,
-                    p,
-                    AppState::toggle_gcode_travel,
-                )),
-        );
-
     let primary = soft_button("export_gcode_btn", p)
         .fill(p.text)
         .hover_brightness(1.08)
@@ -3989,6 +4224,19 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                     }
                 })
                 .child(text("BOM").font(LABEL).color(p.text)),
+        )
+        .child(
+            soft_button("export_guide_pdf_btn", p)
+                .w(0.0)
+                .grow(1.6)
+                .h(30.0)
+                .help("Assembly guide as a printable A4 PDF")
+                .on_press(|st: &mut AppState| {
+                    if let Err(err) = st.export_guide_pdf() {
+                        st.status_toast = Some(format!("Guide PDF failed: {err}"));
+                    }
+                })
+                .child(text("Guide PDF").font(LABEL).color(p.text)),
         );
 
     col()
@@ -3999,7 +4247,7 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         .fill(p.sidebar)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(18.0)
-        .px(if frame.compact { 18.0 } else { 24.0 })
+        .px(frame.summary_pad())
         .pb(24.0)
         .child(
             row()
@@ -4028,10 +4276,174 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .child(text("G-code").font(TITLE).color(p.text))
                 .child(gcode_verdict(s, p)),
         )
-        .child(controls)
+        .child(slicer_settings(s, p, frame))
+        .children(
+            s.orient_rec
+                .as_ref()
+                .map(|rec| orientation_note(rec, s.fea_result.is_some(), p).mt(9.0)),
+        )
         .child(primary.mt(14.0))
         .child(formats.mt(6.0))
         .child(bill_of_materials(s, p, frame).mt(24.0))
+}
+
+/// How the G-code is made: one labelled row per decision, then the two on/off settings.
+fn slicer_settings(s: &AppState, p: &Palette, frame: Frame) -> El {
+    let opts = &s.slice_options;
+    let setting = |label: &'static str, control: El| {
+        row()
+            .w_full()
+            .items_center()
+            .child(text(label).w(SETTING_LABEL_W).font(META).color(p.text_dim))
+            .child(control)
+    };
+    let infill = |key: &'static str, label: &'static str, pattern: InfillPattern| {
+        choice(key, label, opts.infill_pattern == pattern, p, move |st| {
+            st.set_infill_pattern(pattern)
+        })
+    };
+    let support = |key: &'static str, label: &'static str, style: Option<SupportStyle>| {
+        let current = opts.supports.then_some(opts.support_style);
+        choice(key, label, current == style, p, move |st| {
+            st.set_supports(style)
+        })
+    };
+    let seam = |key: &'static str, label: &'static str, style: SeamStyle| {
+        choice(key, label, opts.seam_style == style, p, move |st| {
+            st.set_seam_style(style)
+        })
+    };
+
+    let switches = row()
+        .gap(2.0)
+        .child(
+            switch(
+                "toggle_travel_btn",
+                "Travel",
+                "Show moves made without printing",
+                s.gcode_show_travel,
+                p,
+                AppState::toggle_gcode_travel,
+            )
+            .h(26.0),
+        )
+        .child(
+            switch(
+                "toggle_fea_reinforce_btn",
+                "FEA reinforce",
+                "Add walls and denser infill where the stress field peaks",
+                s.fea_reinforce_enabled,
+                p,
+                AppState::toggle_fea_reinforce,
+            )
+            .h(26.0),
+        );
+    let mut seam_row = setting(
+        "Seam",
+        segmented("seam_style_toggle", p)
+            .help("Where each wall starts: one line up the part, or a tapered overlap")
+            .child(seam("seam_aligned_btn", "Aligned", SeamStyle::Aligned))
+            .child(seam("seam_scarf_btn", "Scarf", SeamStyle::Scarf)),
+    );
+    // The switches share the last row where there is room, and otherwise start under its control.
+    let room = frame.content_w() - frame.plate_w() - frame.summary_pad() * 2.0;
+    let mut below = None;
+    if room >= 376.0 {
+        seam_row = seam_row.child(el().grow(1.0)).child(switches.mr(-8.0));
+    } else {
+        below = Some(switches.ml(SETTING_LABEL_W - 8.0));
+    }
+
+    col()
+        .key("slicer_controls")
+        .w_full()
+        .gap(6.0)
+        .child(setting(
+            "Infill",
+            segmented("infill_pattern_toggle", p)
+                .child(infill("infill_gyroid_btn", "Gyroid", InfillPattern::Gyroid))
+                .child(infill("infill_grid_btn", "Grid", InfillPattern::Grid)),
+        ))
+        .child(setting(
+            "Supports",
+            segmented("toggle_supports_btn", p)
+                .help("What holds up overhangs while they print")
+                .child(support("support_off_btn", "Off", None))
+                .child(support(
+                    "support_grid_btn",
+                    "Grid",
+                    Some(SupportStyle::Grid),
+                ))
+                .child(support(
+                    "support_tree_btn",
+                    "Tree",
+                    Some(SupportStyle::Tree),
+                )),
+        ))
+        .child(seam_row)
+        .children(below)
+}
+
+/// Which way up to print, in one line: what turning the part gains, and what it costs.
+fn orientation_note(rec: &OrientationRecommendation, has_fea: bool, p: &Palette) -> El {
+    let (advice, trade) = orientation_advice(rec, has_fea);
+    row()
+        .key("auto_orient_row")
+        .w_full()
+        .items_start()
+        .help(typographic(&rec.summary))
+        .child(
+            text("Orientation")
+                .w(SETTING_LABEL_W)
+                .font(META)
+                .color(p.text_dim),
+        )
+        .child(
+            row()
+                .w(0.0)
+                .grow(1.0)
+                .flex_wrap()
+                .gaps(2.0, 10.0)
+                .items_baseline()
+                .justify_between()
+                .child(
+                    text(advice)
+                        .font(META_NUM)
+                        .color(p.text)
+                        .wrap()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .children(trade.map(|trade| text(trade).font(META_NUM).color(p.text_muted))),
+        )
+}
+
+/// The gain first, then whatever gets worse for it: advice that hides its price is not advice.
+fn orientation_advice(rec: &OrientationRecommendation, has_fea: bool) -> (String, Option<String>) {
+    let (now, best) = (&rec.current, &rec.recommended);
+    let name = typographic(best.orientation.label()).replace(['(', ')'], "");
+    if !rec.should_reorient {
+        return (format!("Keep {}", name.replace("Upright", "upright")), None);
+    }
+    let (from, to) = (now.overhang_area_mm2, best.overhang_area_mm2);
+    let overhangs = format!("overhangs {from:.0} → {to:.0} mm²");
+    // Without a stress field the score only reflects the part's shape.
+    let gain = (best.z_strength_score / now.z_strength_score.max(0.1) - 1.0) * 100.0;
+    let strength = (has_fea && gain.abs() >= 5.0).then(|| {
+        let sign = if gain < 0.0 { '−' } else { '+' };
+        format!("{sign}{:.0}% strength", gain.abs())
+    });
+    if from > 5.0 && to < from * 0.85 {
+        (format!("{name} cuts {overhangs}"), strength)
+    } else if let Some(strength) = strength.filter(|_| gain > 0.0) {
+        let worse = to > from + 15.0;
+        (
+            format!("{name} gives {strength}"),
+            worse.then_some(overhangs),
+        )
+    } else {
+        (format!("{name} sits better on the plate"), None)
+    }
 }
 
 /// What the G-code oracle has checked so far, scope first: one good layer is not a good build.
@@ -4288,6 +4700,25 @@ fn pill_button(key: impl Into<String>, active: bool, p: &Palette) -> El {
     } else {
         pill.hover(p.text.alpha(0.05)).press(p.text.alpha(0.08))
     }
+}
+
+/// One option of a [`segmented`] control.
+fn choice(
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    p: &Palette,
+    action: impl Fn(&mut AppState) + 'static,
+) -> El {
+    pill_button(key, active, p)
+        .h(22.0)
+        .px(10.0)
+        .on_press(action)
+        .child(
+            text(label)
+                .font(META_STRONG)
+                .color(if active { p.text } else { p.text_muted }),
+        )
 }
 
 fn hud_button(key: &'static str, active: bool, p: &Palette) -> El {
@@ -4892,6 +5323,12 @@ mod tests {
     fn desk(sample: usize, size: (f32, f32), setup: impl Fn(&mut AppState)) -> Runtime<AppState> {
         let mut state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         setup(&mut state);
+        window(state, size)
+    }
+
+    /// Opens a window on `state`. Handing one state from window to window checks many sizes and
+    /// themes against a single solved stress field.
+    fn window(state: AppState, size: (f32, f32)) -> Runtime<AppState> {
         let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
         rt.frame(0.0);
         if let Some((rect, _)) = rt.presented("cad_viewport") {
@@ -5374,6 +5811,260 @@ mod tests {
                     inside(&rt, &format!("pin_row_{idx}"), "sidebar_scroll"),
                     "pin {idx} of sample {sample} is cut off"
                 );
+            }
+        }
+    }
+
+    const THEMES: [ThemePreset; 4] = [
+        ThemePreset::Graphite,
+        ThemePreset::Gruvbox,
+        ThemePreset::Latte,
+        ThemePreset::RosePine,
+    ];
+
+    /// `geared-latch.parts` as it opens from disk, with its own pins, on the solved stress field.
+    fn latch_bench(size: (f32, f32), setup: impl Fn(&mut AppState)) -> Runtime<AppState> {
+        desk(3, size, |st| {
+            st.set_tab(Tab::TryIt);
+            st.set_latch_angle(45.0);
+            st.set_render_mode(RenderMode::FeaStress);
+            assert!(st.fea_result.is_some(), "the bench shows a solved field");
+            setup(st);
+        })
+    }
+
+    fn says(rt: &Runtime<AppState>, pane: &str, words: &str) -> bool {
+        ink(rt, pane).iter().any(|(shown, _)| shown == words)
+    }
+
+    #[test]
+    fn both_safety_factors_fit_the_bench() {
+        for sample in 0..4 {
+            let mut state = AppState::new_with_sample(sample, ThemePreset::Graphite);
+            state.set_tab(Tab::TryIt);
+            state.set_render_mode(RenderMode::FeaStress);
+            if sample == 3 {
+                state.set_latch_angle(45.0);
+            }
+            assert!(state.fea_result.is_some() && state.try_it_suite.is_some());
+            for theme in THEMES {
+                for size in [(1160.0, 720.0), (1280.0, 800.0), (1720.0, 1040.0)] {
+                    state.apply_theme(theme);
+                    let rt = window(state, size);
+                    let context = format!("sample {sample}, {}, {size:?}", theme.label());
+                    for key in ["try_stats", "gauge_XY", "gauge_Z", "gauge_scale"] {
+                        assert!(
+                            inside(&rt, key, "try_bench_pane"),
+                            "{key} is cut off: {context}"
+                        );
+                    }
+                    assert_no_overlap(&rt, "try_bench_pane", &context);
+                    for title in ["Along layers", "Across layers"] {
+                        assert!(says(&rt, "try_bench_pane", title), "{title}: {context}");
+                    }
+
+                    // Air under the last line, and the audit starts below the bench.
+                    let rect = |key: &str| rt.presented(key).expect("on screen").0;
+                    let ([_, top, _, h], [_, y, _, tall]) =
+                        (rect("try_bench_pane"), rect("gauge_scale"));
+                    assert!(top + h - (y + tall) >= 11.5, "{context}");
+                    assert!(rect("proof_audit_table")[1] >= top + h - 0.5, "{context}");
+                    state = rt.state;
+                }
+            }
+        }
+        // The smallest window still shows both bars; only the scale beneath may need a scroll.
+        let rt = latch_bench((960.0, 640.0), |_| {});
+        for key in ["gauge_XY", "gauge_Z"] {
+            assert!(inside(&rt, key, "try_bench_pane"), "{key} at 960 × 640");
+        }
+    }
+
+    #[test]
+    fn the_bench_verdict_follows_the_numbers_beside_it() {
+        let verdict = |rt: &Runtime<AppState>| ink(rt, "bench_status")[0].0.clone();
+        let rt = latch_bench((1280.0, 800.0), |_| {});
+        let fea = rt.state.fea_result.as_ref().expect("a stress field");
+        assert!(fea.passed && fea.safety_factor_z > rt.state.sim_target());
+        assert!(!rt.state.sim.passed, "the beam estimate disagrees here");
+        assert_eq!(verdict(&rt), "Within limits");
+
+        // Every change starts from the same solved bench.
+        let (fea, suite) = (rt.state.fea_result.clone(), rt.state.try_it_suite.clone());
+        let mut kept = Some(rt.state);
+        let mut judged = |change: fn(&mut AppState)| {
+            let mut state = kept.take().expect("one bench");
+            state.fea_result = fea.clone();
+            state.try_it_suite = suite.clone();
+            change(&mut state);
+            let rt = window(state, (1280.0, 800.0));
+            let word = verdict(&rt);
+            kept = Some(rt.state);
+            word
+        };
+        fn solve(st: &mut AppState, passed: bool, across_layers: f32) {
+            let fea = st.fea_result.as_mut().expect("a stress field");
+            (fea.passed, fea.safety_factor_z) = (passed, across_layers);
+        }
+        assert_eq!(judged(|st| solve(st, false, 1.2)), "Overloaded");
+        assert_eq!(judged(|st| solve(st, true, 1.6)), "Below target");
+        assert_eq!(
+            judged(|st| st.try_it_suite.as_mut().expect("a motion run").passed = false),
+            "Motion fails"
+        );
+        // Without a stress field the bench shows the estimate, and is judged on it.
+        assert_eq!(judged(|st| st.fea_result = None), "Overloaded");
+        assert_eq!(judged(|st| st.sim.swept_collision = true), "Collision");
+    }
+
+    #[test]
+    fn summaries_name_a_face_and_not_its_fragments() {
+        let latch = AppState::new_with_sample(3, ThemePreset::Graphite);
+        assert_eq!(face_title("cam.hook[0]", &latch), "cam.hook");
+        assert_eq!(face_title("body.housing[670]", &latch), "body.housing");
+        assert_eq!(face_title("cam.hook", &latch), "cam.hook");
+        assert_eq!(face_title("", &latch), "");
+
+        // Four bosses, and which one matters.
+        let box_ = AppState::new_with_sample(2, ThemePreset::Graphite);
+        assert_eq!(face_title("body.boss[0]", &box_), "body.boss[0]");
+        assert_eq!(face_title("lid.vent[2][0]", &box_), "lid.vent[2]");
+        let block = AppState::new_with_sample(0, ThemePreset::Graphite);
+        let left = "housing.mounts[left]";
+        assert_eq!(face_title(left, &block), left);
+
+        let rt = latch_bench((1280.0, 800.0), |_| {});
+        for pane in ["try_stats", "proof_audit_table"] {
+            for (shown, _) in ink(&rt, pane) {
+                assert!(!shown.contains('['), "{shown:?} in {pane}");
+            }
+        }
+    }
+
+    #[test]
+    fn slicer_settings_stay_readable_in_every_theme() {
+        let mut state = AppState::new_with_sample(1, ThemePreset::Graphite);
+        state.set_tab(Tab::BuildIt);
+        state.set_supports(Some(SupportStyle::Tree));
+        state.set_seam_style(SeamStyle::Scarf);
+        state.toggle_fea_reinforce();
+        for theme in THEMES {
+            for size in DESKS {
+                for travel in [false, true] {
+                    state.apply_theme(theme);
+                    state.gcode_show_travel = travel;
+                    let rt = window(state, size);
+                    let context = format!("{}, travel {travel}, {size:?}", theme.label());
+                    for pane in ["build_summary_pane", "build_plate_pane"] {
+                        assert_no_overlap(&rt, pane, &context);
+                    }
+                    let shown = ink(&rt, "slicer_controls");
+                    let words: Vec<&str> = shown.iter().map(|(t, _)| t.as_str()).collect();
+                    for label in ["Infill", "Supports", "Seam", "Travel", "FEA reinforce"] {
+                        assert!(words.contains(&label), "{label}: {context}");
+                    }
+                    assert!(says(&rt, "toolpath_legend", "Reinforced"), "{context}");
+                    for key in [
+                        "auto_orient_row",
+                        "export_gcode_btn",
+                        "export_guide_pdf_btn",
+                    ] {
+                        assert!(inside(&rt, key, "build_summary_pane"), "{key}: {context}");
+                    }
+                    // Everything in the summary keeps to its column, side to side.
+                    let ([x, _, w, _], _) = rt.presented("build_summary_pane").expect("summary");
+                    for (word, [at, _, wide, _]) in ink(&rt, "build_summary_pane") {
+                        assert!(
+                            at >= x && at + wide <= x + w - 17.5,
+                            "{word:?} leaves its column: {context}"
+                        );
+                    }
+                    state = rt.state;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn supports_are_one_choice_of_three() {
+        let mut rt = desk(1, (1280.0, 800.0), |st| st.set_tab(Tab::BuildIt));
+        for (key, on, style) in [
+            ("support_tree_btn", true, SupportStyle::Tree),
+            // Switching off remembers the style.
+            ("support_off_btn", false, SupportStyle::Tree),
+            ("support_grid_btn", true, SupportStyle::Grid),
+        ] {
+            let at = center(&rt, key);
+            rt.update(|st, _| st.build_oracle = st.gcode_oracle.clone());
+            drag(&mut rt, at, at);
+            let opts = &rt.state.slice_options;
+            assert_eq!((opts.supports, opts.support_style), (on, style), "{key}");
+            assert!(rt.state.build_oracle.is_none(), "{key} is another build");
+            let moves = &rt.state.layer_toolpath.as_ref().expect("a layer").moves;
+            let drawn = moves.iter().any(|m| m.kind == ToolpathKind::Support);
+            assert!(on || !drawn, "no supports are drawn when they are off");
+        }
+    }
+
+    #[test]
+    fn orientation_advice_names_its_price() {
+        let state = AppState::new_with_sample(1, ThemePreset::Graphite);
+        let mut rec = parts_fab::recommend_orientation(&state.mesh, &[]);
+        rec.should_reorient = true;
+        rec.recommended.orientation = parts_fab::BuildOrientation::SidePosY;
+        let mut advise = |overhangs: [f32; 2], strength: [f32; 2], has_fea: bool| {
+            (
+                rec.current.overhang_area_mm2,
+                rec.recommended.overhang_area_mm2,
+            ) = (overhangs[0], overhangs[1]);
+            (
+                rec.current.z_strength_score,
+                rec.recommended.z_strength_score,
+            ) = (strength[0], strength[1]);
+            let (advice, trade) = orientation_advice(&rec, has_fea);
+            (advice, trade.unwrap_or_default())
+        };
+        let cut = "Side +Y cuts overhangs 1033 → 119 mm²";
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            advise([1033.0, 119.0], [1.0, 0.85], true),
+            pair(cut, "−15% strength")
+        );
+        assert_eq!(advise([1033.0, 119.0], [1.0, 0.85], false), pair(cut, ""));
+        assert_eq!(
+            advise([20.0, 140.0], [0.6, 0.9], true),
+            pair("Side +Y gives +50% strength", "overhangs 20 → 140 mm²")
+        );
+        rec.should_reorient = false;
+        rec.recommended = rec.candidates[0].clone();
+        rec.recommended.orientation = parts_fab::BuildOrientation::UprightPosZ;
+        assert_eq!(
+            orientation_advice(&rec, true),
+            ("Keep upright +Z".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn pins_start_above_the_fold_with_every_model_listed() {
+        let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        for name in ["cable-clip", "geared-latch"] {
+            let path = samples.join(format!("{name}.parts"));
+            let mut state = AppState::from_target(path.to_str(), ThemePreset::Graphite)
+                .expect("the sample opens");
+            for tab in Tab::ALL {
+                state.set_tab(tab);
+                let rt = window(state, (1280.0, 800.0));
+                assert!(rt.presented("model_pick_3").is_some());
+                assert_no_overlap(&rt, "sidebar_scroll", &format!("{name}, {}", tab.label()));
+                let rect = |key: &str| rt.presented(key).expect("on screen").0;
+                let ([_, top, _, h], [_, y, _, _]) = (rect("sidebar_scroll"), rect("pin_row_0"));
+                // The heading, and the face the first pin is on.
+                assert!(
+                    y + 20.0 <= top + h,
+                    "the first pin of {name} is below the fold in {}",
+                    tab.label()
+                );
+                state = rt.state;
             }
         }
     }

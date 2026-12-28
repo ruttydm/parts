@@ -451,7 +451,17 @@ impl PartBuilder {
                 .iter()
                 .all(|(&(u, v), &cnt)| cnt == 1 && directed.get(&(v, u)).copied() == Some(1));
 
+        let face_base: HashMap<u32, &str> = self
+            .faces
+            .iter()
+            .map(|f| {
+                let base = f.path.split('[').next().unwrap_or(f.path.as_str());
+                (f.face_id, base)
+            })
+            .collect();
+
         let cos_sharp = SHARP_EDGE_DEG.to_radians().cos();
+        let cos_coplanar = 0.996_f32;
         let mut part_edges = Vec::new();
         for incidents in undirected.values() {
             if incidents.is_empty() {
@@ -463,11 +473,18 @@ impl PartBuilder {
                 let mut sharp = false;
                 'outer: for i in 0..incidents.len() {
                     for j in (i + 1)..incidents.len() {
-                        if incidents[i].face_id != incidents[j].face_id
-                            || incidents[i].normal.dot(incidents[j].normal) < cos_sharp
-                        {
+                        let dot_n = incidents[i].normal.dot(incidents[j].normal);
+                        if dot_n < cos_sharp {
                             sharp = true;
                             break 'outer;
+                        }
+                        if incidents[i].face_id != incidents[j].face_id {
+                            let bi = face_base.get(&incidents[i].face_id).copied().unwrap_or("");
+                            let bj = face_base.get(&incidents[j].face_id).copied().unwrap_or("");
+                            if bi != bj || dot_n < cos_coplanar {
+                                sharp = true;
+                                break 'outer;
+                            }
                         }
                     }
                 }

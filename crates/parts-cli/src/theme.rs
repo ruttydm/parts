@@ -113,6 +113,8 @@ pub struct ToolpathInks {
     pub inner: Color,
     pub infill: Color,
     pub support: Color,
+    /// Moves the stress field asked for, drawn over whatever kind they are.
+    pub reinforced: Color,
     pub travel: Color,
 }
 
@@ -363,12 +365,19 @@ impl Palette {
         } else {
             hues(&[0xa03fc4, 0x4d8f1f, 0xc2700a])
         };
+        let support = pick_distinct(&spare, &[arc, outer, inner, infill]);
+        let vivid = if self.is_dark {
+            hues(&[0xe848a8, 0x6f9bff, 0x9ad06a])
+        } else {
+            hues(&[0xe0267a, 0x2f5fd0, 0x4d8f1f])
+        };
         ToolpathInks {
             outer,
             arc,
             inner,
             infill,
-            support: pick_distinct(&spare, &[arc, outer, inner, infill]),
+            support,
+            reinforced: pick_distinct(&vivid, &[arc, outer, inner, infill, support]),
             travel: self.text_dim.alpha(0.42),
         }
     }
@@ -678,6 +687,7 @@ mod tests {
                 ("arc", inks.arc, 3.0),
                 ("infill", inks.infill, 3.0),
                 ("support", inks.support, 3.0),
+                ("reinforced", inks.reinforced, 3.0),
                 // Inner walls recede on purpose.
                 ("inner", inks.inner, 2.0),
             ];

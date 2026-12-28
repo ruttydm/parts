@@ -7,8 +7,9 @@ use crate::ast::{
 use crate::hardware::lookup_sku;
 use crate::units::{UnitEnv, eval_expr, quantity_from_unit};
 use parts_geom::{
-    Aabb, AnalyticSurface, BRepAssembly, BRepSolid, BoreSpec, MirrorAxis, Profile2D,
-    SceneMesh, Vec2, Vec3, ops,
+    Aabb, AnalyticSurface, BRepAssembly, BRepSolid, BoreSpec, LoftSection, MirrorAxis, Profile2D,
+    SceneMesh, ThreadSpec, Vec2, Vec3, boolean_intersect, boolean_subtract, boolean_union,
+    draft_extrude, fillet_top_bottom_edges, helical_thread, involute_gear_2d, loft, ops,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -643,6 +644,27 @@ fn eval_profile_expr(
             }
             Ok(Profile2D::polygon(&v))
         }
+        ProfileExpr::Gear {
+            teeth,
+            module,
+            bore,
+            pressure_angle,
+            line,
+        } => {
+            let z = eval_expr(teeth, env, *line)?
+                .expect_scalar(*line, "`gear` teeth")?
+                .round()
+                .max(6.0) as u32;
+            let m = eval_expr(module, env, *line)?.expect_length(*line, "`gear` module")?;
+            let bore_d = eval_expr(bore, env, *line)?.expect_length(*line, "`gear` bore")?;
+            let pa = match pressure_angle {
+                Some(pa_s) => {
+                    eval_expr(pa_s, env, *line)?.expect_angle(*line, "`gear` pressure_angle")?
+                }
+                None => 20.0,
+            };
+            Ok(involute_gear_2d(z, m, pa, bore_d))
+        }
         ProfileExpr::Var { name, line } => profiles
             .get(name)
             .cloned()
@@ -714,6 +736,55 @@ fn eval_solid_expr(
             let prof = eval_profile_expr(profile, env, profiles)?;
             let h = eval_expr(height, env, *line)?.expect_length(*line, "`extrude` height")?;
             let solid = ops::extrude(&prof, h, part_name)?;
+            Ok((vec![solid], Vec::new()))
+        }
+        SolidExpr::Draft {
+            profile,
+            height,
+            angle,
+            line,
+        } => {
+            let prof = eval_profile_expr(profile, env, profiles)?;
+            let h = eval_expr(height, env, *line)?.expect_length(*line, "`draft` height")?;
+            let deg = eval_expr(angle, env, *line)?.expect_angle(*line, "`draft` angle")?;
+            let solid = draft_extrude(&prof, h, deg, part_name)?;
+            Ok((vec![solid], Vec::new()))
+        }
+        SolidExpr::Thread {
+            major_d,
+            pitch,
+            length,
+            internal,
+            line,
+        } => {
+            let d = eval_expr(major_d, env, *line)?.expect_length(*line, "`thread` major_d")?;
+            let p = eval_expr(pitch, env, *line)?.expect_length(*line, "`thread` pitch")?;
+            let len = eval_expr(length, env, *line)?.expect_length(*line, "`thread` length")?;
+            let spec = if *internal {
+                ThreadSpec::internal_metric(d, p, len)
+            } else {
+                ThreadSpec::external_metric(d, p, len)
+            };
+            let solid = helical_thread(&spec, part_name)?;
+            Ok((vec![solid], Vec::new()))
+        }
+        SolidExpr::Loft { sections, line } => {
+            let mut loft_secs = Vec::with_capacity(sections.len());
+            for sec in sections {
+                let prof = eval_profile_expr(&sec.profile, env, profiles)?;
+                let z = eval_expr(&sec.z, env, *line)?.expect_length(*line, "`loft` section z")?;
+                let mut ls = LoftSection::new(prof, z);
+                if let Some(rot_s) = &sec.rot {
+                    ls.rot_deg =
+                        eval_expr(rot_s, env, *line)?.expect_angle(*line, "`loft` section rot")?;
+                }
+                if let Some(sc_s) = &sec.scale {
+                    ls.scale = eval_expr(sc_s, env, *line)?
+                        .expect_scalar(*line, "`loft` section scale")?;
+                }
+                loft_secs.push(ls);
+            }
+            let solid = loft(&loft_secs, part_name)?;
             Ok((vec![solid], Vec::new()))
         }
         SolidExpr::Revolve {
@@ -800,8 +871,37 @@ fn eval_solid_expr(
                 Err(format!("line {line}: unknown solid identifier `{name}`"))
             }
         }
+        SolidExpr::Union { a, b, line } => {
+            let (base_solids, mut imports) = eval_solid_expr(
+                a,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                *line,
+            )?;
+            let (other_solids, other_imports) = eval_solid_expr(
+                b,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                *line,
+            )?;
+            imports.extend(other_imports);
+            let next = apply_boolean_union(base_solids, other_solids, part_name, *line)?;
+            Ok((next, imports))
+        }
         SolidExpr::Subtract { base, tool, line } => {
-            let (base_solids, imports) = eval_solid_expr(
+            let (base_solids, mut imports) = eval_solid_expr(
                 base,
                 part_name,
                 prog,
@@ -813,7 +913,49 @@ fn eval_solid_expr(
                 feature_lines,
                 *line,
             )?;
-            let next = apply_subtract_tool(base_solids, tool, env, *line)?;
+            let (tool_solids, tool_imports) = eval_solid_expr(
+                tool,
+                "cut_bore",
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                *line,
+            )?;
+            imports.extend(tool_imports);
+            let next = apply_boolean_subtract(base_solids, &tool_solids, *line)?;
+            Ok((next, imports))
+        }
+        SolidExpr::Intersect { a, b, line } => {
+            let (base_solids, mut imports) = eval_solid_expr(
+                a,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                *line,
+            )?;
+            let (other_solids, other_imports) = eval_solid_expr(
+                b,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                *line,
+            )?;
+            imports.extend(other_imports);
+            let next = apply_boolean_intersect(base_solids, &other_solids, *line)?;
             Ok((next, imports))
         }
         SolidExpr::Pipe { base, op, line } => {
@@ -862,12 +1004,12 @@ fn eval_solid_expr(
 fn apply_solid_pipe_op(
     solids: Vec<BRepSolid>,
     op: &SolidPipeOp,
-    _part_name: &str,
-    _prog: &PartsProgram,
+    part_name: &str,
+    prog: &PartsProgram,
     env: &UnitEnv,
     profiles: &BTreeMap<String, Profile2D>,
-    _solid_vars: &BTreeMap<String, Vec<BRepSolid>>,
-    _source_path: Option<&Path>,
+    solid_vars: &BTreeMap<String, Vec<BRepSolid>>,
+    source_path: Option<&Path>,
     ref_errors: &mut Vec<String>,
     feature_lines: &mut Vec<(String, usize)>,
     line: usize,
@@ -922,6 +1064,15 @@ fn apply_solid_pipe_op(
             solids
                 .iter()
                 .map(|s| ops::fillet_vertical_corners(s, r))
+                .collect()
+        }
+        SolidPipeOp::VariableFillet { r_top, r_bottom } => {
+            let rt = eval_expr(r_top, env, line)?.expect_length(line, "`variable_fillet` r_top")?;
+            let rb =
+                eval_expr(r_bottom, env, line)?.expect_length(line, "`variable_fillet` r_bottom")?;
+            solids
+                .iter()
+                .map(|s| fillet_top_bottom_edges(s, rt, rb, &s.name))
                 .collect()
         }
         SolidPipeOp::PatternLinear { count, dx, dy, dz } => {
@@ -1005,77 +1156,111 @@ fn apply_solid_pipe_op(
             feature_lines.push((feat_name.clone(), line));
             apply_boss_op(solids, &feat_name, spec, env, line)
         }
-        SolidPipeOp::Subtract(tool) => apply_subtract_tool(solids, tool, env, line),
+        SolidPipeOp::Union(other) => {
+            let (other_solids, _) = eval_solid_expr(
+                other,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                line,
+            )?;
+            apply_boolean_union(solids, other_solids, part_name, line)
+        }
+        SolidPipeOp::Subtract(tool) => {
+            let (tool_solids, _) = eval_solid_expr(
+                tool,
+                "cut_bore",
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                line,
+            )?;
+            apply_boolean_subtract(solids, &tool_solids, line)
+        }
+        SolidPipeOp::Intersect(other) => {
+            let (other_solids, _) = eval_solid_expr(
+                other,
+                part_name,
+                prog,
+                env,
+                profiles,
+                solid_vars,
+                source_path,
+                ref_errors,
+                feature_lines,
+                line,
+            )?;
+            apply_boolean_intersect(solids, &other_solids, line)
+        }
     }
 }
 
-/// Convert Partdown 2 / functional `subtract(base, tool)` where `tool` is a cylinder or box
-/// (optionally translated) into an exact analytic `add_bore` or `cut_pocket` operation!
-fn apply_subtract_tool(
-    solids: Vec<BRepSolid>,
-    tool: &SolidExpr,
-    env: &UnitEnv,
+fn apply_boolean_union(
+    base_solids: Vec<BRepSolid>,
+    other_solids: Vec<BRepSolid>,
+    part_name: &str,
     line: usize,
 ) -> Result<Vec<BRepSolid>, String> {
-    let mut offset = Vec3::ZERO;
-    let mut inner = tool;
-    while let SolidExpr::Pipe { base, op, .. } = inner {
-        if let SolidPipeOp::Translate(xs, ys, zs) = op {
-            offset.x += eval_expr(xs, env, line)?.expect_length(line, "subtract translate x")?;
-            offset.y += eval_expr(ys, env, line)?.expect_length(line, "subtract translate y")?;
-            offset.z += eval_expr(zs, env, line)?.expect_length(line, "subtract translate z")?;
-        }
-        inner = base;
+    let mut all = base_solids;
+    all.extend(other_solids);
+    let mut iter = all.into_iter();
+    let Some(mut acc) = iter.next() else {
+        return Err(format!("line {line}: `union(...)` has no input solids"));
+    };
+    for next in iter {
+        acc = boolean_union(&acc, &next, part_name)
+            .map_err(|e| format!("line {line}: `union(...)` failed: {e}"))?;
     }
+    Ok(vec![acc])
+}
 
-    match inner {
-        SolidExpr::Cylinder {
-            d,
-            is_radius,
-            h,
-            line: cl,
-        } => {
-            let dv = eval_expr(d, env, *cl)?.expect_length(*cl, "subtract cylinder diameter")?;
-            let dia = if *is_radius { dv * 2.0 } else { dv };
-            let hv = eval_expr(h, env, *cl)?.expect_length(*cl, "subtract cylinder height")?;
-            let mut out = Vec::with_capacity(solids.len());
-            for (idx, s) in solids.into_iter().enumerate() {
-                let bounds = s.bounds();
-                let solid_h = bounds.max.z - bounds.min.z;
-                let depth = if hv >= solid_h - 0.05 || offset.z <= bounds.min.z + 0.05 {
-                    None
-                } else {
-                    Some((bounds.max.z - offset.z).max(0.5))
-                };
-                let spec = BoreSpec {
-                    name: format!("cut_bore_{idx}"),
-                    center_xy: [offset.x, offset.y],
-                    axis: Vec3::Z,
-                    diameter: dia,
-                    depth,
-                    counterbore: None,
-                    chamfer: None,
-                    fit_hint: None,
-                };
-                out.push(ops::add_bore(&s, spec)?);
-            }
-            Ok(out)
-        }
-        SolidExpr::Box { w, d, h, line: bl } => {
-            let wv = eval_expr(w, env, *bl)?.expect_length(*bl, "subtract box w")?;
-            let dv = eval_expr(d, env, *bl)?.expect_length(*bl, "subtract box d")?;
-            let hv = eval_expr(h, env, *bl)?.expect_length(*bl, "subtract box h")?;
-            let prof = Profile2D::rect(wv, dv).translate(offset.x, offset.y);
-            let mut out = Vec::with_capacity(solids.len());
-            for (idx, s) in solids.into_iter().enumerate() {
-                out.push(ops::cut_pocket(&s, &format!("cut_pocket_{idx}"), &prof, hv)?);
-            }
-            Ok(out)
-        }
-        _ => Err(format!(
-            "line {line}: `subtract(...)` supports cylindrical or rectangular cut tools in v0.1"
-        )),
+fn apply_boolean_subtract(
+    base_solids: Vec<BRepSolid>,
+    tool_solids: &[BRepSolid],
+    line: usize,
+) -> Result<Vec<BRepSolid>, String> {
+    if tool_solids.is_empty() {
+        return Ok(base_solids);
     }
+    let mut out = Vec::with_capacity(base_solids.len());
+    for mut acc in base_solids {
+        let name = acc.name.clone();
+        for tool in tool_solids {
+            acc = boolean_subtract(&acc, tool, &name)
+                .map_err(|e| format!("line {line}: `subtract(...)` failed: {e}"))?;
+        }
+        out.push(acc);
+    }
+    Ok(out)
+}
+
+fn apply_boolean_intersect(
+    base_solids: Vec<BRepSolid>,
+    other_solids: &[BRepSolid],
+    line: usize,
+) -> Result<Vec<BRepSolid>, String> {
+    if other_solids.is_empty() {
+        return Ok(base_solids);
+    }
+    let mut out = Vec::with_capacity(base_solids.len());
+    for mut acc in base_solids {
+        let name = acc.name.clone();
+        for other in other_solids {
+            acc = boolean_intersect(&acc, other, &name)
+                .map_err(|e| format!("line {line}: `intersect(...)` failed: {e}"))?;
+        }
+        out.push(acc);
+    }
+    Ok(out)
 }
 
 fn eval_bore_spec(

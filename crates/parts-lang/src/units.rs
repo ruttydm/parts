@@ -168,7 +168,7 @@ pub fn parse_unit_token(unit: &str) -> Option<(UnitDim, f32)> {
         "GPa" => Some((UnitDim::Stress, 1000.0)),
         "kPa" => Some((UnitDim::Stress, 0.001)),
         "%" => Some((UnitDim::Scalar, 0.01)),
-        "scalar" | "ul" => Some((UnitDim::Scalar, 1.0)),
+        "scalar" | "ul" | "t" | "count" | "teeth" => Some((UnitDim::Scalar, 1.0)),
         _ => None,
     }
 }

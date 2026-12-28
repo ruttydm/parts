@@ -1,5 +1,25 @@
 #![forbid(unsafe_code)]
 
+pub mod fea;
+pub mod kinematics;
+pub mod xpbd;
+
+pub use fea::{
+    FeaConfig, FeaResult, FilamentKind, FilamentProps, PrintOrientation,
+    WorldEngineeringConstants, compare_orientations_fea, export_calculix_hollow_inp,
+    export_calculix_inp, export_calculix_uniaxial_inp, h8_element_stiffness, is_stiffness_spd,
+    orthotropic_stiffness_matrix, solve_h8_box_cantilever, solve_h8_box_uniaxial,
+    solve_h8_hollow_box_cantilever, solve_h8_mesh_fea, world_engineering_constants,
+};
+pub use kinematics::{
+    JointDef, JointKind, SnapFitPoint, SnapFitReport, SnapFitSpec, SweepResult, TippingReport,
+    check_joint_sweep, check_tipping_stability, compute_snap_fit_curve,
+};
+pub use xpbd::{
+    TryItAssertion, TryItSuiteReport, XPBD_DT, XPBD_DT_HZ, XPBD_SUBSTEPS, XpbdBody,
+    XpbdConstraint, XpbdFrame, XpbdWorld, run_try_it_suite,
+};
+
 use parts_geom::{PartKind, SceneMesh, measure_part_min_wall};
 use parts_lang::{ModelKind, PartDoc};
 use serde::{Deserialize, Serialize};
@@ -63,6 +83,7 @@ pub fn simulate(
         ModelKind::BearingBlock => simulate_bearing_block(doc, params, inputs),
         ModelKind::CableClip => simulate_cable_clip(doc, params, inputs),
         ModelKind::ElectronicsEnclosure => simulate_electronics_enclosure(doc, params, inputs),
+        ModelKind::GearedLatch => simulate_geared_latch(doc, params, inputs),
         ModelKind::Declarative => simulate_declarative(doc, mesh, params, inputs),
         ModelKind::External(_) => simulate_external(mesh, inputs),
     }
@@ -250,6 +271,65 @@ fn simulate_electronics_enclosure(
         swept_note: "Static 4-screw bolted enclosure assembly".into(),
         summary: format!(
             "Estimated enclosure lid & M3 boss orthotropic check ({load_n:.0} N lid load / {bolt_preload_n:.0} N boss pull): peak {peak_stress_mpa:.1} MPa on {critical_face} (XY SF {safety_factor_xy:.2}, Z-layer SF {safety_factor_z:.2}, δ {deflection_mm:.3} mm)."
+        ),
+        passed,
+    }
+}
+
+fn simulate_geared_latch(
+    doc: &PartDoc,
+    params: &BTreeMap<String, f32>,
+    inputs: &SimInputs,
+) -> SimReport {
+    let module_mm = param_val(doc, params, "gear_module", 1.6).max(0.8);
+    let teeth = param_val(doc, params, "teeth", 14.0).clamp(10.0, 24.0);
+    let wall = param_val(doc, params, "wall", 3.6).max(1.2);
+    let width = param_val(doc, params, "width", 16.0).max(8.0);
+    let load_n = inputs.load_n.max(0.1);
+    let ang = inputs.latch_angle_deg;
+
+    // Lewis involute gear tooth bending stress (Y ≈ 0.28 for 14T 20° PA, face width ≈ 0.35 * width)
+    let face_w = (width * 0.38).max(4.0);
+    let pitch_r = 0.5 * module_mm * teeth;
+    let ft_n = load_n * (1.25 / (pitch_r / 11.0).max(0.6));
+    let lewis_y = 0.28_f32;
+    let sigma_tooth = ft_n / (face_w * module_mm * lewis_y).max(1.0);
+
+    // Cam hook root bending under latch pull
+    let hook_t = (wall * 1.15).max(2.6);
+    let hook_arm = (module_mm * 5.0).max(6.0);
+    let z_hook = (face_w * hook_t * hook_t) / 6.0;
+    let i_hook = (face_w * hook_t.powi(3)) / 12.0;
+    let sigma_hook = 1.4 * (load_n * hook_arm) / z_hook.max(1.0);
+    let defl_mm = (load_n * hook_arm.powi(3)) / (3.0 * PETG_MODULUS_MPA * i_hook.max(1.0));
+
+    let (peak_stress_mpa, critical_face) = if sigma_hook >= sigma_tooth {
+        (sigma_hook, "cam.hook".to_string())
+    } else {
+        (sigma_tooth, "cam.teeth".to_string())
+    };
+    let safety_factor_xy = (PETG_YIELD_XY_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let safety_factor_z = (PETG_YIELD_Z_MPA / peak_stress_mpa.max(0.01)).min(99.9);
+    let swept_collision = !(0.0..=95.0).contains(&ang);
+    let swept_note = if swept_collision {
+        format!("Cam angle {ang:.0}° exceeds 0°..95° stop")
+    } else {
+        format!("Involute cam & pinion mesh cleanly at {ang:.0}° (0°..95° clear)")
+    };
+    let passed = !swept_collision && safety_factor_z >= 1.5;
+
+    SimReport {
+        peak_stress_mpa,
+        yield_xy_mpa: PETG_YIELD_XY_MPA,
+        yield_z_mpa: PETG_YIELD_Z_MPA,
+        safety_factor_xy,
+        safety_factor_z,
+        deflection_mm: defl_mm,
+        critical_face: critical_face.clone(),
+        swept_collision,
+        swept_note,
+        summary: format!(
+            "Articulated geared latch ({teeth:.0}T m={module_mm:.1}, {load_n:.0} N hook load): peak {peak_stress_mpa:.1} MPa on {critical_face} (XY SF {safety_factor_xy:.2}, Z-layer SF {safety_factor_z:.2}, δ {defl_mm:.3} mm)."
         ),
         passed,
     }

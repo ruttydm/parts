@@ -46,6 +46,8 @@ pub struct DrawParams<'a> {
     pub hidden_parts: &'a [bool],
     pub show_grid: bool,
     pub show_edges: bool,
+    pub stress_values: Option<&'a [f32]>,
+    pub stress_rev: u64,
 }
 
 /// All pipelines, buffers, and resizable offscreen targets bound to one `rune_gpu::Device`.
@@ -572,19 +574,28 @@ impl CadGpuEngine {
 
         self.ensure_targets(device, target_w, target_h);
 
-        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color changed.
+        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/FEA-stress changed.
+        let fea_mode = params.mode == RenderMode::FeaStress;
         let mkey = MeshUploadKey::new(
             params.mesh_rev,
             params.explode,
             params.hidden_parts,
             params.edge_color,
+            params.stress_rev,
+            fea_mode,
         );
         if self.mesh_key.as_ref() != Some(&mkey) {
+            let stress_for_fea = if fea_mode {
+                Some(params.stress_values.unwrap_or(&[]))
+            } else {
+                None
+            };
             let (solid_f, indices, edge_f) = pack_scene_geometry(
                 params.mesh,
                 params.explode,
                 params.hidden_parts,
                 params.edge_color,
+                stress_for_fea,
             );
             let solid_bytes: &[u8] = bytemuck::cast_slice(&solid_f);
             if !solid_bytes.is_empty() {
@@ -888,6 +899,12 @@ pub fn render_headless_rgba(
                 hidden_parts: &opts.hidden_parts,
                 show_grid: true,
                 show_edges: true,
+                stress_values: if opts.mode == RenderMode::FeaStress {
+                    opts.stress_values.as_deref().map(Vec::as_slice)
+                } else {
+                    None
+                },
+                stress_rev: rev,
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());
@@ -997,6 +1014,12 @@ pub fn render_headless_rgba(
                 hidden_parts: &opts.hidden_parts,
                 show_grid: true,
                 show_edges: true,
+                stress_values: if opts.mode == RenderMode::FeaStress {
+                    opts.stress_values.as_deref().map(Vec::as_slice)
+                } else {
+                    None
+                },
+                stress_rev: rev,
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());

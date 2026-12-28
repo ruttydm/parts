@@ -2945,7 +2945,7 @@ fn contour_centroid(c: &Contour2D) -> Vec2 {
 
 /// Reconstruct the exact 2D outer contour (preserving `Circle` / `RoundedRect` / `Slot` metadata)
 /// of a horizontal planar face.
-fn extract_top_face_contour_2d(solid: &BRepSolid, face_idx: usize) -> Result<Contour2D, String> {
+pub(crate) fn extract_top_face_contour_2d(solid: &BRepSolid, face_idx: usize) -> Result<Contour2D, String> {
     let face = &solid.faces[face_idx];
     let outer_lp = face
         .loops
@@ -2956,7 +2956,7 @@ fn extract_top_face_contour_2d(solid: &BRepSolid, face_idx: usize) -> Result<Con
     Ok(loop_to_contour_2d(solid, outer_lp))
 }
 
-fn extract_face_hole_contours_2d(solid: &BRepSolid, face_idx: usize) -> Vec<Contour2D> {
+pub(crate) fn extract_face_hole_contours_2d(solid: &BRepSolid, face_idx: usize) -> Vec<Contour2D> {
     let face = &solid.faces[face_idx];
     face.loops
         .iter()

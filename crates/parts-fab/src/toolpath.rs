@@ -1,11 +1,14 @@
-use crate::infill::{InfillPattern, generate_infill_polylines};
+use crate::infill::{
+    InfillPattern, PlateStressCircle, generate_infill_polylines_with_stress_zones,
+};
 use crate::plate::BedExclusionZone;
+use crate::purge::build_purge_tower_polylines;
 use crate::slicer::{
     AnalyticArcCircle, SlicedLoop, SlicedPartLayer, min_dist_to_loops, offset_loop_into_solid,
     point_in_solid, point_to_segment_dist_sq, signed_area_2d,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 
 pub const FILAMENT_DIAMETER_MM: f32 = 1.75;
@@ -13,6 +16,21 @@ pub const FILAMENT_AREA_MM2: f32 = PI * 0.875 * 0.875;
 
 type PerimeterShell = (Vec<[f32; 2]>, Vec<String>, f32, ToolpathKind);
 type VariableBead = ([f32; 2], [f32; 2], f32, String);
+type ScarfSubSeg = ([f32; 2], [f32; 2], f32, f32, String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SupportStyle {
+    #[default]
+    Grid,
+    Tree,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SeamStyle {
+    #[default]
+    Aligned,
+    Scarf,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolpathKind {
@@ -35,6 +53,18 @@ pub struct ToolpathMove {
     pub feed_mm_min: f32,
     pub extrusion_mm: f32,
     pub face_path: Option<String>,
+    #[serde(default)]
+    pub reinforced: bool,
+    #[serde(default)]
+    pub scarf: bool,
+    #[serde(default)]
+    pub tree_support: bool,
+    #[serde(default)]
+    pub prime_tower: bool,
+    #[serde(default)]
+    pub z_override_mm: Option<f32>,
+    #[serde(default)]
+    pub tool_index: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +85,12 @@ pub struct LayerToolpath {
     pub seam_on_protected_count: usize,
     pub extrusion_mm: f32,
     pub est_seconds: f32,
+    #[serde(default)]
+    pub reinforced_moves: usize,
+    #[serde(default)]
+    pub scarf_moves: usize,
+    #[serde(default)]
+    pub tree_support_moves: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +105,15 @@ pub struct ToolpathParams {
     pub protected_seam_faces: Vec<String>,
     pub plate_mm: [f32; 2],
     pub exclusion_zones: Vec<BedExclusionZone>,
+    pub seam_style: SeamStyle,
+    pub scarf_length_mm: f32,
+    pub tree_supports: bool,
+    pub stress_circles_by_part: HashMap<u32, Vec<PlateStressCircle>>,
+    pub part_tools: HashMap<u32, u8>,
+    pub default_layer_tool: u8,
+    pub support_tool: u8,
+    pub purge_tower_bounds: Option<[f32; 4]>,
+    pub multi_material: bool,
 }
 
 /// Parse `seam away from <face_pattern>` directives from `.parts` source text.
@@ -154,13 +199,75 @@ pub fn extrusion_for_move(length_mm: f32, width_mm: f32, layer_h: f32) -> f32 {
     (length_mm * width_mm * layer_h) / FILAMENT_AREA_MM2
 }
 
+#[inline]
+fn segment_in_stress_zone(a: [f32; 2], b: [f32; 2], zones: &[PlateStressCircle], margin: f32) -> bool {
+    zones.iter().any(|z| {
+        let r = (z.radius_mm + margin).max(0.0);
+        point_to_segment_dist_sq(z.center_xy, a, b) <= r * r
+    })
+}
+
+/// Exact analytical intersection of 2D line segment `a -> b` with a circle `(center, radius)`.
+fn clip_segment_to_circle(
+    a: [f32; 2],
+    b: [f32; 2],
+    center: [f32; 2],
+    radius: f32,
+) -> Option<([f32; 2], [f32; 2])> {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let fx = a[0] - center[0];
+    let fy = a[1] - center[1];
+    let aa = dx * dx + dy * dy;
+    if aa < 1e-10 {
+        return None;
+    }
+    let bb = 2.0 * (fx * dx + fy * dy);
+    let cc = fx * fx + fy * fy - radius * radius;
+    let disc = bb * bb - 4.0 * aa * cc;
+    if disc < 0.0 {
+        return None;
+    }
+    let s = disc.sqrt();
+    let t0 = ((-bb - s) / (2.0 * aa)).clamp(0.0, 1.0);
+    let t1 = ((-bb + s) / (2.0 * aa)).clamp(0.0, 1.0);
+    if t1 - t0 < 1e-4 {
+        return None;
+    }
+    let pa = [a[0] + dx * t0, a[1] + dy * t0];
+    let pb = [a[0] + dx * t1, a[1] + dy * t1];
+    if (pb[0] - pa[0]).hypot(pb[1] - pa[1]) >= 0.15 {
+        Some((pa, pb))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn loop_near_stress_zone(pts: &[[f32; 2]], zones: &[PlateStressCircle], margin: f32) -> bool {
+    let n = pts.len();
+    if zones.is_empty() || n < 2 {
+        return false;
+    }
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        if segment_in_stress_zone(a, b, zones, margin) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Build the complete ordered toolpath for a single layer on one plate, including:
 /// - Calibrated native `G2`/`G3` circular arcs on vertical analytic bores & bosses,
-/// - Concentric + Arachne variable-width perimeters,
-/// - Semantic named-face Z-seam avoidance (`seam away from`),
-/// - Gyroid or Grid clipped infill,
-/// - Clipped grid supports,
+/// - Concentric + Arachne variable-width perimeters + FEA local `+2` reinforced walls,
+/// - Semantic named-face Z-seam avoidance + optional smooth Z+E Scarf-Joint seams,
+/// - Gyroid or Grid clipped infill + FEA `2×` denser localized reinforced infill,
+/// - Clipped Grid or Organic Tree supports,
+/// - Multi-material smart tool ordering & prime tower extrusion,
 /// - Deterministic trapezoidal kinematic time estimation.
+#[allow(clippy::too_many_arguments)]
 pub fn build_layer_toolpath(
     plate_index: usize,
     layer_index: usize,
@@ -169,6 +276,7 @@ pub fn build_layer_toolpath(
     support_polylines: &[Vec<[f32; 2]>],
     params: &ToolpathParams,
     head_pos: &mut [f32; 2],
+    active_tool: &mut Option<u8>,
 ) -> LayerToolpath {
     let mut moves: Vec<ToolpathMove> = Vec::new();
     let mut seams: Vec<SeamMarker> = Vec::new();
@@ -231,10 +339,76 @@ pub fn build_layer_toolpath(
                 .any(|ez| ez.intersects_segment(a, b))
     };
 
-    for part in part_layers {
+    // Order parts on this layer by tool so whichever tool is already loaded prints FIRST
+    // (halving tool swaps per layer just like modern multi-material slicers!).
+    let mut ordered_parts: Vec<(&SlicedPartLayer, u8)> = part_layers
+        .iter()
+        .map(|pl| {
+            let t = if params.multi_material {
+                params
+                    .part_tools
+                    .get(&pl.part_id)
+                    .copied()
+                    .unwrap_or(params.default_layer_tool)
+            } else {
+                0
+            };
+            (pl, t)
+        })
+        .collect();
+    if params.multi_material && ordered_parts.len() > 1 {
+        let cur_t = active_tool.unwrap_or(0);
+        ordered_parts.sort_by_key(|&(_, t)| if t == cur_t { 0u8 } else { 1u8 + t });
+    }
+
+    let mut tower_printed_this_layer = false;
+
+    let emit_tower = |tool_idx: u8,
+                      swapped: bool,
+                      head_pos: &mut [f32; 2],
+                      moves: &mut Vec<ToolpathMove>| {
+        if let Some(tb) = params.purge_tower_bounds {
+            let tower_lines = build_purge_tower_polylines(tb, layer_index, nozzle, swapped);
+            for line in tower_lines {
+                emit_polyline_tagged(
+                    &line,
+                    ToolpathKind::Support,
+                    nozzle,
+                    layer_h,
+                    feed_support,
+                    feed_travel,
+                    &move_safe,
+                    head_pos,
+                    moves,
+                    false,
+                    false,
+                    true,
+                    tool_idx,
+                );
+            }
+        }
+    };
+
+    for (part, tool_idx) in ordered_parts {
+        // Trigger prime tower flush whenever tool switches on a multi-material build
+        if params.multi_material {
+            let switched = active_tool.is_some_and(|prev| prev != tool_idx);
+            *active_tool = Some(tool_idx);
+            if switched {
+                emit_tower(tool_idx, true, head_pos, &mut moves);
+                tower_printed_this_layer = true;
+            }
+        }
+
+        let part_zones: &[PlateStressCircle] = params
+            .stress_circles_by_part
+            .get(&part.part_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
         let mut arachne_seen: HashSet<(i32, i32)> = HashSet::new();
 
-        // 1. Perimeters: emit inner walls first then outer wall (or analytic bore arcs)
+        // 1. Perimeters: emit inner walls + localized FEA reinforced walls first, then outer wall
         for lp in &part.loops {
             if let Some(circle) = &lp.analytic_circle {
                 emit_analytic_circle_walls(
@@ -244,6 +418,8 @@ pub fn build_layer_toolpath(
                     nozzle,
                     layer_h,
                     params,
+                    part_zones,
+                    tool_idx,
                     feed_arc,
                     feed_inner,
                     feed_travel,
@@ -278,7 +454,6 @@ pub fn build_layer_toolpath(
                 if let Some((ptsw, pathsw)) =
                     offset_loop_into_solid(&lp.points, &lp.face_paths, inset_w, lp.is_hole)
                 {
-                    // Verify inner wall remains inside the solid and doesn't cross opposite walls
                     if loop_stays_in_solid(&ptsw, &part.loops, nozzle * 0.35) {
                         shells.push((ptsw, pathsw, nozzle, ToolpathKind::InnerPerimeter));
                     } else {
@@ -286,6 +461,74 @@ pub fn build_layer_toolpath(
                     }
                 } else {
                     break;
+                }
+            }
+
+            // FEA stress-zone local wall boosting: up to +2 extra localized reinforced walls!
+            let near_stress = loop_near_stress_zone(
+                &lp.points,
+                part_zones,
+                (walls as f32 + 2.5) * nozzle,
+            );
+            let mut extra_reinforced_shells: Vec<(Vec<[f32; 2]>, Vec<String>)> = Vec::new();
+            if near_stress {
+                for extra_w in walls..(walls + 2) {
+                    let inset_w = nozzle * (0.5 + extra_w as f32);
+                    if let Some((ptsw, pathsw)) =
+                        offset_loop_into_solid(&lp.points, &lp.face_paths, inset_w, lp.is_hole)
+                    {
+                        if loop_stays_in_solid(&ptsw, &part.loops, nozzle * 0.30) {
+                            extra_reinforced_shells.push((ptsw, pathsw));
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            // Emit localized +2 extra reinforced wall segments clipped cleanly to each stress zone
+            let mut emitted_extra_reinforced = false;
+            for (rpts, rpaths) in extra_reinforced_shells.into_iter().rev() {
+                let rn = rpts.len();
+                for step in 0..rn {
+                    let i0 = step;
+                    let i1 = (step + 1) % rn;
+                    let a = rpts[i0];
+                    let b = rpts[i1];
+                    let fp = rpaths.get(i0).cloned().unwrap_or_else(|| "wall".to_string());
+                    for z in part_zones {
+                        let Some((ca, cb)) =
+                            clip_segment_to_circle(a, b, z.center_xy, z.radius_mm + nozzle * 1.5)
+                        else {
+                            continue;
+                        };
+                        let dist = (cb[0] - ca[0]).hypot(cb[1] - ca[1]);
+                        if dist < 0.15 || !move_safe(ca, cb) {
+                            continue;
+                        }
+                        push_travel(&mut moves, head_pos, ca, feed_travel, tool_idx);
+                        moves.push(ToolpathMove {
+                            kind: ToolpathKind::InnerPerimeter,
+                            from: ca,
+                            to: cb,
+                            arc_ij: None,
+                            clockwise: false,
+                            width_mm: nozzle,
+                            feed_mm_min: feed_inner,
+                            extrusion_mm: extrusion_for_move(dist, nozzle, layer_h),
+                            face_path: Some(fp.clone()),
+                            reinforced: true,
+                            scarf: false,
+                            tree_support: false,
+                            prime_tower: false,
+                            z_override_mm: None,
+                            tool_index: tool_idx,
+                        });
+                        *head_pos = cb;
+                        emitted_extra_reinforced = true;
+                    }
                 }
             }
 
@@ -308,7 +551,9 @@ pub fn build_layer_toolpath(
                     if dist < 0.25 {
                         continue;
                     }
-                    push_travel(&mut moves, head_pos, a, feed_travel);
+                    let is_reinf = near_stress
+                        && segment_in_stress_zone(a, b, part_zones, nozzle * 1.2);
+                    push_travel(&mut moves, head_pos, a, feed_travel, tool_idx);
                     let f_var = clamp_feed_for_flow(
                         120.0,
                         var_width,
@@ -326,6 +571,12 @@ pub fn build_layer_toolpath(
                         feed_mm_min: f_var,
                         extrusion_mm: extrusion_for_move(dist, var_width, layer_h),
                         face_path: Some(fpath),
+                        reinforced: is_reinf,
+                        scarf: false,
+                        tree_support: false,
+                        prime_tower: false,
+                        z_override_mm: None,
+                        tool_index: tool_idx,
                     });
                     *head_pos = b;
                 }
@@ -348,12 +599,32 @@ pub fn build_layer_toolpath(
                 }
 
                 let start = pts[seam_idx];
-                push_travel(&mut moves, head_pos, start, feed_travel);
+                push_travel(&mut moves, head_pos, start, feed_travel, tool_idx);
                 let feed = if kind == ToolpathKind::OuterPerimeter {
                     feed_outer
                 } else {
                     feed_inner
                 };
+
+                // Scarf-Joint Seam on OuterPerimeter when `seam_style == SeamStyle::Scarf`
+                if kind == ToolpathKind::OuterPerimeter && params.seam_style == SeamStyle::Scarf {
+                    emit_scarf_outer_loop(
+                        &pts,
+                        &fpaths,
+                        seam_idx,
+                        &seam_face,
+                        width,
+                        layer_h,
+                        z_mm,
+                        feed_outer,
+                        params.scarf_length_mm,
+                        tool_idx,
+                        &move_safe,
+                        head_pos,
+                        &mut moves,
+                    );
+                    continue;
+                }
 
                 let n = pts.len();
                 for step in 0..n {
@@ -369,35 +640,65 @@ pub fn build_layer_toolpath(
                         .get(i0)
                         .cloned()
                         .unwrap_or_else(|| seam_face.clone());
+                    // On thin walls where +2 extra offset shells could not fit inside solid,
+                    // reinforce existing inner perimeter moves passing through the stress zone
+                    let is_reinf = near_stress
+                        && !emitted_extra_reinforced
+                        && kind == ToolpathKind::InnerPerimeter
+                        && segment_in_stress_zone(a, b, part_zones, nozzle * 1.2);
+                    let eff_w = if is_reinf {
+                        (width * 1.15).min(0.62)
+                    } else {
+                        width
+                    };
+                    let eff_feed = if is_reinf {
+                        clamp_feed_for_flow(
+                            125.0,
+                            eff_w,
+                            nozzle,
+                            layer_h,
+                            params.max_volumetric_speed_mm3_s,
+                        )
+                    } else {
+                        feed
+                    };
                     moves.push(ToolpathMove {
                         kind,
                         from: a,
                         to: b,
                         arc_ij: None,
                         clockwise: false,
-                        width_mm: width,
-                        feed_mm_min: feed,
-                        extrusion_mm: extrusion_for_move(dist, width, layer_h),
+                        width_mm: eff_w,
+                        feed_mm_min: eff_feed,
+                        extrusion_mm: extrusion_for_move(dist, eff_w, layer_h),
                         face_path: Some(fp),
+                        reinforced: is_reinf,
+                        scarf: false,
+                        tree_support: false,
+                        prime_tower: false,
+                        z_override_mm: None,
+                        tool_index: tool_idx,
                     });
                     *head_pos = b;
                 }
             }
         }
 
-        // 2. Clipped Gyroid or Grid Infill strictly inside cavity
-        let mut infill_lines = generate_infill_polylines(
-            &part.loops,
-            z_mm,
-            params.infill_pattern,
-            params.infill_density,
-            nozzle,
-            walls,
-            layer_index,
-        );
-        order_polylines_nearest(&mut infill_lines, *head_pos);
-        for line in infill_lines {
-            emit_polyline(
+        // 2. Clipped Gyroid or Grid Infill + FEA 2x denser localized Reinforced Infill
+        let (mut regular_infill, mut reinforced_infill) =
+            generate_infill_polylines_with_stress_zones(
+                &part.loops,
+                z_mm,
+                params.infill_pattern,
+                params.infill_density,
+                nozzle,
+                walls,
+                layer_index,
+                part_zones,
+            );
+        order_polylines_nearest(&mut regular_infill, *head_pos);
+        for line in regular_infill {
+            emit_polyline_tagged(
                 &line,
                 ToolpathKind::Infill,
                 nozzle,
@@ -407,29 +708,89 @@ pub fn build_layer_toolpath(
                 &move_safe,
                 head_pos,
                 &mut moves,
+                false,
+                false,
+                false,
+                tool_idx,
+            );
+        }
+        order_polylines_nearest(&mut reinforced_infill, *head_pos);
+        for line in reinforced_infill {
+            emit_polyline_tagged(
+                &line,
+                ToolpathKind::Infill,
+                nozzle,
+                layer_h,
+                feed_infill,
+                feed_travel,
+                &move_safe,
+                head_pos,
+                &mut moves,
+                true,
+                false,
+                false,
+                tool_idx,
             );
         }
     }
 
-    // 3. Support Grid Polylines
-    let mut sup = support_polylines.to_vec();
-    order_polylines_nearest(&mut sup, *head_pos);
-    for line in sup {
-        emit_polyline(
-            &line,
-            ToolpathKind::Support,
-            nozzle,
-            layer_h,
-            feed_support,
-            feed_travel,
-            &move_safe,
-            head_pos,
-            &mut moves,
-        );
+    // 3. Support Polylines (Grid or Organic Tree)
+    if !support_polylines.is_empty() {
+        let sup_tool = if params.multi_material {
+            params.support_tool
+        } else {
+            0
+        };
+        if params.multi_material {
+            let switched = active_tool.is_some_and(|prev| prev != sup_tool);
+            *active_tool = Some(sup_tool);
+            if switched {
+                emit_tower(sup_tool, true, head_pos, &mut moves);
+                tower_printed_this_layer = true;
+            }
+        }
+        let mut sup = support_polylines.to_vec();
+        order_polylines_nearest(&mut sup, *head_pos);
+        for line in sup {
+            emit_polyline_tagged(
+                &line,
+                ToolpathKind::Support,
+                nozzle,
+                layer_h,
+                feed_support,
+                feed_travel,
+                &move_safe,
+                head_pos,
+                &mut moves,
+                false,
+                params.tree_supports,
+                false,
+                sup_tool,
+            );
+        }
+    }
+
+    // 4. Stabilizing prime-tower shell on non-swap multi-material layers so the tower stays solid
+    if params.multi_material && !tower_printed_this_layer && params.purge_tower_bounds.is_some() {
+        let cur_tool = active_tool.unwrap_or(params.default_layer_tool);
+        *active_tool = Some(cur_tool);
+        emit_tower(cur_tool, false, head_pos, &mut moves);
     }
 
     let extrusion_mm: f32 = moves.iter().map(|m| m.extrusion_mm).sum();
     let est_seconds = estimate_layer_kinematic_seconds(&moves);
+    let reinforced_moves = moves
+        .iter()
+        .filter(|m| m.kind != ToolpathKind::Travel && m.reinforced)
+        .count();
+    let scarf_moves = moves
+        .iter()
+        .filter(|m| m.kind != ToolpathKind::Travel && m.scarf)
+        .count();
+    let tree_support_moves = moves
+        .iter()
+        .filter(|m| m.kind == ToolpathKind::Support && m.tree_support)
+        .count();
 
     LayerToolpath {
         layer_index,
@@ -441,6 +802,178 @@ pub fn build_layer_toolpath(
         seam_on_protected_count,
         extrusion_mm,
         est_seconds,
+        reinforced_moves,
+        scarf_moves,
+        tree_support_moves,
+    }
+}
+
+/// Emit an outer perimeter loop ending with a smooth 4-stage Z+E ramped scarf-joint seam
+/// over the final `scarf_length_mm` (preserving all intermediate polygon corners and bed bounds).
+#[allow(clippy::too_many_arguments)]
+fn emit_scarf_outer_loop(
+    pts: &[[f32; 2]],
+    fpaths: &[String],
+    seam_idx: usize,
+    seam_face: &str,
+    width: f32,
+    layer_h: f32,
+    z_mm: f32,
+    feed_outer: f32,
+    scarf_length_mm: f32,
+    tool_idx: u8,
+    move_safe: &dyn Fn([f32; 2], [f32; 2]) -> bool,
+    head_pos: &mut [f32; 2],
+    moves: &mut Vec<ToolpathMove>,
+) {
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+
+    // Build ordered edge list starting & ending at `seam_idx`
+    let mut edges: Vec<([f32; 2], [f32; 2], f32, String)> = Vec::with_capacity(n);
+    let mut total_len = 0.0_f32;
+    for step in 0..n {
+        let i0 = (seam_idx + step) % n;
+        let i1 = (seam_idx + step + 1) % n;
+        let a = pts[i0];
+        let b = pts[i1];
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if len < 1e-4 {
+            continue;
+        }
+        let fp = fpaths
+            .get(i0)
+            .cloned()
+            .unwrap_or_else(|| seam_face.to_string());
+        edges.push((a, b, len, fp));
+        total_len += len;
+    }
+    if edges.is_empty() {
+        return;
+    }
+
+    let scarf_len = scarf_length_mm.clamp(2.0, 20.0).min(total_len * 0.35);
+    let split_dist = (total_len - scarf_len).max(0.0);
+
+    // Separate normal portion [0 .. split_dist] and scarf tail [split_dist .. total_len]
+    let mut scarf_edges: Vec<([f32; 2], [f32; 2], f32, String)> = Vec::new();
+    let mut acc = 0.0_f32;
+
+    for (a, b, len, fp) in edges {
+        let next_acc = acc + len;
+        if next_acc <= split_dist + 1e-4 || scarf_len < 1.0 {
+            if move_safe(a, b) {
+                moves.push(ToolpathMove {
+                    kind: ToolpathKind::OuterPerimeter,
+                    from: a,
+                    to: b,
+                    arc_ij: None,
+                    clockwise: false,
+                    width_mm: width,
+                    feed_mm_min: feed_outer,
+                    extrusion_mm: extrusion_for_move(len, width, layer_h),
+                    face_path: Some(fp),
+                    reinforced: false,
+                    scarf: false,
+                    tree_support: false,
+                    prime_tower: false,
+                    z_override_mm: None,
+                    tool_index: tool_idx,
+                });
+                *head_pos = b;
+            }
+        } else if acc < split_dist {
+            let t = ((split_dist - acc) / len).clamp(0.0, 1.0);
+            let mid = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let l1 = (mid[0] - a[0]).hypot(mid[1] - a[1]);
+            if l1 >= 1e-4 && move_safe(a, mid) {
+                moves.push(ToolpathMove {
+                    kind: ToolpathKind::OuterPerimeter,
+                    from: a,
+                    to: mid,
+                    arc_ij: None,
+                    clockwise: false,
+                    width_mm: width,
+                    feed_mm_min: feed_outer,
+                    extrusion_mm: extrusion_for_move(l1, width, layer_h),
+                    face_path: Some(fp.clone()),
+                    reinforced: false,
+                    scarf: false,
+                    tree_support: false,
+                    prime_tower: false,
+                    z_override_mm: None,
+                    tool_index: tool_idx,
+                });
+                *head_pos = mid;
+            }
+            let l2 = (b[0] - mid[0]).hypot(b[1] - mid[1]);
+            if l2 >= 1e-4 {
+                scarf_edges.push((mid, b, l2, fp));
+            }
+        } else {
+            scarf_edges.push((a, b, len, fp));
+        }
+        acc = next_acc;
+    }
+
+    if scarf_edges.is_empty() {
+        return;
+    }
+
+    // Subdivide scarf tail across 4 smooth Z+E ramp milestones preserving intermediate corners!
+    let milestones = [0.25 * scarf_len, 0.50 * scarf_len, 0.75 * scarf_len];
+    let mut sub_segs: Vec<ScarfSubSeg> = Vec::new();
+    let mut s_acc = 0.0_f32;
+    for (a, b, len, fp) in scarf_edges {
+        let mut cur_p = a;
+        let mut cur_s = s_acc;
+        let end_s = s_acc + len;
+        for &m_dist in &milestones {
+            if m_dist > cur_s + 0.05 && m_dist < end_s - 0.05 {
+                let frac = ((m_dist - s_acc) / len).clamp(0.0, 1.0);
+                let cut_p = [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+                sub_segs.push((cur_p, cut_p, cur_s, m_dist, fp.clone()));
+                cur_p = cut_p;
+                cur_s = m_dist;
+            }
+        }
+        if end_s - cur_s > 1e-4 {
+            sub_segs.push((cur_p, b, cur_s, end_s, fp));
+        }
+        s_acc = end_s;
+    }
+
+    let scarf_feed = (feed_outer * 0.75).max(900.0);
+    for (a, b, s0, s1, fp) in sub_segs {
+        let dist = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if dist < 1e-4 || !move_safe(a, b) {
+            continue;
+        }
+        let mid_frac = (((s0 + s1) * 0.5) / scarf_len.max(1e-3)).clamp(0.0, 1.0);
+        let end_frac = (s1 / scarf_len.max(1e-3)).clamp(0.0, 1.0);
+        // Smooth Z ramp across 0.5 * layer_h with tapered extrusion (0.85 -> 0.25)
+        let z_ramp = (z_mm - 0.5 * layer_h * end_frac).max(0.04);
+        let e_taper = (0.90 - 0.68 * mid_frac).clamp(0.22, 0.90);
+        moves.push(ToolpathMove {
+            kind: ToolpathKind::OuterPerimeter,
+            from: a,
+            to: b,
+            arc_ij: None,
+            clockwise: false,
+            width_mm: width,
+            feed_mm_min: scarf_feed,
+            extrusion_mm: extrusion_for_move(dist, width, layer_h) * e_taper,
+            face_path: Some(fp),
+            reinforced: false,
+            scarf: true,
+            tree_support: false,
+            prime_tower: false,
+            z_override_mm: Some(z_ramp),
+            tool_index: tool_idx,
+        });
+        *head_pos = b;
     }
 }
 
@@ -452,6 +985,8 @@ fn emit_analytic_circle_walls(
     nozzle: f32,
     layer_h: f32,
     params: &ToolpathParams,
+    part_zones: &[PlateStressCircle],
+    tool_idx: u8,
     feed_arc: f32,
     feed_inner: f32,
     feed_travel: f32,
@@ -470,15 +1005,23 @@ fn emit_analytic_circle_walls(
         (circle.radius - nozzle * 0.5).max(nozzle * 0.5)
     };
 
-    let mut radii: Vec<(f32, ToolpathKind, f32)> = Vec::new();
+    let near_stress = part_zones.iter().any(|z| {
+        let d = (circle.center[0] - z.center_xy[0]).hypot(circle.center[1] - z.center_xy[1]);
+        d <= z.radius_mm + r0 + 2.5 * nozzle
+    });
+
+    // (radius, kind, feed, reinforced)
+    let mut radii: Vec<(f32, ToolpathKind, f32, bool)> = Vec::new();
     let primary_kind = if circle.is_hole {
         ToolpathKind::AnalyticBoreArc
     } else {
         ToolpathKind::OuterPerimeter
     };
-    radii.push((r0, primary_kind, feed_arc));
+    radii.push((r0, primary_kind, feed_arc, false));
 
-    for w in 1..walls {
+    let total_walls = if near_stress { walls + 2 } else { walls };
+    let mut extra_placed = false;
+    for w in 1..total_walls {
         let rw = if circle.is_hole {
             r0 + w as f32 * nozzle
         } else {
@@ -488,10 +1031,21 @@ fn emit_analytic_circle_walls(
             break;
         }
         if circle_stays_in_solid(circle.center, rw, part_loops, nozzle * 0.35) {
-            radii.push((rw, ToolpathKind::InnerPerimeter, feed_inner));
+            let is_extra = w >= walls;
+            if is_extra {
+                extra_placed = true;
+            }
+            radii.push((rw, ToolpathKind::InnerPerimeter, feed_inner, is_extra));
         } else {
             break;
         }
+    }
+    if near_stress
+        && !extra_placed
+        && radii.len() > 1
+        && let Some(last) = radii.last_mut()
+    {
+        last.3 = true;
     }
 
     let cx = circle.center[0];
@@ -499,7 +1053,7 @@ fn emit_analytic_circle_walls(
     let clockwise = circle.is_hole; // G2 (CW) for holes, G3 (CCW) for outer circles
 
     // Emit inner circular shells first, then exact analytic primary shell last
-    for (r, kind, feed) in radii.into_iter().rev() {
+    for (r, kind, feed, reinforced) in radii.into_iter().rev() {
         // Verify full circle bounding box stays within bed & outside exclusion zones
         if cx - r < 0.0
             || cx + r > params.plate_mm[0]
@@ -533,7 +1087,7 @@ fn emit_analytic_circle_walls(
             });
         }
 
-        push_travel(moves, head_pos, p_top, feed_travel);
+        push_travel(moves, head_pos, p_top, feed_travel, tool_idx);
 
         let semi_len = PI * r;
         let e_semi = extrusion_for_move(semi_len, nozzle, layer_h);
@@ -549,6 +1103,12 @@ fn emit_analytic_circle_walls(
             feed_mm_min: feed,
             extrusion_mm: e_semi,
             face_path: Some(circle.face_path.clone()),
+            reinforced,
+            scarf: false,
+            tree_support: false,
+            prime_tower: false,
+            z_override_mm: None,
+            tool_index: tool_idx,
         });
         // Semicircle 2: p_bot -> p_top with center at (cx, cy) => I = 0, J = +r
         moves.push(ToolpathMove {
@@ -561,6 +1121,12 @@ fn emit_analytic_circle_walls(
             feed_mm_min: feed,
             extrusion_mm: e_semi,
             face_path: Some(circle.face_path.clone()),
+            reinforced,
+            scarf: false,
+            tree_support: false,
+            prime_tower: false,
+            z_override_mm: None,
+            tool_index: tool_idx,
         });
         *arc_count += 2;
         *head_pos = p_top;
@@ -651,8 +1217,6 @@ fn extract_arachne_variable_beads(
         let Some(d_to_outside) = d_opp else {
             continue;
         };
-        // Distance from this inner wall centerline to opposing outer boundary is `d_to_outside`;
-        // opposing walls consume `wall_depth_one_side`, and half of this wall consumes `0.5 * nozzle`.
         let remaining_gap = d_to_outside - wall_depth_one_side - 0.5 * nozzle;
         if remaining_gap < gap_min || remaining_gap > gap_max {
             continue;
@@ -670,7 +1234,6 @@ fn extract_arachne_variable_beads(
             continue;
         }
 
-        // Spatial deduplication so opposite sides of a thin wall emit exactly ONE medial bead
         let bucket = (
             (m_mid[0] / (nozzle * 1.5)).round() as i32,
             (m_mid[1] / (nozzle * 1.5)).round() as i32,
@@ -679,7 +1242,6 @@ fn extract_arachne_variable_beads(
             continue;
         }
 
-        // Trim ends slightly so medial bead doesn't collide with perpendicular corners
         let trim = (0.35 * nozzle).min(len * 0.25);
         let ux = dx / len;
         let uy = dy / len;
@@ -743,7 +1305,7 @@ fn choose_seam_vertex(
 
         let cross = t0[0] * t1[1] - t0[1] * t1[0];
         let dot = (t0[0] * t1[0] + t0[1] * t1[1]).clamp(-1.0, 1.0);
-        let turn_sharpness = 1.0 - dot; // 0 = straight, 1 = 90 deg, 2 = 180 deg
+        let turn_sharpness = 1.0 - dot;
         let is_reflex = (is_ccw && cross < -0.05) || (!is_ccw && cross > 0.05);
 
         let mut score = 0.0_f32;
@@ -755,7 +1317,6 @@ fn choose_seam_vertex(
         } else {
             score += turn_sharpness * 100.0;
         }
-        // Subtle rear (+Y) preference to hide seams away from front viewer
         score += curr[1] * 0.25;
 
         if score > best_score {
@@ -778,6 +1339,7 @@ fn push_travel(
     head_pos: &mut [f32; 2],
     target: [f32; 2],
     feed_travel: f32,
+    tool_idx: u8,
 ) {
     let dist = (target[0] - head_pos[0]).hypot(target[1] - head_pos[1]);
     if dist > 1e-3 {
@@ -791,13 +1353,19 @@ fn push_travel(
             feed_mm_min: feed_travel,
             extrusion_mm: 0.0,
             face_path: None,
+            reinforced: false,
+            scarf: false,
+            tree_support: false,
+            prime_tower: false,
+            z_override_mm: None,
+            tool_index: tool_idx,
         });
         *head_pos = target;
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_polyline(
+fn emit_polyline_tagged(
     pts: &[[f32; 2]],
     kind: ToolpathKind,
     width: f32,
@@ -807,6 +1375,10 @@ fn emit_polyline(
     move_safe: &dyn Fn([f32; 2], [f32; 2]) -> bool,
     head_pos: &mut [f32; 2],
     moves: &mut Vec<ToolpathMove>,
+    reinforced: bool,
+    tree_support: bool,
+    prime_tower: bool,
+    tool_idx: u8,
 ) {
     if pts.len() < 2 {
         return;
@@ -821,7 +1393,7 @@ fn emit_polyline(
             continue;
         }
         if !started || (a[0] - head_pos[0]).hypot(a[1] - head_pos[1]) > 0.05 {
-            push_travel(moves, head_pos, a, feed_travel);
+            push_travel(moves, head_pos, a, feed_travel, tool_idx);
             started = true;
         }
         moves.push(ToolpathMove {
@@ -834,6 +1406,12 @@ fn emit_polyline(
             feed_mm_min: feed,
             extrusion_mm: extrusion_for_move(dist, width, layer_h),
             face_path: None,
+            reinforced,
+            scarf: false,
+            tree_support,
+            prime_tower,
+            z_override_mm: None,
+            tool_index: tool_idx,
         });
         *head_pos = b;
     }
@@ -895,7 +1473,6 @@ pub fn estimate_layer_kinematic_seconds(moves: &[ToolpathMove]) -> f32 {
     let move_length = |m: &ToolpathMove| -> f32 {
         if let Some(ij) = m.arc_ij {
             let r = ij[0].hypot(ij[1]);
-            // Semicircular analytic arcs emitted here span exactly PI * r
             let chord = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
             if (chord - 2.0 * r).abs() < 0.05 {
                 PI * r

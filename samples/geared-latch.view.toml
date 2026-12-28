@@ -1,0 +1,18 @@
+[camera]
+yaw = 0.66
+pitch = 0.36
+distance = 128.0
+
+[[pins]]
+id = "pin-1"
+face = "cam.hook"
+author = "Rutger"
+text = "Verify 20 N latch-hook pull load keeps PETG cam root above SF 1.8 and swings clear across 0..95 deg."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "body.pawl"
+author = "Rutger"
+text = "Confirm compliant cantilever spring pawl engages cam gear cleanly with +0.25 mm clearance and zero clash."
+resolved = false

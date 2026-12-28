@@ -24,6 +24,7 @@ pub enum ModelKind {
     BearingBlock,
     CableClip,
     ElectronicsEnclosure,
+    GearedLatch,
     Declarative,
     External(PathBuf),
 }
@@ -198,6 +199,41 @@ must fit(inserts in body.boss[0])
 must printable(overhang <= 48 deg)
 "#;
 
+const SAMPLE_GEARED_LATCH: &str = r#"parts 1
+
+# Articulated Geared Compliant Latch Mechanism (involute cam gear + pinion + spring pawl)
+name     = "Geared Compliant Latch"
+model    = "geared_latch"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+# Parametric dimensions (live sliders; Keep surgically rewrites one token)
+param gear_module = 1.6 mm  in 1.2..2.4  step 0.1  "Gear module"
+param teeth       = 14 t    in 10..20    step 1    "Cam teeth"
+param wall        = 3.6 mm  in 2.0..6.0  step 0.2  "Housing wall"
+param clearance   = 0.25 mm in 0.10..0.50 step 0.05 "Tooth clearance"
+param width       = 16.0 mm in 12.0..24.0 step 1.0  "Mechanism width"
+
+# Off-the-shelf hardware (exact solids + BOM costing)
+buy pins   = "din6325/d3x16-steel" x 2 @ 0.22 "DIN 6325 Ø3×16 Hardened Dowel Pin"
+buy screws = "din912/m3x10"        x 2 @ 0.12 "M3×10 Socket Head Cap Screw"
+
+# Inline physical proofs (checked by `parts check` & `parts try --test all`)
+must watertight(latch_body, cam_gear, drive_knob)
+must no_clash(latch_body, cam_gear, drive_knob, pins, screws)
+must wall >= 1.8 mm
+must fit(pins in body.pivot_cam)
+must hold 20 N on cam.hook, safety_factor: 1.8
+
+build geared_latch {
+  step "Press pivot dowel pins"  install pins   into body.pivot_cam  tool: "arbor press / pliers"
+  step "Mesh cam & pinion gears" install cam_gear into body.pivot_cam tool: "by hand"
+  step "Fasten housing mounts"   fasten  screws into body.mount_l    tool: "2.5 mm hex key"
+}
+"#;
+
 pub fn sample_bearing_block_source() -> &'static str {
     SAMPLE_BEARING_BLOCK
 }
@@ -244,6 +280,7 @@ pub(crate) fn parse_parts_inner(
             {
                 ModelKind::ElectronicsEnclosure
             }
+            Some(ref m) if m == "geared_latch" || m == "geared-latch" => ModelKind::GearedLatch,
             Some(other) => {
                 let p = other.strip_prefix("external:").unwrap_or(&other);
                 let pb = PathBuf::from(p);
@@ -257,7 +294,9 @@ pub(crate) fn parse_parts_inner(
             }
             None => {
                 let lower_t = title.to_ascii_lowercase();
-                if lower_t.contains("enclosure") || lower_t.contains("esp32") {
+                if lower_t.contains("geared") || lower_t.contains("latch") {
+                    ModelKind::GearedLatch
+                } else if lower_t.contains("enclosure") || lower_t.contains("esp32") {
                     ModelKind::ElectronicsEnclosure
                 } else if lower_t.contains("cable") || lower_t.contains("clip") {
                     ModelKind::CableClip
@@ -288,6 +327,9 @@ pub(crate) fn parse_parts_inner(
         }
         ModelKind::ElectronicsEnclosure => {
             populate_enclosure_source_lines(&prog, &mut face_source_lines);
+        }
+        ModelKind::GearedLatch => {
+            populate_geared_latch_source_lines(&prog, &mut face_source_lines);
         }
         ModelKind::External(_) => {}
     }
@@ -438,6 +480,57 @@ fn populate_enclosure_source_lines(
         for tag in ["fl", "fr", "rl", "rr"] {
             map.insert(format!("screw_{tag}"), l);
         }
+    }
+}
+
+fn populate_geared_latch_source_lines(
+    prog: &ast::PartsProgram,
+    map: &mut BTreeMap<String, usize>,
+) {
+    if let Some(l) = param_line(prog, "gear_module") {
+        map.insert("cam_gear".into(), l);
+        map.insert("cam.hook".into(), l);
+        map.insert("cam.teeth".into(), l);
+        map.insert("cam.hub".into(), l);
+        map.insert("cam.rear_face".into(), l);
+        map.insert("cam.step_face".into(), l);
+        map.insert("cam.front_face".into(), l);
+    }
+    if let Some(l) = param_line(prog, "teeth").or_else(|| param_line(prog, "gear_module")) {
+        map.insert("drive_knob".into(), l);
+        map.insert("knob.teeth".into(), l);
+        map.insert("knob.grip".into(), l);
+        map.insert("knob.rear_face".into(), l);
+        map.insert("knob.step_face".into(), l);
+        map.insert("knob.front_face".into(), l);
+    }
+    if let Some(l) = param_line(prog, "wall") {
+        map.insert("latch_body".into(), l);
+        map.insert("body.housing".into(), l);
+        map.insert("body.pawl".into(), l);
+        map.insert("body.base_bottom".into(), l);
+    }
+    if let Some(l) = param_line(prog, "clearance").or_else(|| buy_line(prog, "pins")) {
+        map.insert("cam.pivot_bore".into(), l);
+        map.insert("knob.pivot_bore".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "pins") {
+        map.insert("body.pivot_cam".into(), l);
+        map.insert("body.pivot_knob".into(), l);
+        map.insert("pin_cam".into(), l);
+        map.insert("pin_cam.shaft".into(), l);
+        map.insert("pin_knob".into(), l);
+        map.insert("pin_knob.shaft".into(), l);
+    }
+    if let Some(l) = buy_line(prog, "screws") {
+        map.insert("body.mount_l".into(), l);
+        map.insert("body.mount_r".into(), l);
+        map.insert("screw_l".into(), l);
+        map.insert("screw_l.head".into(), l);
+        map.insert("screw_l.shank".into(), l);
+        map.insert("screw_r".into(), l);
+        map.insert("screw_r.head".into(), l);
+        map.insert("screw_r.shank".into(), l);
     }
 }
 
@@ -632,6 +725,28 @@ fn default_pins_for(model_path: &Path) -> SidecarView {
                 },
             ],
         }
+    } else if lower.contains("geared") || lower.contains("latch") {
+        SidecarView {
+            camera_yaw: Some(0.66),
+            camera_pitch: Some(0.36),
+            camera_distance: Some(128.0),
+            pins: vec![
+                ReviewPin {
+                    id: "pin-1".into(),
+                    face: "cam.hook".into(),
+                    author: "Rutger".into(),
+                    text: "Verify 20 N latch-hook pull load keeps PETG cam root above SF 1.8 and swings clear across 0..95 deg.".into(),
+                    resolved: false,
+                },
+                ReviewPin {
+                    id: "pin-2".into(),
+                    face: "body.pawl".into(),
+                    author: "Rutger".into(),
+                    text: "Confirm compliant cantilever spring pawl engages cam gear cleanly with +0.25 mm clearance and zero clash.".into(),
+                    resolved: false,
+                },
+            ],
+        }
     } else {
         SidecarView::default()
     }
@@ -758,6 +873,11 @@ pub fn build_scene_for_doc(
             &merged,
             Some(&baseline),
         )),
+        ModelKind::GearedLatch => Ok(parts_geom::build_geared_latch(
+            &merged,
+            latch_deg,
+            Some(&baseline),
+        )),
         ModelKind::Declarative => {
             let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
             let prog = ast::parse_program(&doc.source, is_pd)?;
@@ -766,6 +886,10 @@ pub fn build_scene_for_doc(
         }
         ModelKind::External(path) => parts_geom::load_external_cad(path),
     }
+}
+
+pub fn sample_geared_latch_source() -> &'static str {
+    SAMPLE_GEARED_LATCH
 }
 
 fn toml_f32(item: &Item) -> Option<f32> {
@@ -822,6 +946,36 @@ mod tests {
         let emesh = build_scene_for_doc(&edoc, &BTreeMap::new(), 0.0).expect("build enclosure");
         assert!(emesh.watertight);
         assert_eq!(emesh.parts.len(), 10);
+
+        let gdoc = parse_parts(sample_geared_latch_source(), None).expect("parse geared latch");
+        assert_eq!(gdoc.model_kind, ModelKind::GearedLatch);
+        assert_eq!(gdoc.params.len(), 5);
+        assert_eq!(gdoc.bought.len(), 2);
+        assert_eq!(gdoc.must_rules.len(), 5);
+        assert!(gdoc.unit_errors.is_empty(), "unit_errors: {:?}", gdoc.unit_errors);
+        for key in [
+            "cam.hook",
+            "cam.teeth",
+            "cam.pivot_bore",
+            "knob.teeth",
+            "knob.grip",
+            "body.pawl",
+            "body.housing",
+            "body.pivot_cam",
+            "body.pivot_knob",
+            "body.mount_l",
+            "body.mount_r",
+            "pin_cam.shaft",
+            "screw_l.head",
+        ] {
+            assert!(
+                gdoc.face_source_lines.contains_key(key),
+                "missing geared latch face_source_lines entry `{key}`"
+            );
+        }
+        let gmesh = build_scene_for_doc(&gdoc, &BTreeMap::new(), 25.0).expect("build geared latch");
+        assert!(gmesh.watertight);
+        assert_eq!(gmesh.parts.len(), 7);
     }
 
     #[test]
@@ -1251,5 +1405,99 @@ must wall >= 1.6 mm
         assert_eq!(e_sidecar.pins.len(), 2);
         assert_eq!(e_sidecar.pins[0].face, "body.usbc_port");
         assert_eq!(e_sidecar.pins[1].face, "body.boss[0]");
+
+        let g_path = samples_dir.join("geared-latch.parts");
+        let g_src = fs::read_to_string(&g_path).expect("read geared-latch.parts");
+        assert_eq!(g_src, sample_geared_latch_source());
+        let g_doc = parse_parts(&g_src, Some(&g_path)).expect("parse geared-latch.parts");
+        assert_eq!(g_doc.model_kind, ModelKind::GearedLatch);
+        assert!(g_doc.unit_errors.is_empty());
+        let g_sidecar = load_sidecar(&g_path);
+        assert_eq!(g_sidecar.pins.len(), 2);
+        assert_eq!(g_sidecar.pins[0].face, "cam.hook");
+        assert_eq!(g_sidecar.pins[1].face, "body.pawl");
+
+        let g_default = load_sidecar(Path::new("/nonexistent/geared-latch.parts"));
+        assert_eq!(g_default.pins.len(), 2);
+        assert_eq!(g_default.pins[0].face, "cam.hook");
+        assert_eq!(g_default.pins[1].face, "body.pawl");
+    }
+
+    #[test]
+    fn phase3_dsl_ops_gear_draft_thread_loft_booleans_and_variable_fillet() {
+        // 1. Declarative gear(...) + draft(...) + thread(...) + loft(...) + variable_fillet(...)
+        let adv_src = r##"parts 1
+name = "Phase 3 Advanced Ops Showcase"
+param teeth = 14 t in 10..24 step 1 "Gear teeth"
+param mod_m = 1.6 mm in 1.0..2.5 step 0.1 "Gear module"
+
+part spur_gear {
+    color "#e87036"
+    let g = gear(teeth, mod_m, 4.0 mm)
+    extrude(g, 8 mm)
+}
+
+part drafted_cup {
+    color "#4a8fc7"
+    draft(rounded_rect(32 mm, 24 mm, 4 mm), 14 mm, 5 deg) |> translate(55 mm, 0 mm, 0 mm)
+}
+
+part metric_stud {
+    color "#7a8594"
+    thread(10 mm, 1.5 mm, 12 mm) |> translate(0 mm, 45 mm, 0 mm)
+}
+
+part transition_duct {
+    color "#58a882"
+    loft((rect(24 mm, 20 mm), 0 mm), (rounded_rect(18 mm, 16 mm, 4 mm), 10 mm), (circle(14 mm), 20 mm)) |> translate(55 mm, 45 mm, 0 mm)
+}
+
+part filleted_block {
+    color "#c99f4c"
+    box(26 mm, 20 mm, 12 mm) |> variable_fillet(2.5 mm, 1.0 mm) |> translate(110 mm, 0 mm, 0 mm)
+}
+"##;
+        let adv_doc = parse_parts(adv_src, None).expect("parse phase3 ops");
+        assert_eq!(adv_doc.model_kind, ModelKind::Declarative);
+        assert!(adv_doc.unit_errors.is_empty());
+        assert!(adv_doc.ref_errors.is_empty());
+        let adv_mesh = build_scene_for_doc(&adv_doc, &BTreeMap::new(), 0.0).expect("build phase3 ops");
+        assert!(adv_mesh.watertight, "all Phase 3 advanced op parts must be watertight");
+        assert_eq!(adv_mesh.parts.len(), 5);
+
+        // 2. Declarative 3D CSG booleans: subtract(box, cylinder), union, intersect!
+        let bool_src = r##"parts 1
+name = "Phase 3 3D Booleans"
+part drilled_plate {
+    subtract(box(32 mm, 24 mm, 10 mm), cylinder(8 mm, 14 mm))
+}
+
+part union_step {
+    let a = box(20 mm, 16 mm, 8 mm)
+    let b = cylinder(12 mm, 14 mm) |> translate(4 mm, 0 mm, 0 mm)
+    union(a, b) |> translate(50 mm, 0 mm, 0 mm)
+}
+
+part intersect_lens {
+    intersect(
+        box(18 mm, 18 mm, 12 mm),
+        cylinder(20 mm, 12 mm)
+    ) |> translate(100 mm, 0 mm, 0 mm)
+}
+"##;
+        let bool_doc = parse_parts(bool_src, None).expect("parse 3d booleans");
+        assert_eq!(bool_doc.model_kind, ModelKind::Declarative);
+        let bool_mesh = build_scene_for_doc(&bool_doc, &BTreeMap::new(), 0.0).expect("build 3d booleans");
+        assert!(bool_mesh.watertight, "all 3D boolean parts must be watertight");
+        assert_eq!(bool_mesh.parts.len(), 3);
+        for p in &bool_mesh.parts {
+            assert!(
+                p.watertight && p.volume_mm3 > 100.0,
+                "boolean part '{}' invalid (watertight={}, vol={})",
+                p.name,
+                p.watertight,
+                p.volume_mm3
+            );
+        }
     }
 }

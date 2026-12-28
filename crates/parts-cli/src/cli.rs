@@ -3,10 +3,14 @@ use crate::state::{
 };
 use crate::theme::ThemePreset;
 use crate::ui;
-use parts_fab::{InfillPattern, PrinterFlavor, PrinterTarget, SliceOptions};
+use parts_fab::{
+    InfillPattern, OrientationRecommendation, PrinterFlavor, PrinterTarget, PurgeReport, SeamStyle,
+    SliceOptions, SupportStyle,
+};
 use parts_geom::{BoreDrift, SceneMesh, SurfaceKind};
 use parts_lang::{ModelKind, PartDoc, SidecarView};
 use parts_proof::{BoreCalibration, CalibrationProfile, ProofOptions, Severity};
+use parts_sim::{FeaConfig, FeaResult, FilamentKind, PrintOrientation, SimInputs};
 use parts_view::{
     CadCompositor, HeadlessRenderOpts, RenderMode, SectionAxis, ViewPreset,
 };
@@ -17,9 +21,19 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) const FEA_PROVENANCE_NOTE: &str =
+    "estimated — linear orthotropic H8 PCG; verify load-bearing parts physically";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrientationArg {
+    Single(PrintOrientation),
+    Compare,
+}
 
 const HELP_TEXT: &str = "\
 parts — calm Omarchy-native CAD review studio & verification CLI
@@ -27,6 +41,10 @@ parts — calm Omarchy-native CAD review studio & verification CLI
 USAGE:
   parts [file] [--theme omarchy|graphite|gruvbox|latte|rose-pine]
   parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--json] [--param k=v ...]
+  parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>]
+                   [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare]
+                   [--infill <0..1>] [--walls <N>] [--fea] [--param k=v ...] [--json] [-o <fea.png>]
+  parts guide <file> [--format md|pdf] [--param k=v ...] [-o <path>]
   parts inspect <file> [face] [--json]
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
@@ -34,7 +52,9 @@ USAGE:
   parts build <file> --format step|3mf|stl [--param k=v ...] [-o <out>]
   parts calibrate generate|record|show [options]
   parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20]
-                     [--supports|--no-supports] [--seam-away <face>...]
+                     [--supports|--no-supports] [--support-style grid|tree]
+                     [--seam-style aligned|scarf] [--scarf-len 8.0] [--seam-away <face>...]
+                     [--reinforce-fea] [--auto-orient] [--multi-material <N>]
                      [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]
   parts bom <file> [--format toml|csv|md] [--param k=v ...] [-o <path>]
   parts dispatch <file> (--bambu <host> --access-code <code> --serial <sn> | --klipper <url> [--api-key <key>])
@@ -50,6 +70,7 @@ BUILT-IN MODELS (usable as <file>):
   bearing-block          608-2RS Bearing Block
   cable-clip             PETG Desk Cable Clip
   electronics-enclosure  ESP32 Sensor Enclosure
+  geared-latch           Geared Compliant Latch
 
 CALIBRATE SUBCOMMANDS:
   parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>]
@@ -74,6 +95,8 @@ RENDER OPTIONS:
   --views quad|iso|front|right|top   Camera preset or 2x2 quad view (default: iso)
   --dfm                              Overhang / DFM heatmap mode
   --changes                          3D spatial diff mode (added green / removed red / shifted amber)
+  --fea                              3D orthotropic H8 FEA von Mises stress heatmap
+  --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --section none|x|y|z               Cross-section plane axis
   --section-frac <0..1>              Section plane position (default: 0.52)
   --explode <0..1>                   Exploded assembly factor (default: 0.0)
@@ -86,7 +109,12 @@ RENDER OPTIONS:
 SNAP OPTIONS (headless full-window Rune screenshot):
   --tab view|code|try|build          Active tab (default: view)
   --theme <preset>                   Theme preset (default: graphite)
-  --dfm | --diff                     Viewport overlay mode
+  --dfm | --diff | --fea             Viewport overlay mode
+  --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
+  --support-style grid|tree          Support style in Build It tab
+  --seam-style aligned|scarf         Seam style in Build It tab
+  --reinforce-fea                    Enable FEA stress-zone reinforcement in Build It tab
+  --guide-step <N>                   Highlight assembly guide step N in Build It tab
   --section none|x|y|z               Section cut axis
   --explode <0..1>                   Explode factor
   --param k=v                        Parameter override (repeatable)
@@ -105,6 +133,11 @@ pub struct SnapOpts {
     pub section: SectionAxis,
     pub section_frac: f32,
     pub explode: f32,
+    pub latch_angle_deg: Option<f32>,
+    pub support_style: Option<SupportStyle>,
+    pub seam_style: Option<SeamStyle>,
+    pub reinforce_fea: bool,
+    pub guide_step: Option<usize>,
     pub params: BTreeMap<String, f32>,
     pub select_face: Option<String>,
     pub code_diff: bool,
@@ -123,6 +156,11 @@ impl Default for SnapOpts {
             section: SectionAxis::None,
             section_frac: 0.52,
             explode: 0.0,
+            latch_angle_deg: None,
+            support_style: None,
+            seam_style: None,
+            reinforce_fea: false,
+            guide_step: None,
             params: BTreeMap::new(),
             select_face: None,
             code_diff: false,
@@ -157,6 +195,8 @@ where
             0
         }
         "check" => cmd_check(&tail[1..]),
+        "try" => cmd_try(&tail[1..]),
+        "guide" => cmd_guide(&tail[1..]),
         "inspect" => cmd_inspect(&tail[1..]),
         "diff" => cmd_diff(&tail[1..]),
         "notes" => cmd_notes(&tail[1..]),
@@ -267,6 +307,7 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
         "electronics-enclosure" | "electronics-enclosure.parts" => {
             Some("samples/electronics-enclosure.parts")
         }
+        "geared-latch" | "geared-latch.parts" => Some("samples/geared-latch.parts"),
         _ => None,
     };
     sample_name
@@ -277,6 +318,14 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
 pub(crate) fn load_model_for_cli(
     file: &str,
     overrides: &BTreeMap<String, f32>,
+) -> Result<(PartDoc, SceneMesh, SidecarView), String> {
+    load_model_for_cli_at(file, overrides, 0.0)
+}
+
+pub(crate) fn load_model_for_cli_at(
+    file: &str,
+    overrides: &BTreeMap<String, f32>,
+    latch_deg: f32,
 ) -> Result<(PartDoc, SceneMesh, SidecarView), String> {
     let lower = file.to_ascii_lowercase();
     let (mut doc, sidecar) = if Path::new(file).is_file() {
@@ -313,22 +362,41 @@ pub(crate) fn load_model_for_cli(
             let d = parts_lang::parse_parts(parts_lang::sample_electronics_enclosure_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if lower == "geared-latch" || lower == "geared-latch.parts" {
+        let p = Path::new("samples/geared-latch.parts");
+        if p.is_file() {
+            let (d, s, _) = load_doc_from_path(p)?;
+            (d, s)
+        } else {
+            let d = parts_lang::parse_parts(parts_lang::sample_geared_latch_source(), None)?;
+            (d, SidecarView::default())
+        }
     } else {
         let path = resolve_existing_path(file)?;
         let (d, s, _) = load_doc_from_path(&path)?;
         (d, s)
     };
 
-    if (lower == "electronics-enclosure" || lower == "electronics-enclosure.parts")
+    if (lower == "electronics-enclosure"
+        || lower == "electronics-enclosure.parts"
+        || lower.ends_with("/electronics-enclosure.parts"))
         && let ModelKind::External(ref p) = doc.model_kind
         && !p.is_file()
     {
         doc.model_kind = ModelKind::ElectronicsEnclosure;
     }
+    if (lower == "geared-latch"
+        || lower == "geared-latch.parts"
+        || lower.ends_with("/geared-latch.parts"))
+        && let ModelKind::External(ref p) = doc.model_kind
+        && !p.is_file()
+    {
+        doc.model_kind = ModelKind::GearedLatch;
+    }
 
     let mesh = match &doc.model_kind {
         ModelKind::External(path) => parts_geom::load_external_cad(path)?,
-        _ => parts_lang::build_scene_for_doc(&doc, overrides, 0.0)?,
+        _ => parts_lang::build_scene_for_doc(&doc, overrides, latch_deg)?,
     };
     Ok((doc, mesh, sidecar))
 }
@@ -1152,16 +1220,34 @@ fn cmd_render(args: &[String]) -> i32 {
     let mut overrides = BTreeMap::new();
     let mut select_face: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
+    let mut latch_deg: f32 = 0.0;
+    let mut fea_load_n: f32 = 35.0;
+    let mut fea_orientation = PrintOrientation::UprightZ;
+    let mut fea_creep_hours: f32 = 0.0;
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--views" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --views requires a value");
-                    return 2;
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
                 };
-                match v.to_ascii_lowercase().as_str() {
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "--views" => match take_val("--views", &mut i) {
+                Ok(v) => match v.to_ascii_lowercase().as_str() {
                     "quad" => opts.quad = true,
                     "iso" => {
                         opts.quad = false;
@@ -1183,9 +1269,12 @@ fn cmd_render(args: &[String]) -> i32 {
                         eprintln!("error: unknown --views '{other}'");
                         return 2;
                     }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
                 }
-                i += 2;
-            }
+            },
             "--dfm" => {
                 opts.mode = RenderMode::DfmOverhang;
                 i += 1;
@@ -1194,102 +1283,163 @@ fn cmd_render(args: &[String]) -> i32 {
                 opts.mode = RenderMode::SpatialDiff;
                 i += 1;
             }
-            "--section" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --section requires none|x|y|z");
-                    return 2;
-                };
-                let Some(axis) = parse_section_axis(v) else {
-                    eprintln!("error: unknown --section '{v}'");
-                    return 2;
-                };
-                opts.section_axis = axis;
-                i += 2;
+            "--fea" => {
+                opts.mode = RenderMode::FeaStress;
+                i += 1;
             }
-            "--section-frac" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --section-frac requires a number");
-                    return 2;
-                };
-                let Ok(f) = v.parse::<f32>() else {
-                    eprintln!("error: invalid --section-frac '{v}'");
-                    return 2;
-                };
-                opts.section_frac = f.clamp(0.05, 0.95);
-                i += 2;
-            }
-            "--explode" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --explode requires a number");
-                    return 2;
-                };
-                let Ok(f) = v.parse::<f32>() else {
-                    eprintln!("error: invalid --explode '{v}'");
-                    return 2;
-                };
-                opts.explode = f.clamp(0.0, 2.0);
-                i += 2;
-            }
-            "--param" => {
-                let Some(kv) = args.get(i + 1) else {
-                    eprintln!("error: --param requires k=v");
-                    return 2;
-                };
-                match parse_param_kv(kv) {
-                    Ok((k, v)) => {
-                        overrides.insert(k, v);
-                    }
-                    Err(e) => {
-                        eprintln!("error: {e}");
+            "--latch" => match take_val("--latch", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(d) if d.is_finite() => latch_deg = d.clamp(0.0, 115.0),
+                    _ => {
+                        eprintln!("error: invalid --latch '{v}'");
                         return 2;
                     }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
                 }
-                i += 2;
-            }
-            "--select" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --select requires a face path");
+            },
+            "--load" => match take_val("--load", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(n) if n.is_finite() && n > 0.0 => fea_load_n = n,
+                    _ => {
+                        eprintln!("error: invalid --load '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
                     return 2;
-                };
-                select_face = Some(v.clone());
-                i += 2;
-            }
-            "--theme" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --theme requires a value");
+                }
+            },
+            "--creep-hours" => match take_val("--creep-hours", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(h) if h.is_finite() && h >= 0.0 => fea_creep_hours = h,
+                    _ => {
+                        eprintln!("error: invalid --creep-hours '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
                     return 2;
-                };
-                let Some(preset) = ThemePreset::from_str_name(v) else {
-                    eprintln!("error: unknown theme '{v}'");
+                }
+            },
+            "--orientation" => match take_val("--orientation", &mut i)
+                .and_then(|v| parse_print_orientation(&v))
+            {
+                Ok(OrientationArg::Single(o)) => fea_orientation = o,
+                Ok(OrientationArg::Compare) => {
+                    eprintln!("error: --orientation compare is supported on `parts try`, not `parts render`");
                     return 2;
-                };
-                theme = preset;
-                i += 2;
-            }
-            "--width" => {
-                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
-                    eprintln!("error: --width requires an integer");
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
                     return 2;
-                };
-                opts.width = v.clamp(128, 4096);
-                i += 2;
-            }
-            "--height" => {
-                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
-                    eprintln!("error: --height requires an integer");
+                }
+            },
+            "--section" => match take_val("--section", &mut i) {
+                Ok(v) => {
+                    let Some(axis) = parse_section_axis(&v) else {
+                        eprintln!("error: unknown --section '{v}'");
+                        return 2;
+                    };
+                    opts.section_axis = axis;
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
                     return 2;
-                };
-                opts.height = v.clamp(128, 4096);
-                i += 2;
-            }
-            "-o" | "--out" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: -o requires an output path");
+                }
+            },
+            "--section-frac" => match take_val("--section-frac", &mut i) {
+                Ok(v) => {
+                    let Ok(f) = v.parse::<f32>() else {
+                        eprintln!("error: invalid --section-frac '{v}'");
+                        return 2;
+                    };
+                    opts.section_frac = f.clamp(0.05, 0.95);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
                     return 2;
-                };
-                out_path = Some(PathBuf::from(v));
-                i += 2;
-            }
+                }
+            },
+            "--explode" => match take_val("--explode", &mut i) {
+                Ok(v) => {
+                    let Ok(f) = v.parse::<f32>() else {
+                        eprintln!("error: invalid --explode '{v}'");
+                        return 2;
+                    };
+                    opts.explode = f.clamp(0.0, 2.0);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--select" => match take_val("--select", &mut i) {
+                Ok(v) => select_face = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--theme" => match take_val("--theme", &mut i) {
+                Ok(v) => {
+                    let Some(preset) = ThemePreset::from_str_name(&v) else {
+                        eprintln!("error: unknown theme '{v}'");
+                        return 2;
+                    };
+                    theme = preset;
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--width" => match take_val("--width", &mut i) {
+                Ok(v) => {
+                    let Ok(n) = v.parse::<u32>() else {
+                        eprintln!("error: --width requires an integer");
+                        return 2;
+                    };
+                    opts.width = n.clamp(128, 4096);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--height" => match take_val("--height", &mut i) {
+                Ok(v) => {
+                    let Ok(n) = v.parse::<u32>() else {
+                        eprintln!("error: --height requires an integer");
+                        return 2;
+                    };
+                    opts.height = n.clamp(128, 4096);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
             arg if arg.starts_with('-') => {
                 eprintln!("error: unknown option '{arg}' for render");
                 return 2;
@@ -1312,13 +1462,25 @@ fn cmd_render(args: &[String]) -> i32 {
     };
     let out_path = out_path.unwrap_or_else(|| PathBuf::from("render.png"));
 
-    let (_, mesh, _) = match load_model_for_cli(&file, &overrides) {
+    let (doc, mesh, _) = match load_model_for_cli_at(&file, &overrides, latch_deg) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("error: {e}");
             return 2;
         }
     };
+
+    if opts.mode == RenderMode::FeaStress {
+        let fea_cfg = FeaConfig {
+            material: FilamentKind::from_material_str(&doc.material),
+            orientation: fea_orientation,
+            creep_hours: fea_creep_hours,
+            load_n: fea_load_n,
+            ..FeaConfig::default()
+        };
+        let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
+        opts.stress_values = Some(Arc::new(fea.stress_field.vertex_stress_01));
+    }
 
     let pal = theme.resolve();
     let (bg, grid, edge, accent) = pal.to_viewport_colors();
@@ -1490,6 +1652,58 @@ fn cmd_snap(args: &[String]) -> i32 {
                 opts.mode = RenderMode::SpatialDiff;
                 i += 1;
             }
+            "--fea" => {
+                opts.mode = RenderMode::FeaStress;
+                i += 1;
+            }
+            "--latch" => {
+                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<f32>().ok()) else {
+                    eprintln!("error: --latch requires a numeric angle in degrees");
+                    return 2;
+                };
+                opts.latch_angle_deg = Some(v.clamp(0.0, 95.0));
+                i += 2;
+            }
+            "--support-style" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --support-style requires grid|tree");
+                    return 2;
+                };
+                match parse_support_style(v) {
+                    Ok(s) => opts.support_style = Some(s),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--seam-style" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: --seam-style requires aligned|scarf");
+                    return 2;
+                };
+                match parse_seam_style(v) {
+                    Ok(s) => opts.seam_style = Some(s),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+                i += 2;
+            }
+            "--reinforce-fea" => {
+                opts.reinforce_fea = true;
+                i += 1;
+            }
+            "--guide-step" => {
+                let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) else {
+                    eprintln!("error: --guide-step requires a step number");
+                    return 2;
+                };
+                opts.guide_step = Some(v);
+                i += 2;
+            }
             "--code-diff" => {
                 opts.code_diff = true;
                 opts.tab = Tab::Code;
@@ -1612,14 +1826,41 @@ fn cmd_snap(args: &[String]) -> i32 {
 /// Renders a full headless Rune desktop window screenshot into PNG bytes.
 pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     let mut state = AppState::from_target(opts.file.as_deref(), opts.theme)?;
-    state.set_tab(opts.tab);
     for (k, v) in &opts.params {
         state.set_param_exact(k, *v);
     }
-    if opts.tab == Tab::BuildIt {
-        state.refresh_slicer_preview();
+    if let Some(deg) = opts.latch_angle_deg {
+        state.set_latch_angle(deg);
+    }
+    if let Some(style) = opts.support_style {
+        state.slice_options.supports = true;
+        state.set_support_style(style);
+    }
+    if let Some(style) = opts.seam_style {
+        state.set_seam_style(style);
+    }
+    state.set_tab(opts.tab);
+    if opts.reinforce_fea && !state.fea_reinforce_enabled {
+        state.toggle_fea_reinforce();
     }
     state.set_render_mode(opts.mode);
+    if opts.mode == RenderMode::FeaStress || opts.tab == Tab::TryIt {
+        state.refresh_fea();
+    }
+    if opts.tab == Tab::TryIt {
+        state.refresh_try_it();
+    }
+    if opts.tab == Tab::BuildIt {
+        state.refresh_slicer_preview();
+        state.refresh_guide();
+        if let Some(step_num) = opts.guide_step
+            && let Some(guide) = state.assembly_guide.as_ref()
+            && !guide.steps.is_empty()
+        {
+            let idx = step_num.saturating_sub(1).min(guide.steps.len() - 1);
+            state.active_guide_step = Some(idx);
+        }
+    }
     if let Ok(mut vp) = state.viewport.lock() {
         vp.section_axis = opts.section;
         vp.section_frac = opts.section_frac;
@@ -2384,6 +2625,11 @@ struct SliceCliJson<'a> {
     wall_loops: usize,
     layer_height_mm: f32,
     supports: bool,
+    support_style: &'static str,
+    seam_style: &'static str,
+    scarf_length_mm: f32,
+    reinforce_fea: bool,
+    stress_zone_count: usize,
     printer_flavor: &'static str,
     total_layers: usize,
     plate_count: usize,
@@ -2394,6 +2640,11 @@ struct SliceCliJson<'a> {
     peak_flow_mm3_s: f32,
     total_mass_g: f32,
     est_print_time_sec: f32,
+    total_reinforced_moves: usize,
+    scarf_seams: usize,
+    tree_branch_count: usize,
+    purge: &'a PurgeReport,
+    auto_orient: Option<&'a OrientationRecommendation>,
     gcode_bytes: usize,
     passed: bool,
     oracle: &'a parts_fab::GcodeOracleReport,
@@ -2406,6 +2657,12 @@ fn cmd_slice(args: &[String]) -> i32 {
     let mut walls: Option<usize> = None;
     let mut layer: Option<f32> = None;
     let mut supports: Option<bool> = None;
+    let mut support_style: Option<SupportStyle> = None;
+    let mut seam_style: Option<SeamStyle> = None;
+    let mut scarf_len: Option<f32> = None;
+    let mut reinforce_fea = false;
+    let mut auto_orient = false;
+    let mut multi_material: Option<usize> = None;
     let mut seam_away: Vec<String> = Vec::new();
     let mut printer_flavor: Option<PrinterFlavor> = None;
     let mut cal_path: Option<PathBuf> = None;
@@ -2436,7 +2693,7 @@ fn cmd_slice(args: &[String]) -> i32 {
         match flag {
             "-h" | "--help" => {
                 println!(
-                    "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--seam-away <face>...] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
+                    "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--support-style grid|tree] [--seam-style aligned|scarf] [--scarf-len 8.0] [--seam-away <face>...] [--reinforce-fea] [--auto-orient] [--multi-material <N>] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
                 );
                 return 0;
             }
@@ -2505,6 +2762,60 @@ fn cmd_slice(args: &[String]) -> i32 {
                 supports = Some(false);
                 i += 1;
             }
+            "--support-style" => {
+                match take_val("--support-style", &mut i).and_then(|v| parse_support_style(&v)) {
+                    Ok(s) => support_style = Some(s),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--seam-style" => {
+                match take_val("--seam-style", &mut i).and_then(|v| parse_seam_style(&v)) {
+                    Ok(s) => seam_style = Some(s),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--scarf-len" => match take_val("--scarf-len", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(len) if len.is_finite() && len > 0.5 => {
+                        scarf_len = Some(len.clamp(2.0, 25.0));
+                    }
+                    _ => {
+                        eprintln!("error: invalid --scarf-len '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--reinforce-fea" => {
+                reinforce_fea = true;
+                i += 1;
+            }
+            "--auto-orient" => {
+                auto_orient = true;
+                i += 1;
+            }
+            "--multi-material" => match take_val("--multi-material", &mut i) {
+                Ok(v) => match v.parse::<usize>() {
+                    Ok(n) if (1..=8).contains(&n) => multi_material = Some(n),
+                    _ => {
+                        eprintln!("error: invalid --multi-material '{v}' (expected integer 1..8)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
             "--seam-away" => match take_val("--seam-away", &mut i) {
                 Ok(v) => seam_away.push(v),
                 Err(e) => {
@@ -2566,7 +2877,7 @@ fn cmd_slice(args: &[String]) -> i32 {
 
     let Some(file) = file else {
         eprintln!(
-            "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--seam-away <face>...] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
+            "usage: parts slice <file> [--infill gyroid|grid] [--density 0.20] [--walls 3] [--layer 0.20] [--supports|--no-supports] [--support-style grid|tree] [--seam-style aligned|scarf] [--scarf-len 8.0] [--seam-away <face>...] [--reinforce-fea] [--auto-orient] [--multi-material <N>] [--printer bambu|klipper] [--cal <cal.toml>] [--param k=v ...] [--json] [-o <out.gcode>]"
         );
         return 2;
     };
@@ -2605,6 +2916,21 @@ fn cmd_slice(args: &[String]) -> i32 {
     if let Some(s) = supports {
         opts.supports = s;
     }
+    if let Some(ss) = support_style {
+        opts.support_style = ss;
+        if supports.is_none() && ss == SupportStyle::Tree {
+            opts.supports = true;
+        }
+    }
+    if let Some(ss) = seam_style {
+        opts.seam_style = ss;
+    }
+    if let Some(len) = scarf_len {
+        opts.scarf_length_mm = len;
+    }
+    if let Some(n) = multi_material {
+        opts.multi_material_colors = n;
+    }
     if let Some(f) = printer_flavor {
         opts.printer_flavor = f;
     }
@@ -2617,6 +2943,24 @@ fn cmd_slice(args: &[String]) -> i32 {
             opts.protected_seam_faces.push(face);
         }
     }
+
+    let fea_zones = if reinforce_fea || auto_orient {
+        let fea_cfg = FeaConfig {
+            material: FilamentKind::from_material_str(&doc.material),
+            wall_loops: opts.wall_loops.max(1) as u32,
+            infill_density: opts.infill_density.clamp(0.15, 1.0),
+            ..FeaConfig::default()
+        };
+        let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
+        fea.stress_field.zones
+    } else {
+        Vec::new()
+    };
+
+    if reinforce_fea {
+        opts.stress_zones = fea_zones.clone();
+    }
+    let orient_rec = auto_orient.then(|| parts_fab::recommend_orientation(&mesh, &fea_zones));
 
     let build = parts_fab::slice_model(&doc, &mesh, &opts);
 
@@ -2637,6 +2981,11 @@ fn cmd_slice(args: &[String]) -> i32 {
             wall_loops: opts.wall_loops,
             layer_height_mm: opts.layer_height_mm,
             supports: opts.supports,
+            support_style: support_style_label(opts.support_style),
+            seam_style: seam_style_label(opts.seam_style),
+            scarf_length_mm: opts.scarf_length_mm,
+            reinforce_fea,
+            stress_zone_count: opts.stress_zones.len(),
             printer_flavor: flavor_label(opts.printer_flavor),
             total_layers: build.total_layers,
             plate_count: build.plates.len(),
@@ -2647,6 +2996,11 @@ fn cmd_slice(args: &[String]) -> i32 {
             peak_flow_mm3_s: build.oracle.peak_flow_mm3_s,
             total_mass_g: build.total_mass_g,
             est_print_time_sec: build.est_print_time_sec,
+            total_reinforced_moves: build.total_reinforced_moves,
+            scarf_seams: build.oracle.scarf_seams,
+            tree_branch_count: build.tree_branch_count,
+            purge: &build.purge,
+            auto_orient: orient_rec.as_ref(),
             gcode_bytes: build.gcode.len(),
             passed: build.oracle.passed,
             oracle: &build.oracle,
@@ -2661,24 +3015,41 @@ fn cmd_slice(args: &[String]) -> i32 {
     } else {
         let mins = (build.est_print_time_sec / 60.0).round() as u32;
         println!(
-            "Sliced {} ({} · {} · {:.0}% infill · {} walls)",
+            "Sliced {} ({} · {} · {:.0}% infill · {} walls · {} supports · {} seams)",
             doc.title,
             flavor_label(opts.printer_flavor),
             infill_label(opts.infill_pattern),
             opts.infill_density * 100.0,
-            opts.wall_loops
+            opts.wall_loops,
+            support_style_label(opts.support_style),
+            seam_style_label(opts.seam_style)
         );
-        println!("  Layers:     {} ({:.2} mm) across {} plate(s)", build.total_layers, opts.layer_height_mm, build.plates.len());
         println!(
-            "  Arcs:       {} G2/G3 arcs (max radial error {:.5} mm)",
+            "  Layers:           {} ({:.2} mm) across {} plate(s)",
+            build.total_layers,
+            opts.layer_height_mm,
+            build.plates.len()
+        );
+        println!(
+            "  Arcs:             {} G2/G3 arcs (max radial error {:.5} mm)",
             build.oracle.g2_g3_arcs, build.oracle.max_arc_error_mm
         );
         println!(
-            "  Flow/Mass:  peak {:.2} mm³/s · {:.1} g · ~{} min ({:.0} s)",
+            "  Flow/Mass:        peak {:.2} mm³/s · {:.1} g · ~{} min ({:.0} s)",
             build.oracle.peak_flow_mm3_s, build.total_mass_g, mins, build.est_print_time_sec
         );
+        println!("  Reinforced moves: {}", build.total_reinforced_moves);
+        println!("  Scarf seams:      {}", build.oracle.scarf_seams);
+        println!("  Tree branches:    {}", build.tree_branch_count);
         println!(
-            "  Oracle:     {} (bounds={}, exclusion={}, flow={}, seam={})",
+            "  Purge waste (g):  {:.2} ({} tool(s), {} swap(s))",
+            build.purge.total_purge_g, build.purge.tool_count, build.purge.tool_swaps
+        );
+        if let Some(ref rec) = orient_rec {
+            println!("  Auto-Orient:      {}", rec.summary);
+        }
+        println!(
+            "  Oracle:           {} (bounds={}, exclusion={}, flow={}, seam={})",
             if build.oracle.passed { "PASS" } else { "FAIL" },
             build.oracle.bed_bounds_violations,
             build.oracle.exclusion_zone_violations,
@@ -2691,7 +3062,7 @@ fn cmd_slice(args: &[String]) -> i32 {
             }
         }
         if let Some(ref out_p) = out_path {
-            println!("  Output:     {} ({} bytes)", out_p.display(), build.gcode.len());
+            println!("  Output:           {} ({} bytes)", out_p.display(), build.gcode.len());
         }
     }
 
@@ -3373,4 +3744,709 @@ fn cmd_packs(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+// ============================================================================
+// Phase 3 Simulation, Orthotropic H8 FEA & Assembly Guide Subcommands
+// ============================================================================
+
+pub(crate) fn parse_filament_kind(raw: &str) -> Result<FilamentKind, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pla" => Ok(FilamentKind::Pla),
+        "petg" => Ok(FilamentKind::Petg),
+        "asa" | "abs" => Ok(FilamentKind::Asa),
+        "pa12cf" | "pa12-cf" | "pa12_cf" | "nylon-cf" => Ok(FilamentKind::Pa12Cf),
+        other => Err(format!(
+            "unknown --material '{other}' (expected pla|petg|asa|pa12cf)"
+        )),
+    }
+}
+
+pub(crate) fn parse_print_orientation(raw: &str) -> Result<OrientationArg, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "upright" | "upright-z" | "uprightz" | "z" => {
+            Ok(OrientationArg::Single(PrintOrientation::UprightZ))
+        }
+        "flat-x" | "flatx" | "flat-on-side-x" | "side-x" | "x" => {
+            Ok(OrientationArg::Single(PrintOrientation::FlatOnSideX))
+        }
+        "flat-y" | "flaty" | "flat-on-side-y" | "side-y" | "y" => {
+            Ok(OrientationArg::Single(PrintOrientation::FlatOnSideY))
+        }
+        "compare" | "all" => Ok(OrientationArg::Compare),
+        other => Err(format!(
+            "unknown --orientation '{other}' (expected upright|flat-x|flat-y|compare)"
+        )),
+    }
+}
+
+fn parse_support_style(raw: &str) -> Result<SupportStyle, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "grid" | "normal" => Ok(SupportStyle::Grid),
+        "tree" | "organic" => Ok(SupportStyle::Tree),
+        other => Err(format!(
+            "unknown --support-style '{other}' (expected grid|tree)"
+        )),
+    }
+}
+
+fn parse_seam_style(raw: &str) -> Result<SeamStyle, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "aligned" | "standard" => Ok(SeamStyle::Aligned),
+        "scarf" => Ok(SeamStyle::Scarf),
+        other => Err(format!(
+            "unknown --seam-style '{other}' (expected aligned|scarf)"
+        )),
+    }
+}
+
+fn support_style_label(style: SupportStyle) -> &'static str {
+    match style {
+        SupportStyle::Grid => "grid",
+        SupportStyle::Tree => "tree",
+    }
+}
+
+fn seam_style_label(style: SeamStyle) -> &'static str {
+    match style {
+        SeamStyle::Aligned => "aligned",
+        SeamStyle::Scarf => "scarf",
+    }
+}
+
+pub(crate) fn fea_summary_json(res: &FeaResult) -> serde_json::Value {
+    serde_json::json!({
+        "element_count": res.element_count,
+        "dof_count": res.dof_count,
+        "pcg_iterations": res.pcg_iterations,
+        "residual": res.residual,
+        "peak_von_mises_mpa": res.peak_von_mises_mpa,
+        "peak_interlayer_tension_mpa": res.peak_interlayer_tension_mpa,
+        "max_deflection_mm": res.max_deflection_mm,
+        "safety_factor_xy": res.safety_factor_xy,
+        "safety_factor_z": res.safety_factor_z,
+        "orientation": res.orientation.as_str(),
+        "passed": res.passed,
+        "critical_face": res.critical_face,
+        "provenance": FEA_PROVENANCE_NOTE,
+        "solver_provenance": res.provenance,
+        "stress_zone_count": res.stress_field.zones.len(),
+        "stress_zones": res.stress_field.zones,
+        "vertex_stress_count": res.stress_field.vertex_stress_01.len(),
+    })
+}
+
+fn cmd_try(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut test_mode: Option<String> = None;
+    let mut load_n: f32 = 35.0;
+    let mut latch_deg: f32 = 0.0;
+    let mut creep_hours: f32 = 0.0;
+    let mut material_override: Option<FilamentKind> = None;
+    let mut orientation = OrientationArg::Single(PrintOrientation::UprightZ);
+    let mut infill: Option<f32> = None;
+    let mut walls: Option<u32> = None;
+    let mut _fea_flag = false;
+    let mut overrides = BTreeMap::new();
+    let mut theme = ThemePreset::Graphite;
+    let mut width: u32 = 1280;
+    let mut height: u32 = 840;
+    let mut json = false;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>] [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare] [--infill <0..1>] [--walls <N>] [--fea] [--param k=v ...] [--theme <preset>] [--width <px>] [--height <px>] [--json] [-o <fea.png>]"
+                );
+                return 0;
+            }
+            "--test" => match take_val("--test", &mut i) {
+                Ok(v) => {
+                    let lower = v.to_ascii_lowercase();
+                    if !matches!(lower.as_str(), "all" | "xpbd" | "fea") {
+                        eprintln!("error: unknown --test '{v}' (expected all|xpbd|fea)");
+                        return 2;
+                    }
+                    test_mode = Some(lower);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--load" => match take_val("--load", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(n) if n.is_finite() && n > 0.0 => load_n = n,
+                    _ => {
+                        eprintln!("error: invalid --load '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--latch" => match take_val("--latch", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(deg) if deg.is_finite() => latch_deg = deg.clamp(0.0, 115.0),
+                    _ => {
+                        eprintln!("error: invalid --latch '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--creep-hours" => match take_val("--creep-hours", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(h) if h.is_finite() && h >= 0.0 => creep_hours = h,
+                    _ => {
+                        eprintln!("error: invalid --creep-hours '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--material" => {
+                match take_val("--material", &mut i).and_then(|v| parse_filament_kind(&v)) {
+                    Ok(m) => material_override = Some(m),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--orientation" => {
+                match take_val("--orientation", &mut i).and_then(|v| parse_print_orientation(&v)) {
+                    Ok(o) => orientation = o,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--infill" => match take_val("--infill", &mut i) {
+                Ok(v) => {
+                    let cleaned = v.trim().trim_end_matches('%');
+                    match cleaned.parse::<f32>() {
+                        Ok(d) if d.is_finite() && d >= 0.0 => {
+                            let frac = if v.trim().ends_with('%') || d > 1.0 {
+                                d / 100.0
+                            } else {
+                                d
+                            };
+                            infill = Some(frac.clamp(0.0, 1.0));
+                        }
+                        _ => {
+                            eprintln!("error: invalid --infill '{v}'");
+                            return 2;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--walls" => match take_val("--walls", &mut i) {
+                Ok(v) => match v.parse::<u32>() {
+                    Ok(w) if w >= 1 => walls = Some(w),
+                    _ => {
+                        eprintln!("error: invalid --walls '{v}' (expected positive integer)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--fea" => {
+                _fea_flag = true;
+                i += 1;
+            }
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--theme" => match take_val("--theme", &mut i) {
+                Ok(v) => {
+                    let Some(p) = ThemePreset::from_str_name(&v) else {
+                        eprintln!("error: unknown theme '{v}'");
+                        return 2;
+                    };
+                    theme = p;
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--width" => match take_val("--width", &mut i) {
+                Ok(v) => {
+                    let Ok(n) = v.parse::<u32>() else {
+                        eprintln!("error: --width requires an integer");
+                        return 2;
+                    };
+                    width = n.clamp(128, 4096);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--height" => match take_val("--height", &mut i) {
+                Ok(v) => {
+                    let Ok(n) = v.parse::<u32>() else {
+                        eprintln!("error: --height requires an integer");
+                        return 2;
+                    };
+                    height = n.clamp(128, 4096);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for try");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts try <file> [--test all] [--load <N>] [--latch <deg>] [--creep-hours <H>] [--material pla|petg|asa|pa12cf] [--orientation upright|flat-x|flat-y|compare] [--infill <0..1>] [--walls <N>] [--fea] [--param k=v ...] [--json] [-o <fea.png>]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli_at(&file, &overrides, latch_deg) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let mut effective = doc.current_params();
+    for (k, v) in &overrides {
+        effective.insert(k.clone(), *v);
+    }
+
+    let sim_inputs = SimInputs {
+        load_n,
+        latch_angle_deg: latch_deg,
+        ..SimInputs::default()
+    };
+    let try_it = parts_sim::run_try_it_suite(&doc, &mesh, &effective, &sim_inputs);
+
+    let material = material_override.unwrap_or_else(|| FilamentKind::from_material_str(&doc.material));
+    let base_fea_cfg = FeaConfig {
+        material,
+        orientation: match orientation {
+            OrientationArg::Single(o) => o,
+            OrientationArg::Compare => PrintOrientation::UprightZ,
+        },
+        wall_loops: walls.unwrap_or(FeaConfig::default().wall_loops),
+        infill_density: infill.unwrap_or(FeaConfig::default().infill_density),
+        creep_hours,
+        load_n,
+        ..FeaConfig::default()
+    };
+
+    let (fea, comparisons): (FeaResult, Option<Vec<FeaResult>>) = match orientation {
+        OrientationArg::Single(_) => (
+            parts_sim::solve_h8_mesh_fea(&doc, &mesh, &base_fea_cfg),
+            None,
+        ),
+        OrientationArg::Compare => {
+            let results = parts_sim::compare_orientations_fea(&doc, &mesh, &base_fea_cfg);
+            let best = results
+                .iter()
+                .max_by(|a, b| {
+                    let sa = a.safety_factor_xy.min(a.safety_factor_z);
+                    let sb = b.safety_factor_xy.min(b.safety_factor_z);
+                    sa.total_cmp(&sb)
+                })
+                .cloned()
+                .unwrap_or_else(|| parts_sim::solve_h8_mesh_fea(&doc, &mesh, &base_fea_cfg));
+            (best, Some(results))
+        }
+    };
+
+    let mut rendered_info: Option<(String, usize)> = None;
+    if let Some(ref png_path) = out_path {
+        let pal = theme.resolve();
+        let (bg, grid, edge, accent) = pal.to_viewport_colors();
+        let render_opts = HeadlessRenderOpts {
+            width,
+            height,
+            quad: false,
+            preset: ViewPreset::Iso,
+            mode: RenderMode::FeaStress,
+            bg_color: bg,
+            grid_color: grid,
+            edge_color: edge,
+            accent_color: accent,
+            stress_values: Some(Arc::new(fea.stress_field.vertex_stress_01.clone())),
+            ..HeadlessRenderOpts::default()
+        };
+        let png = match parts_view::render_mesh_png(&mesh, &render_opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("error: FEA heatmap render failed: {e}");
+                return 2;
+            }
+        };
+        if let Err(e) = write_output_file(png_path, &png) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+        rendered_info = Some((png_path.display().to_string(), png.len()));
+    }
+
+    let xpbd_passed = try_it.passed;
+    let fea_passed = match &comparisons {
+        Some(list) => list.iter().any(|r| r.passed),
+        None => fea.passed,
+    };
+    let all_passed = xpbd_passed && fea_passed;
+
+    if json {
+        let comp_json = comparisons
+            .as_ref()
+            .map(|list| list.iter().map(fea_summary_json).collect::<Vec<_>>());
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "passed": all_passed,
+            "xpbd_passed": xpbd_passed,
+            "fea_passed": fea_passed,
+            "provenance": FEA_PROVENANCE_NOTE,
+            "config": {
+                "load_n": load_n,
+                "latch_angle_deg": latch_deg,
+                "creep_hours": creep_hours,
+                "material": material.as_str(),
+                "orientation": match orientation {
+                    OrientationArg::Single(o) => o.as_str(),
+                    OrientationArg::Compare => "compare",
+                },
+                "infill_density": base_fea_cfg.infill_density,
+                "wall_loops": base_fea_cfg.wall_loops,
+            },
+            "try_it": try_it,
+            "fea": fea_summary_json(&fea),
+            "orientation_comparison": comp_json,
+            "out": rendered_info.as_ref().map(|(p, _)| p.clone()),
+            "bytes": rendered_info.as_ref().map(|(_, b)| *b),
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize try report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Try It: {}  ({} · {:.0} N · latch {:.0}° · creep {:.0} h)",
+            doc.title,
+            material.as_str(),
+            load_n,
+            latch_deg,
+            creep_hours
+        );
+        println!("{}", "-".repeat(88));
+        println!(
+            "XPBD Mechanism Suite ({} Hz · {} frames): {}",
+            try_it.dt_hz,
+            try_it.frames_simulated,
+            if xpbd_passed { "PASS" } else { "FAIL" }
+        );
+        for a in &try_it.assertions {
+            println!(
+                "  [{:<4}] {:<26} {}  (expected: {})",
+                if a.passed { "PASS" } else { "FAIL" },
+                a.name,
+                a.measured,
+                a.expected
+            );
+        }
+        println!(
+            "  Tipping:   crit {:.1}° · margin {:.2} mm · CoM ({:.1}, {:.1}, {:.1}) mm",
+            try_it.tipping.critical_tilt_deg,
+            try_it.tipping.support_margin_mm,
+            try_it.tipping.com_mm.x,
+            try_it.tipping.com_mm.y,
+            try_it.tipping.com_mm.z
+        );
+        if let Some(ref snap) = try_it.snap_fit {
+            println!(
+                "  Snap-Fit:  insert {:.1} N · hold {:.1} N · strain {:.2}% / {:.2}% ({})",
+                snap.peak_insertion_n,
+                snap.retention_n,
+                snap.max_strain_pct,
+                snap.allowable_strain_pct,
+                if snap.passes_strain { "PASS" } else { "FAIL" }
+            );
+        }
+
+        println!(
+            "\nOrthotropic H8 FEA ({} · {}): {}",
+            material.as_str(),
+            fea.orientation.as_str(),
+            if fea.passed { "PASS" } else { "FAIL" }
+        );
+        println!(
+            "  Mesh/PCG:  {} elements · {} DOFs · {} iters · residual {:.2e}",
+            fea.element_count, fea.dof_count, fea.pcg_iterations, fea.residual
+        );
+        println!(
+            "  Stress:    peak von Mises {:.2} MPa · interlayer Z tension {:.2} MPa · critical {}",
+            fea.peak_von_mises_mpa, fea.peak_interlayer_tension_mpa, fea.critical_face
+        );
+        println!(
+            "  Safety:    SF_XY {:.2}× · SF_Z {:.2}× · deflection {:.4} mm",
+            fea.safety_factor_xy, fea.safety_factor_z, fea.max_deflection_mm
+        );
+        println!("  Provenance: {FEA_PROVENANCE_NOTE}");
+
+        if let Some(ref list) = comparisons {
+            println!("\nOrientation Comparison:");
+            println!(
+                "  {:<13} {:>10} {:>10} {:>8} {:>8} {:>9} {:<6}",
+                "ORIENTATION", "VM (MPa)", "Z-TENS", "SF_XY", "SF_Z", "DEFL mm", "STATE"
+            );
+            for r in list {
+                println!(
+                    "  {:<13} {:>10.2} {:>10.2} {:>7.2}× {:>7.2}× {:>9.4} {:<6}",
+                    r.orientation.as_str(),
+                    r.peak_von_mises_mpa,
+                    r.peak_interlayer_tension_mpa,
+                    r.safety_factor_xy,
+                    r.safety_factor_z,
+                    r.max_deflection_mm,
+                    if r.passed { "PASS" } else { "FAIL" }
+                );
+            }
+        }
+        if let Some((path_str, bytes)) = rendered_info {
+            println!(
+                "\nRendered FEA stress PNG: {path_str} ({width}×{height}, {bytes} bytes)"
+            );
+        }
+    }
+
+    match test_mode.as_deref() {
+        Some("all") if !all_passed => 1,
+        Some("xpbd") if !xpbd_passed => 1,
+        Some("fea") if !fea_passed => 1,
+        _ => 0,
+    }
+}
+
+fn cmd_guide(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut format: Option<String> = None;
+    let mut overrides = BTreeMap::new();
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!("usage: parts guide <file> [--format md|pdf] [--param k=v ...] [-o <path>]");
+                return 0;
+            }
+            "--format" | "-f" => match take_val("--format", &mut i) {
+                Ok(v) => format = Some(v.to_ascii_lowercase()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for guide");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!("usage: parts guide <file> [--format md|pdf] [--param k=v ...] [-o <path>]");
+        return 2;
+    };
+
+    let fmt = format
+        .or_else(|| {
+            out_path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "md".into());
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let fea_cfg = FeaConfig {
+        material: FilamentKind::from_material_str(&doc.material),
+        ..FeaConfig::default()
+    };
+    let fea = parts_sim::solve_h8_mesh_fea(&doc, &mesh, &fea_cfg);
+    let orient = parts_fab::recommend_orientation(&mesh, &fea.stress_field.zones);
+    let fab = parts_fab::plan_build(&doc, &mesh, 0.5);
+    let guide = parts_fab::build_assembly_guide(&doc, &mesh, &fab, Some(&orient));
+
+    match fmt.as_str() {
+        "md" | "markdown" => {
+            let md = parts_fab::export_guide_markdown(&guide);
+            if let Some(ref out_p) = out_path {
+                if let Err(e) = write_output_file(out_p, md.as_bytes()) {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+                println!(
+                    "Wrote Assembly Guide (MD · {} steps · {} BOM items · {} bytes) -> {}",
+                    guide.steps.len(),
+                    guide.bom.len(),
+                    md.len(),
+                    out_p.display()
+                );
+            } else {
+                print!("{md}");
+            }
+            0
+        }
+        "pdf" => {
+            let pdf_bytes = parts_fab::export_guide_pdf(&guide, &mesh);
+            let out_p = out_path.unwrap_or_else(|| {
+                let stem = Path::new(&file)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model");
+                PathBuf::from("exports").join(format!("{stem}-guide.pdf"))
+            });
+            if let Err(e) = write_output_file(&out_p, &pdf_bytes) {
+                eprintln!("error: {e}");
+                return 2;
+            }
+            println!(
+                "Wrote Assembly Guide (PDF · {} steps · {} BOM items · {} bytes) -> {}",
+                guide.steps.len(),
+                guide.bom.len(),
+                pdf_bytes.len(),
+                out_p.display()
+            );
+            0
+        }
+        other => {
+            eprintln!("error: unsupported guide format '{other}' (expected md|pdf)");
+            2
+        }
+    }
 }
