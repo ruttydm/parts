@@ -62,6 +62,18 @@ fn check_name(code: DiagnosticCode) -> &'static str {
         DiagnosticCode::Metrology => "Metrology",
         DiagnosticCode::Ampacity => "Ampacity",
         DiagnosticCode::RfBlocked => "RF clearance",
+        DiagnosticCode::EmiLeak => "Radiated emissions above limit",
+        DiagnosticCode::Vswr => "Antenna mismatch",
+        DiagnosticCode::Shatter => "Impact fracture",
+        DiagnosticCode::IpLeak => "Immersion seal breach",
+        DiagnosticCode::Runaway => "Runaway propagation",
+        DiagnosticCode::Swell => "Excessive cell swelling pressure",
+        DiagnosticCode::Choked => "Sonic flow restriction",
+        DiagnosticCode::Shock => "Shock pressure rise",
+        DiagnosticCode::FatigueLife => "Insufficient fatigue life",
+        DiagnosticCode::Delam => "Laminate failure",
+        DiagnosticCode::Moisture => "Moisture conditioning limit",
+        DiagnosticCode::SurrogateOod => "Prediction outside training domain",
         DiagnosticCode::FovClip => "Field of view",
     }
 }

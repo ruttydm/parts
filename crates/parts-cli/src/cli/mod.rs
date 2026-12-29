@@ -5,6 +5,7 @@
 pub(crate) mod agent;
 mod calibrate;
 mod fab;
+pub(crate) mod frontier_v6;
 mod inspect;
 pub(crate) mod lab_sim_v4;
 pub(crate) mod output;
@@ -98,13 +99,24 @@ TOOLING, LAB & FACTORY:
   parts pr-pack <file>      Interactive 3D review against --base <file|HEAD>
   render/snap overlays      --metrology-sim | --mold-fill | --optics-rf
 
+FRONTIER PHYSICS:
+  parts em <file>                 Enclosure EMI and optional reference Qi coils
+  parts mpm <file>                Impact damage and optional tank slosh
+  parts multiphase <file>         Immersion seal and cold plate cooling
+  parts battery <file>            Cell discharge, runaway containment and swelling
+  parts iga <file>                Local NURBS stress concentration
+  parts compressible <file>       Nozzle or prescribed inlet Mach flow
+  parts durability <file>         Fatigue duty, laminate reserve and ten-year moisture
+  parts train-surrogate <file>    Train and checksum a local physics surrogate
+  render/snap overlays      --em-field | --mpm-damage | --multiphase | --battery-thermal | --mach | --durability
+
 AGENT & STUDIO:
   parts [file] [--theme ..] Launch the calm Omarchy-native 3D Review Studio
-  parts schema [cmd]        Offline self-describing CLI & 22-code physical diagnostic catalog
+  parts schema [cmd]        Offline self-describing CLI & 34-code physical diagnostic catalog
   parts render <file>       Headless wgpu PNG (--views quad --changes --dfm --fea --thermal --cam-sim)
   parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build)
   parts skill --install     Install or inspect the <2,000-token coding-agent SKILL.md (--tokens|--print)
-  parts mcp                 Run the 24-tool stdio JSON-RPC 2.0 MCP server
+  parts mcp                 Run the 32-tool stdio JSON-RPC 2.0 MCP server
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
@@ -114,6 +126,8 @@ BUILT-IN MODELS (usable as <file>):
   geared-latch           Geared Compliant Latch
   servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
   actuator-pod           Forced-Air Robotic Actuator Pod (v2.0 Multi-Physics)
+  ev-battery-module      EV Battery Module v6
+  aerospike-thruster     Aerospike Thruster
   quad-drone-pod         Quad Drone Pod v4
   rover-actuator         Rover Joint Actuator v3 (v3.0 CAM + KiCad PCB + Harness + TPMS)
 ";
@@ -211,6 +225,12 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
             Some("samples/servo-bracket.parts")
         }
         "actuator-pod" | "actuator-pod.parts" | "pod" => Some("samples/actuator-pod.parts"),
+        "ev-battery-module" | "ev-battery-module.parts" => {
+            Some("samples/ev-battery-module/ev-battery-module.parts")
+        }
+        "aerospike-thruster" | "aerospike-thruster.parts" => {
+            Some("samples/frontiers/aerospike-thruster.parts")
+        }
         "quad-drone-pod" | "quad-drone-pod.parts" => {
             Some("samples/quad-drone-pod/quad-drone-pod.parts")
         }
@@ -311,11 +331,6 @@ pub(crate) fn load_model_for_cli_at(
             let d = parts_lang::parse_parts(parts_lang::sample_actuator_pod_source(), None)?;
             (d, SidecarView::default())
         }
-    } else if matches!(lower.as_str(), "quad-drone-pod" | "quad-drone-pod.parts") {
-        let path =
-            resolve_model_disk_path(file).ok_or("Quad Drone Pod v4 sample is unavailable")?;
-        let (doc, sidecar, _) = load_doc_from_path(&path)?;
-        (doc, sidecar)
     } else if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
         let p = resolve_model_disk_path("rover-actuator")
             .unwrap_or_else(|| PathBuf::from("samples/rover-actuator/rover-actuator.parts"));
@@ -804,9 +819,12 @@ impl V4Args {
             if !spec.flags.iter().any(|(f, _)| *f == flag) {
                 return Err(format!("unknown option {flag}"));
             }
-            let value = if flag == "--synthetic" {
+            let value = if matches!(
+                flag,
+                "--synthetic" | "--ip67" | "--ip68" | "--qi" | "--slosh"
+            ) {
                 if inline.is_some() {
-                    return Err("--synthetic takes no value".into());
+                    return Err(format!("{flag} takes no value"));
                 }
                 "true"
             } else {
@@ -878,7 +896,7 @@ fn run_v4(verb: &str, args: &V4Args) -> V4Result {
         "rf" => physics_factory_v4::rf(args, &doc, &mesh),
         "factory" => physics_factory_v4::factory(args, &doc, &mesh),
         "pr-pack" => physics_factory_v4::pr_pack(args, &doc, mesh, view),
-        _ => Err(format!("unknown command {verb}")),
+        _ => frontier_v6::run(verb, args, &doc, &mesh),
     }
 }
 fn cmd_v4(verb: &str, args: &[String]) -> i32 {

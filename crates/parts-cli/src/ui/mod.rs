@@ -17,6 +17,7 @@ mod build_it;
 mod chrome;
 mod code;
 mod controls;
+mod frontier;
 mod overlays;
 mod plate;
 mod sidebar;

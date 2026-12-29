@@ -2,8 +2,9 @@
 
 use super::controls::{
     Glyph, SliderLook, divider, glyph, hud, hud_button, list_row, menu, nudge, quiet_button,
-    sans_width, slider, soft_button, step_decimals,
+    sans_width, section_text, slider, soft_button, step_decimals,
 };
+use super::frontier::{preview_pill, relevance};
 use super::overlays::{
     caliper_pill, cam_stock_pill, face_sheet, lab_pill, mode_legend, pin_markers,
 };
@@ -32,6 +33,8 @@ pub(super) fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .child(tool_dock(s, p))
                         .children(cam_stock_pill(s, p))
                         .children(lab_pill(s, p, frame.content_w() - 28.0))
+                        // Training belongs to the bench. Here the preview is only used.
+                        .children(preview_pill(s, p).filter(|_| s.v6_surrogate.is_some()))
                         .children(caliper_pill(s, p, frame.content_w() - 28.0)),
                 )
                 .child(camera_dock(p)),
@@ -53,8 +56,29 @@ pub(super) fn tool_stack() -> El {
 
 pub(super) const LENS_BUTTON: &str = "btn_overlay";
 
+/// What a lens is about. The menu names the groups once a model has more lenses than fit a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    Making,
+    Strength,
+    HeatAndFlow,
+    Signals,
+}
+
+impl Group {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Making => "Making it",
+            Self::Strength => "Strength",
+            Self::HeatAndFlow => "Heat and flow",
+            Self::Signals => "Signals",
+        }
+    }
+}
+
 /// One analysis the model can be coloured by.
 pub(super) struct Lens {
+    pub(super) group: Group,
     pub(super) key: &'static str,
     pub(super) label: &'static str,
     /// What it shows, in words that need no manual.
@@ -63,10 +87,11 @@ pub(super) struct Lens {
     shortcut: Option<&'static str>,
 }
 
-/// The overlays that have something to say about this model. The one on screen is always among
-/// them, so it can be read and switched off.
+/// The overlays that have something to say about this model, group by group. The one on screen is
+/// always among them, so it can be read and switched off.
 pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
-    let lens = |key, label, about, mode, shortcut| Lens {
+    let lens = |group, key, label, about, mode, shortcut| Lens {
+        group,
         key,
         label,
         about,
@@ -85,10 +110,12 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
     // A board brings its own antennas and sensors, so it is worth a look before they are declared.
     let radiates =
         !declared.optics.is_empty() || !declared.rf.is_empty() || !s.doc.boards.is_empty();
+    let frontier = relevance(s);
     let all = [
         (
             printed,
             lens(
+                Group::Making,
                 "mode_dfm",
                 "Overhang",
                 "Where a print needs support",
@@ -97,58 +124,9 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
             ),
         ),
         (
-            true,
-            lens(
-                "mode_fea",
-                "FEA",
-                "Stress under the working load",
-                RenderMode::FeaStress,
-                Some("F"),
-            ),
-        ),
-        (
-            heated,
-            lens(
-                "mode_thermal",
-                "Thermal",
-                "Temperature at full power",
-                RenderMode::Thermal,
-                None,
-            ),
-        ),
-        (
-            heated,
-            lens(
-                "mode_flow",
-                "Flow",
-                "Air speed along the surface",
-                RenderMode::FlowVelocity,
-                None,
-            ),
-        ),
-        (
-            true,
-            lens(
-                "mode_modal",
-                "Modal",
-                "How it moves when it vibrates",
-                RenderMode::ModalMode,
-                None,
-            ),
-        ),
-        (
-            true,
-            lens(
-                "mode_topo",
-                "Topo",
-                "Which material carries the load",
-                RenderMode::TopoDensity,
-                None,
-            ),
-        ),
-        (
             s.has_cam_or_cnc(),
             lens(
+                Group::Making,
                 "mode_cam",
                 "CAM",
                 "Stock left as the mill cuts",
@@ -159,6 +137,7 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         (
             molded,
             lens(
+                Group::Making,
                 "mode_mold",
                 "Mold fill",
                 "How plastic would fill a mold",
@@ -167,8 +146,130 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
             ),
         ),
         (
+            true,
+            lens(
+                Group::Making,
+                "mode_metrology",
+                "Metrology",
+                "How far a scan is from the model",
+                RenderMode::MetrologyDev,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                Group::Strength,
+                "mode_fea",
+                "FEA",
+                "Stress under the working load",
+                RenderMode::FeaStress,
+                Some("F"),
+            ),
+        ),
+        (
+            true,
+            lens(
+                Group::Strength,
+                "mode_modal",
+                "Modal",
+                "How it moves when it vibrates",
+                RenderMode::ModalMode,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                Group::Strength,
+                "mode_topo",
+                "Topo",
+                "Which material carries the load",
+                RenderMode::TopoDensity,
+                None,
+            ),
+        ),
+        (
+            frontier.impact,
+            lens(
+                Group::Strength,
+                "mode_impact",
+                "Impact (MPM)",
+                "Where a drop would crack it",
+                RenderMode::MpmDamage,
+                None,
+            ),
+        ),
+        (
+            frontier.life,
+            lens(
+                Group::Strength,
+                "mode_life",
+                "10-yr life",
+                "Fatigue, layers and moisture",
+                RenderMode::DurabilityRisk,
+                None,
+            ),
+        ),
+        (
+            heated,
+            lens(
+                Group::HeatAndFlow,
+                "mode_thermal",
+                "Thermal",
+                "Temperature at full power",
+                RenderMode::Thermal,
+                None,
+            ),
+        ),
+        (
+            heated,
+            lens(
+                Group::HeatAndFlow,
+                "mode_flow",
+                "Flow",
+                "Air speed along the surface",
+                RenderMode::FlowVelocity,
+                None,
+            ),
+        ),
+        (
+            frontier.battery,
+            lens(
+                Group::HeatAndFlow,
+                "mode_battery",
+                "Battery thermal",
+                "What one failing cell heats up",
+                RenderMode::BatteryThermal,
+                None,
+            ),
+        ),
+        (
+            frontier.seal,
+            lens(
+                Group::HeatAndFlow,
+                "mode_seal",
+                "Seal / IP67",
+                "Gasket and cold plate margin",
+                RenderMode::MultiphaseSeal,
+                None,
+            ),
+        ),
+        (
+            frontier.mach,
+            lens(
+                Group::HeatAndFlow,
+                "mode_mach",
+                "Mach / Shock",
+                "Where the flow turns supersonic",
+                RenderMode::CompressibleMach,
+                None,
+            ),
+        ),
+        (
             radiates,
             lens(
+                Group::Signals,
                 "mode_optics_rf",
                 "Optics & RF",
                 "What blocks a sensor or antenna",
@@ -177,12 +278,13 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
             ),
         ),
         (
-            true,
+            frontier.em,
             lens(
-                "mode_metrology",
-                "Metrology",
-                "How far a scan is from the model",
-                RenderMode::MetrologyDev,
+                Group::Signals,
+                "mode_em",
+                "EM field",
+                "Where the housing radiates",
+                RenderMode::EmField,
                 None,
             ),
         ),
@@ -211,7 +313,10 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
             .on_press(move |st: &mut AppState| st.set_render_mode(target))
             .child(word(label, active))
     };
-    let lens = lenses(s).into_iter().find(|lens| lens.mode == mode);
+    let plain = matches!(mode, RenderMode::Shaded | RenderMode::SpatialDiff);
+    let lens = (!plain)
+        .then(|| lenses(s).into_iter().find(|lens| lens.mode == mode))
+        .flatten();
     let lit = lens.is_some();
     let overlay = hud_button(LENS_BUTTON, lit || s.lens_menu_open, p)
         .pl(9.0)
@@ -307,9 +412,26 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
 
 /// The overlays, each with what it shows. Pressing the lit one gives the plain model back.
 pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
+    /// Up to this many read as one list.
+    const GLANCE: usize = 8;
     let current = s.render_mode();
-    let mut list = menu("lens_menu", LENS_BUTTON, 304.0, p);
-    for lens in lenses(s) {
+    let offered = lenses(s);
+    // A long list closes up and gets headings, and still fits the smallest window.
+    let grouped = offered.len() > GLANCE;
+    let row_h = if grouped { 25.0 } else { 28.0 };
+    let mut list = menu("lens_menu", LENS_BUTTON, 322.0, p);
+    let mut group = None;
+    for lens in offered {
+        if grouped && group != Some(lens.group) {
+            group = Some(lens.group);
+            list = list.child(
+                row()
+                    .h(20.0)
+                    .px(8.0)
+                    .items_end()
+                    .child(section_text(lens.group.title(), p).color(p.text_muted)),
+            );
+        }
         let active = lens.mode == current;
         let target = if active {
             RenderMode::Shaded
@@ -318,17 +440,18 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
         };
         list = list.child(
             list_row(lens.key.to_string(), active, p)
-                .h(28.0)
+                .h(row_h)
                 .on_press(move |st: &mut AppState| {
                     st.close_menus();
                     match target {
                         RenderMode::MetrologyDev => st.run_v4_metrology_preview(),
                         RenderMode::MoldFill => st.run_v4_mold_preview(),
                         RenderMode::OpticsRf => st.run_v4_optics_rf_preview(),
+                        mode if crate::state::V6Preview::supports(mode) => st.run_v6_overlay(mode),
                         other => st.set_render_mode(other),
                     }
                 })
-                .child(text(lens.label).w(74.0).font(LABEL).color(p.text))
+                .child(text(lens.label).w(92.0).font(LABEL).color(p.text))
                 .child(text(lens.about).font(META).color(p.text_muted))
                 .child(el().grow(1.0))
                 .children(
@@ -668,10 +791,14 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
 }
 
 /// A label that fits `budget` points. Its last words name the thing and the first ones qualify
-/// it, so qualifiers go first: `5052-H32 sheet thickness` → `Sheet thickness`.
+/// it, so qualifiers go first: `5052-H32 sheet thickness` → `Sheet thickness`. With an "of" it is
+/// the other way round: `Compression of 2 mm EPDM` → `Compression`.
 pub(super) fn fit_label(label: &str, size: f32, budget: f32) -> String {
     if sans_width(label, size) <= budget {
         return label.to_string();
+    }
+    if let Some((thing, _)) = label.split_once(" of ") {
+        return thing.to_string();
     }
     let words: Vec<&str> = label.split_whitespace().collect();
     // Two words stay: `Ø` or `radius` alone names nothing.

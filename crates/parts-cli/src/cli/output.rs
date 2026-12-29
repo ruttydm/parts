@@ -361,6 +361,21 @@ pub(crate) fn build_next_actions_for_checks(
             DiagnosticCode::Draft => push(&mut actions, format!("parts mold {q} --json")),
             DiagnosticCode::Ampacity => push(&mut actions, format!("parts circuit {q} --json")),
             DiagnosticCode::RfBlocked => push(&mut actions, format!("parts rf {q} --json")),
+            DiagnosticCode::EmiLeak | DiagnosticCode::Vswr => {
+                push(&mut actions, format!("parts em {q} --json"))
+            }
+            DiagnosticCode::Shatter => push(&mut actions, format!("parts mpm {q} --json")),
+            DiagnosticCode::IpLeak => push(&mut actions, format!("parts multiphase {q} --json")),
+            DiagnosticCode::Runaway | DiagnosticCode::Swell => {
+                push(&mut actions, format!("parts battery {q} --json"))
+            }
+            DiagnosticCode::Choked | DiagnosticCode::Shock => {
+                push(&mut actions, format!("parts compressible {q} --json"))
+            }
+            DiagnosticCode::FatigueLife | DiagnosticCode::Delam | DiagnosticCode::Moisture => {
+                push(&mut actions, format!("parts durability {q} --json"))
+            }
+            DiagnosticCode::SurrogateOod => push(&mut actions, format!("parts try {q} --json")),
             DiagnosticCode::FovClip => push(&mut actions, format!("parts optics {q} --json")),
             DiagnosticCode::Fit
             | DiagnosticCode::Wall

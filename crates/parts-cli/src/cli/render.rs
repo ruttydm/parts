@@ -9,7 +9,7 @@ use super::{
     parse_seam_style, parse_section_axis, parse_support_style, write_output_file,
 };
 use crate::multiphysics;
-use crate::state::{AppState, Tab};
+use crate::state::{AppState, Tab, V6Preview};
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{SeamStyle, SupportStyle};
@@ -162,7 +162,11 @@ fn poll_app(s: &mut AppState, now_secs: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(33));
     } else {
         s.last_play_secs = 0.0;
-        tx.wake_after(Duration::from_millis(400));
+        tx.wake_after(Duration::from_millis(if s.v6_drag_pending() {
+            40
+        } else {
+            400
+        }));
     }
     changed
 }
@@ -188,6 +192,11 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
 
     let mut i = 0;
     while i < args.len() {
+        if let Some(mode) = V6Preview::from_flag(&args[i]) {
+            opts.mode = mode;
+            i += 1;
+            continue;
+        }
         let raw_arg = args[i].as_str();
         let (flag, inline_val) = match raw_arg.split_once('=') {
             Some((k, v)) if k.starts_with("--") => (k, Some(v)),
@@ -501,6 +510,13 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
     };
 
     match opts.mode {
+        mode if V6Preview::supports(mode) => match V6Preview::compute(mode, &doc, &mesh) {
+            Ok(p) => opts.set_custom_vertex_scalars(&p.scalars()),
+            Err(e) => {
+                errln!("error: {e}");
+                return 2;
+            }
+        },
         RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
             match crate::state::V4Preview::compute(opts.mode, &doc, &mesh) {
                 Ok(p) => {
@@ -614,6 +630,11 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
     let mut opts = SnapOpts::default();
     let mut i = 0;
     while i < args.len() {
+        if let Some(mode) = V6Preview::from_flag(&args[i]) {
+            opts.mode = mode;
+            i += 1;
+            continue;
+        }
         match args[i].as_str() {
             "--tab" => {
                 let Some(v) = args.get(i + 1) else {

@@ -198,6 +198,12 @@ impl AppState {
 
     /// Drops every multi-physics result; the solid they were solved on is gone.
     pub(super) fn clear_physics_reports(&mut self) {
+        self.v6_em_report = None;
+        self.v6_mpm_report = None;
+        self.v6_multiphase_report = None;
+        self.v6_battery_report = None;
+        self.v6_compressible_report = None;
+        self.v6_durability_report = None;
         self.v4_scan_report = None;
         self.v4_scan_source = None;
         self.v4_mold_report = None;
@@ -206,6 +212,9 @@ impl AppState {
         self.circuit_cache.take();
         self.factory_cache.take();
         self.declared_cache.take();
+        self.v6_declared_cache.take();
+        self.v6_battery_cache.take();
+        self.v6_durability_cache.take();
         self.preview_error = None;
         self.cht_report = None;
         self.cfd_report = None;
@@ -553,7 +562,12 @@ impl AppState {
     }
 
     pub fn set_load_n(&mut self, load_n: f32) {
-        self.sim_inputs.load_n = load_n.clamp(10.0, self.max_load_n());
+        self.finish_v6_drag();
+        let load_n = load_n.clamp(10., self.max_load_n());
+        if self.sim_inputs.load_n != load_n {
+            self.clear_v6_surrogate();
+        }
+        self.sim_inputs.load_n = load_n;
         // Solved at the old load.
         self.toolpath_fea_report = None;
         self.toolpath_field_shown = false;
@@ -639,6 +653,7 @@ impl AppState {
             next = lo;
             self.joint_play_dir = 1.0;
         }
+        self.clear_v6_surrogate();
         self.sim_inputs.latch_angle_deg = next;
         self.rebuild_geometry_only_for_playback();
     }
@@ -682,7 +697,11 @@ impl AppState {
             ModelKind::CableClip | ModelKind::GearedLatch => (0.0, 95.0),
             _ => self.joint_range_deg(),
         };
-        self.sim_inputs.latch_angle_deg = deg.clamp(lo, hi);
+        let angle = deg.clamp(lo, hi);
+        if self.sim_inputs.latch_angle_deg != angle {
+            self.clear_v6_surrogate();
+        }
+        self.sim_inputs.latch_angle_deg = angle;
         self.rebuild_geometry();
     }
 

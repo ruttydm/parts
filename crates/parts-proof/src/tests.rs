@@ -8,6 +8,26 @@ use parts_lang::{
 };
 
 #[test]
+fn v6_diagnostic_codes_have_stable_labels() {
+    for (code, label) in [
+        (DiagnosticCode::EmiLeak, "#EMI_LEAK!"),
+        (DiagnosticCode::Vswr, "#VSWR!"),
+        (DiagnosticCode::Shatter, "#SHATTER!"),
+        (DiagnosticCode::IpLeak, "#IP_LEAK!"),
+        (DiagnosticCode::Runaway, "#RUNAWAY!"),
+        (DiagnosticCode::Swell, "#SWELL!"),
+        (DiagnosticCode::Choked, "#CHOKED!"),
+        (DiagnosticCode::Shock, "#SHOCK!"),
+        (DiagnosticCode::FatigueLife, "#FATIGUE_LIFE!"),
+        (DiagnosticCode::Delam, "#DELAM!"),
+        (DiagnosticCode::Moisture, "#MOISTURE!"),
+        (DiagnosticCode::SurrogateOod, "#SURROGATE_OOD!"),
+    ] {
+        assert_eq!(code.as_str(), label);
+    }
+}
+
+#[test]
 fn default_samples_pass_physical_proof() {
     let cal = default_calibration();
 

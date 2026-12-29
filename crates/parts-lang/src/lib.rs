@@ -11,6 +11,7 @@ pub mod partdown;
 pub mod stdlib;
 pub mod units;
 pub mod v4_dsl;
+pub mod v6_dsl;
 
 pub use ast::{FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl};
 pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode};
@@ -31,6 +32,7 @@ pub use stdlib::{
 };
 pub use units::{Quantity, UnitDim, UnitEnv, closest_match, eval_expr, levenshtein};
 pub use v4_dsl::*;
+pub use v6_dsl::*;
 
 use parts_geom::SceneMesh;
 use serde::{Deserialize, Serialize};

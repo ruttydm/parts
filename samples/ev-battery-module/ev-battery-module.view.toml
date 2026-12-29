@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.49
+pitch = 0.33
+distance = 315.0
+
+[[pins]]
+id = "pin-1"
+face = "firewall.top"
+author = "Thermal review"
+text = "Check all six butt joints against the spine. At 5 mm, only 0.5 mm remains per side of each cell."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "lid_gasket.top"
+author = "Seal review"
+text = "Verify 0.5 mm compression of the 2 mm EPDM at midspan between M4 screws before IP67 testing."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "bms.vin"
+author = "BMS review"
+text = "Check the J1 bus pad against the return pad. Preserve 3.2 mm clearance when routing copper."
+resolved = false

@@ -561,7 +561,7 @@ fn gate_5_render_cam_sim_and_16_tool_mcp_stdio() {
     );
 
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24, "expected exact 24 MCP tools");
+    assert_eq!(tools.len(), 32, "expected exact 32 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in ["parts_cam", "parts_solve", "parts_decompile", "parts_board"] {
         assert!(names.contains(expected), "missing v3.0 MCP tool {expected}");

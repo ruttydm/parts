@@ -93,6 +93,18 @@ pub enum DiagnosticCode {
     Ampacity,
     RfBlocked,
     FovClip,
+    EmiLeak,
+    Vswr,
+    Shatter,
+    IpLeak,
+    Runaway,
+    Swell,
+    Choked,
+    Shock,
+    FatigueLife,
+    Delam,
+    Moisture,
+    SurrogateOod,
 }
 
 impl DiagnosticCode {
@@ -120,6 +132,18 @@ impl DiagnosticCode {
             Self::Ampacity => "#AMPACITY!",
             Self::RfBlocked => "#RF_BLOCKED!",
             Self::FovClip => "#FOV_CLIP!",
+            Self::EmiLeak => "#EMI_LEAK!",
+            Self::Vswr => "#VSWR!",
+            Self::Shatter => "#SHATTER!",
+            Self::IpLeak => "#IP_LEAK!",
+            Self::Runaway => "#RUNAWAY!",
+            Self::Swell => "#SWELL!",
+            Self::Choked => "#CHOKED!",
+            Self::Shock => "#SHOCK!",
+            Self::FatigueLife => "#FATIGUE_LIFE!",
+            Self::Delam => "#DELAM!",
+            Self::Moisture => "#MOISTURE!",
+            Self::SurrogateOod => "#SURROGATE_OOD!",
         }
     }
 }

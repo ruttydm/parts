@@ -6,6 +6,7 @@ mod chrome;
 mod code;
 mod try_it;
 mod v4;
+mod v6;
 mod view;
 
 use super::build_it::{
@@ -152,6 +153,7 @@ const BRACKET_DESKS: [(f32, f32); 3] = [(1280.0, 800.0), (1100.0, 720.0), (960.0
 const POD: usize = 5;
 const ROVER: usize = 6;
 const QUAD: usize = 8;
+const EV: usize = 9;
 
 /// Every sample in every theme at the three window sizes, one sample to a test so they run
 /// side by side.

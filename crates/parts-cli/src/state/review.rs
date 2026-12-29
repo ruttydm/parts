@@ -570,6 +570,7 @@ impl AppState {
     }
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
+        self.finish_v6_drag();
         self.toolpath_field_shown = false;
         if let Ok(mut vp) = self.viewport.lock() {
             if vp.mode == RenderMode::OpticsRf && mode != RenderMode::OpticsRf {
@@ -583,6 +584,7 @@ impl AppState {
             vp.dirty = true;
         }
         match mode {
+            mode if super::V6Preview::supports(mode) => self.refresh_v6(mode),
             RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
                 self.refresh_v4(mode)
             }

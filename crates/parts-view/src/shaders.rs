@@ -97,6 +97,43 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// M12 normalized fields. Preserve a narrow transition at fracture and shock thresholds.
+fn field_color(mode: f32, t: f32) -> vec3<f32> {
+    if (mode < 12.5) {
+        // Maxwell |E|: indigo, electric cyan, magenta and a white-hot core.
+        let field = mix(vec3<f32>(0.19, 0.07, 0.42), vec3<f32>(0.02, 0.91, 1.0), smoothstep(0.0, 0.5, t));
+        let peak = mix(field, vec3<f32>(0.99, 0.06, 0.69), smoothstep(0.5, 0.90, t));
+        return mix(peak, vec3<f32>(1.0, 0.93, 1.0), smoothstep(0.90, 1.0, t));
+    }
+    if (mode < 13.5) {
+        // MPM: steel through yield, then a distinct crimson crack band.
+        let strain = mix(vec3<f32>(0.39, 0.50, 0.60), vec3<f32>(1.0, 0.66, 0.08), smoothstep(0.0, 0.72, t));
+        return mix(strain, vec3<f32>(0.96, 0.02, 0.16), smoothstep(0.82, 0.85, t));
+    }
+    if (mode < 14.5) {
+        // Sealed, wetted or vapor-filled, then breach or critical heat flux.
+        let wet = mix(vec3<f32>(0.02, 0.61, 0.36), vec3<f32>(0.02, 0.89, 0.96), smoothstep(0.0, 0.5, t));
+        return mix(wet, vec3<f32>(1.0, 0.25, 0.20), smoothstep(0.5, 1.0, t));
+    }
+    if (mode < 15.5) {
+        // Cell temperature normalized over 25–175 °C, or equivalent swelling risk.
+        let celsius = 25.0 + 150.0 * t;
+        let warm = mix(vec3<f32>(0.12, 0.23, 0.38), vec3<f32>(1.0, 0.63, 0.04), smoothstep(25.0, 80.0, celsius));
+        let hot = mix(warm, vec3<f32>(1.0, 0.07, 0.02), smoothstep(80.0, 150.0, celsius));
+        return mix(hot, vec3<f32>(1.0, 0.96, 0.83), smoothstep(150.0, 175.0, celsius));
+    }
+    if (mode < 16.5) {
+        // Mach 1 is at t = 0.45. Isolate the sonic line from the shock jump.
+        let sub = mix(vec3<f32>(0.04, 0.10, 0.29), vec3<f32>(0.01, 0.73, 0.59), smoothstep(0.0, 0.45, t));
+        let sonic = mix(sub, vec3<f32>(0.33, 1.0, 0.95), 1.0 - smoothstep(0.006, 0.022, abs(t - 0.45)));
+        let sup = mix(sonic, vec3<f32>(1.0, 0.78, 0.09), smoothstep(0.47, 0.8, t));
+        return mix(sup, vec3<f32>(0.97, 0.04, 0.59), smoothstep(0.8, 0.84, t));
+    }
+    // Ten-year durability: sage slate, aged ochre, high-risk crimson.
+    let aged = mix(vec3<f32>(0.33, 0.51, 0.45), vec3<f32>(0.84, 0.57, 0.20), smoothstep(0.0, 0.5, t));
+    return mix(aged, vec3<f32>(0.76, 0.03, 0.13), smoothstep(0.5, 1.0, t));
+}
+
 // Procedural light tent: bright overhead softbox, a tall side strip, dark floor. Gives metal
 // something to reflect without an environment map.
 fn studio(r: vec3<f32>, rough: f32) -> vec3<f32> {
@@ -124,6 +161,7 @@ fn vs(in: VsIn) -> VsOut {
 fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     // Screen-space derivatives first, while control flow is still uniform.
     let layer_px = fwidth(in.world_pos.z) / 0.2;
+    let field_px = fwidth(in.meta.y);
 
     let section_active = dot(u.section_plane.xyz, u.section_plane.xyz) > 0.5;
     var section_dist = -1000.0;
@@ -154,21 +192,30 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 10.5) {
+    let m12_field = mode >= 11.5 && mode < 17.5;
+    let mold_fill = mode >= 9.5 && mode < 10.5;
+    if ((m12_field || mold_fill) && overhang_deg < -0.5) {
+        // Unsimulated assembly context retains a trace of its original material.
+        let neutral = select(vec3<f32>(0.46, 0.48, 0.50), vec3<f32>(0.70, 0.72, 0.74), is_light);
+        albedo_srgb = mix(neutral, albedo_srgb, 0.25);
+    } else if (m12_field) {
+        let t = clamp(overhang_deg, 0.0, 1.0);
+        // 25 °C isotherms for cells, deciles elsewhere. Fade lines on flat or undersampled fields.
+        let levels = select(10.0, 6.0, mode >= 14.5 && mode < 15.5);
+        let width = field_px * levels;
+        let d = abs(fract(t * levels + 0.5) - 0.5);
+        let line = 1.0 - smoothstep(0.0, max(0.0001, width * 1.4), d);
+        let visible = smoothstep(0.0, 0.001, width) * (1.0 - smoothstep(0.20, 0.45, width));
+        albedo_srgb = field_color(mode, t) * (1.0 - 0.20 * line * visible);
+    } else if (mode >= 10.5) {
         albedo_srgb = mix(vec3<f32>(0.26,0.53,0.62), vec3<f32>(0.18,0.97,0.74), overhang_deg);
     } else if (mode >= 9.5) {
         // Cold late fronts, hot early fronts. White gate and magenta terminal pockets.
-        // Negative sentinel (< -0.5) marks non-molded assembly context parts: keep calm neutral slate.
-        if (overhang_deg < -0.5) {
-            let neutral = select(vec3<f32>(0.46, 0.48, 0.50), vec3<f32>(0.70, 0.72, 0.74), is_light);
-            albedo_srgb = mix(neutral, albedo_srgb, 0.25);
-        } else {
-            let t = clamp(overhang_deg, 0.0, 1.0);
-            let wave = 0.8 + 0.2 * smoothstep(0.0, 0.09, abs(fract(t * 12.0) - 0.5));
-            albedo_srgb = mix(vec3<f32>(1.0, 0.33, 0.04), vec3<f32>(0.1, 0.38, 1.0), t) * wave;
-            if (t <= 0.025) { albedo_srgb = vec3<f32>(1., 0.98, 0.62); }
-            if (t >= 0.975) { albedo_srgb = vec3<f32>(0.95, 0.04, 0.62); }
-        }
+        let t = clamp(overhang_deg, 0.0, 1.0);
+        let wave = 0.8 + 0.2 * smoothstep(0.0, 0.09, abs(fract(t * 12.0) - 0.5));
+        albedo_srgb = mix(vec3<f32>(1.0, 0.33, 0.04), vec3<f32>(0.1, 0.38, 1.0), t) * wave;
+        if (t <= 0.025) { albedo_srgb = vec3<f32>(1., 0.98, 0.62); }
+        if (t >= 0.975) { albedo_srgb = vec3<f32>(0.95, 0.04, 0.62); }
     } else if (mode >= 8.5) {
         let t = overhang_deg*2.0-1.0;
         let extreme = select(vec3<f32>(0.08,0.3,1.),vec3<f32>(0.96,0.05,0.19),t>0.0);

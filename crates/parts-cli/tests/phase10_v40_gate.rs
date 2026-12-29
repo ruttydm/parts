@@ -384,7 +384,7 @@ fn catalog_and_stdio_roundtrip() {
     let d = Temp::new("mcp");
     let schema = run(&["schema"], 0);
     assert_eq!(schema["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(schema["diagnostics"].as_array().unwrap().len(), 22);
+    assert_eq!(schema["diagnostics"].as_array().unwrap().len(), 34);
     let commands = schema["commands"].as_array().unwrap();
     for name in [
         "mold",
@@ -451,7 +451,7 @@ fn catalog_and_stdio_roundtrip() {
         .map(Result::unwrap)
         .collect();
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 32);
     assert_eq!(replies.len(), calls.len() + 1);
     for (i, (name, _, field)) in calls.iter().enumerate() {
         assert!(tools.iter().any(|t| t["name"] == *name));

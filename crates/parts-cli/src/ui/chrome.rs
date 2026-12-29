@@ -21,7 +21,7 @@ const OPENED_FILE: usize = 7;
 
 /// The samples that ship with the studio: the number [`AppState::switch_model`] knows each by, its
 /// name, and its file.
-const SAMPLES: [(usize, &str, &str); 8] = [
+const SAMPLES: [(usize, &str, &str); 9] = [
     (0, "608-2RS Bearing Block", "bearing-block.parts"),
     (1, "PETG Desk Cable Clip", "cable-clip.parts"),
     (2, "ESP32 Sensor Enclosure", "electronics-enclosure.parts"),
@@ -30,6 +30,7 @@ const SAMPLES: [(usize, &str, &str); 8] = [
     (5, "Forced-Air Robotic Actuator Pod", "actuator-pod.parts"),
     (6, "Rover Joint Actuator v3", "rover-actuator.parts"),
     (8, "Quad Drone Pod v4", "quad-drone-pod.parts"),
+    (9, "EV Battery Module v6", "ev-battery-module.parts"),
 ];
 
 pub(super) fn top_bar(s: &AppState, p: &Palette, frame: Frame) -> El {
@@ -38,7 +39,7 @@ pub(super) fn top_bar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .w(0.0)
         .grow(1.0)
         .min_w(0.0)
-        .gap(10.0)
+        .gap(if frame.compact { 8.0 } else { 10.0 })
         .items_center()
         .child(brand_mark(p))
         .child(text("parts").font(TITLE).color(p.text))
@@ -90,7 +91,7 @@ pub(super) fn top_bar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .w_full()
         .h(TOP_BAR_H)
         .px(16.0)
-        .gap(12.0)
+        .gap(if frame.compact { 8.0 } else { 12.0 })
         .items_center()
         .fill(p.sidebar)
         .child(left)
@@ -215,6 +216,12 @@ fn proof_pill(s: &AppState, p: &Palette) -> El {
         .on_press(|st: &mut AppState| st.set_tab(Tab::TryIt))
         .help("Open the proof audit");
 
+    // The checks still describe the last exact solid, so they are no verdict on this one.
+    if s.v6_drag_pending() {
+        return pill
+            .child(el().size(6.0, 6.0).radius(3.0).fill(p.accent))
+            .child(text("Previewing…").font(META_STRONG).color(p.text_muted));
+    }
     if s.proof.fail_count > 0 {
         return pill
             .fill(p.fail_soft)

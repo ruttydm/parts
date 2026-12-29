@@ -366,15 +366,14 @@ fn part_dot(color: [f32; 3], hidden: bool, p: &Palette) -> El {
 }
 
 fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
-    let mut sec = col().gap(1.0).child(section_label(
-        "Checks",
-        Some(format!(
-            "{} of {}",
-            s.proof.pass_count,
-            s.proof.checks.len()
-        )),
-        p,
-    ));
+    let tally = if s.v6_drag_pending() {
+        "before this drag".to_string()
+    } else {
+        format!("{} of {}", s.proof.pass_count, s.proof.checks.len())
+    };
+    let mut sec = col()
+        .gap(1.0)
+        .child(section_label("Checks", Some(tally), p));
     if s.proof.checks.is_empty() {
         return sec.child(empty_note("No checks for this file", p));
     }
@@ -383,11 +382,11 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
     // fit it; one that still doesn't takes the next line, and never meets the label.
     let budget = frame.sidebar - 16.0 - 16.0 - 13.0 - 8.0 - 8.0;
     let beside = |value: El| value.align(Align::End).wrap().min_w(0.0).shrink();
-    let (order, folded) = check_order(&s.proof.checks);
-    for idx in order {
+    let (rows, folded) = check_rows(&s.proof.checks);
+    for CheckRow { first, label, help } in rows {
+        let idx = first;
         let chk = &s.proof.checks[idx];
         let passed = chk.severity == Severity::Pass;
-        let label = check_label(chk, &s.proof.checks);
         let label_w = label.chars().count() as f32 * LABEL.size * SANS_ADVANCE;
         let value = if passed {
             fit_measure(&chk.measured, MONO_SMALL.size, budget - label_w)
@@ -442,7 +441,7 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
             list_row(format!("check_row_{idx}"), false, p)
                 .py(if passed { 3.5 } else { 4.0 })
                 .items_start()
-                .help(chk.title.clone())
+                .help(help)
                 .on_press(move |st: &mut AppState| match &face {
                     Some(face) => {
                         st.select_face_by_path(face);
@@ -473,21 +472,78 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
     sec
 }
 
+/// One line of the checks list. Identical bores that all pass share one.
+pub(super) struct CheckRow {
+    /// The check its figures and its face come from.
+    pub(super) first: usize,
+    pub(super) label: String,
+    help: String,
+}
+
+/// The rows of the checks list and how many checks the last one folds away. Only a long list that
+/// passes throughout is shortened here, so the pins under it stay in view.
+pub(super) fn check_rows(checks: &[CheckItem]) -> (Vec<CheckRow>, usize) {
+    const PASSES_SHOWN: usize = 6;
+    let (order, folded) = check_order(checks);
+    let one = |idx: usize| CheckRow {
+        first: idx,
+        label: check_label(&checks[idx], checks),
+        help: checks[idx].title.clone(),
+    };
+    if folded > 0 || order.len() <= LONG_LIST || order.iter().any(|&i| is_open(&checks[i])) {
+        return (order.into_iter().map(one).collect(), folded);
+    }
+    let mut rows: Vec<(CheckRow, Vec<usize>)> = Vec::new();
+    for idx in order {
+        let next = one(idx);
+        if let Some((row, members)) = rows.last_mut()
+            && let Some((stem, at, tail)) = numbered(&next.label)
+            && let Some((first_stem, start, first_tail)) =
+                numbered(&check_label(&checks[row.first], checks))
+            && (stem, tail) == (first_stem, first_tail)
+            && at == start + members.len()
+            && checks[idx].code == checks[row.first].code
+            && checks[idx].measured == checks[row.first].measured
+        {
+            members.push(idx);
+            row.label = format!("{stem}{start}–{stem}{at}{tail}");
+            row.help = format!("{} checks, all with this result", members.len());
+        } else {
+            rows.push((next, vec![idx]));
+        }
+    }
+    let rest = rows.split_off(rows.len().min(PASSES_SHOWN));
+    let folded = rest.iter().map(|(_, members)| members.len()).sum();
+    (rows.into_iter().map(|(row, _)| row).collect(), folded)
+}
+
+/// `M3 fit` taken apart into `M`, 3 and ` fit`.
+fn numbered(label: &str) -> Option<(&str, usize, &str)> {
+    let from = label.find(|c: char| c.is_ascii_digit())?;
+    let digits = label[from..].bytes().take_while(u8::is_ascii_digit).count();
+    let number = label[from..from + digits].parse().ok()?;
+    let (stem, tail) = (&label[..from], &label[from + digits..]);
+    (!stem.is_empty() && tail.starts_with(' ')).then_some((stem, number, tail))
+}
+
+fn is_open(chk: &CheckItem) -> bool {
+    chk.severity != Severity::Pass
+}
+
+/// A checks list longer than this does not stand open.
+const LONG_LIST: usize = 12;
+
 /// The order checks are read in: what failed, then what needs a look, then what passed. A long
 /// list folds its passes into one row, and the second number says how many.
 pub(super) fn check_order(checks: &[CheckItem]) -> (Vec<usize>, usize) {
-    const LONG: usize = 12;
     let mut order: Vec<usize> = (0..checks.len()).collect();
     order.sort_by_key(|&idx| match checks[idx].severity {
         Severity::Fail => 0,
         Severity::Warn => 1,
         Severity::Pass => 2,
     });
-    let open = checks
-        .iter()
-        .filter(|c| c.severity != Severity::Pass)
-        .count();
-    let folded = if checks.len() > LONG && open > 0 {
+    let open = checks.iter().filter(|c| is_open(c)).count();
+    let folded = if checks.len() > LONG_LIST && open > 0 {
         checks.len() - open
     } else {
         0

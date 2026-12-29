@@ -5,11 +5,12 @@ use super::controls::{
     Glyph, SliderLook, divider, face_path, fact, floating, floating_solid, glyph, quantity,
     quiet_button, sans_width, severity_glyph, slider, soft_button,
 };
+use super::frontier::{frontier_readout, legend_entries};
 use super::sidebar::pin_badge;
 use super::words::{plural, surface_name, thousands, typographic};
 use super::{FIGURE, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL};
 use crate::multiphysics;
-use crate::state::{AppState, Tab};
+use crate::state::{AppState, Tab, V6Preview};
 use crate::theme::{Palette, blend};
 use parts_geom::{DiffTag, FaceMeta};
 use parts_proof::Severity;
@@ -102,18 +103,21 @@ fn ramp([from, to]: [Color; 2]) -> El {
     canvas(shape.view_box(STEPS as f32 * 2.0, 8.0)).size(STEPS as f32 * 2.0, 8.0)
 }
 
-/// What the scan, mold and sensor overlays came to, in one line.
+/// What a scan, mold, sensor or frontier overlay came to, in one line.
 pub(super) struct LabReadout {
     /// `None` where the input is assumed or simulated: that proves nothing either way.
     pub(super) severity: Option<Severity>,
     pub(super) figures: String,
     /// What the figures are about, set apart and quieter.
     pub(super) note: Option<String>,
-    help: String,
+    pub(super) help: String,
 }
 
 pub(super) fn lab_readout(s: &AppState) -> Option<LabReadout> {
     let mode = s.render_mode();
+    if V6Preview::supports(mode) {
+        return frontier_readout(s);
+    }
     if !matches!(
         mode,
         RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf
@@ -322,7 +326,7 @@ fn sensor_readout(s: &AppState) -> Option<LabReadout> {
     })
 }
 
-/// The one line under the toolbar while a scan, a mold or a sensor colours the model.
+/// The one line under the toolbar while one of those overlays colours the model.
 pub(super) fn lab_pill(s: &AppState, p: &Palette, room: f32) -> Option<El> {
     let readout = lab_readout(s)?;
     let mark = match readout.severity {
@@ -434,6 +438,13 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
     }
     let entries: &[(&str, Color)] = match mode {
         RenderMode::Shaded => return None,
+        // Drawn from `frontier::legend_entries` below.
+        RenderMode::EmField
+        | RenderMode::MpmDamage
+        | RenderMode::MultiphaseSeal
+        | RenderMode::BatteryThermal
+        | RenderMode::CompressibleMach
+        | RenderMode::DurabilityRisk => &[],
         // Without a result the model keeps its own colours, and a key would explain nothing.
         RenderMode::MetrologyDev if s.v4_scan_report.is_none() => return None,
         RenderMode::MoldFill if s.v4_mold_report.is_none() => return None,
@@ -497,25 +508,39 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
             ("Gouge", red),
         ],
     };
-    // Orange stock and bright toolpaths fill the stage right behind this key.
-    let busy = mode == RenderMode::CamStock;
+    let frontier = V6Preview::supports(mode);
+    let entries: Vec<(&str, Color, Option<Color>)> = if frontier {
+        let ink = |[r, g, b]: [u8; 3]| Color::srgb_u8(r, g, b);
+        let entries = legend_entries(s)?.iter();
+        entries
+            .map(|(label, from, to)| (*label, ink(*from), to.map(ink)))
+            .collect()
+    } else {
+        let one = |&(label, color): &(&'static str, Color)| {
+            // Everything between the gate and the last pocket runs from hot to cold.
+            let front = mode == RenderMode::MoldFill && label == "Mid";
+            (label, color, front.then(|| mold_front()[1]))
+        };
+        entries.iter().map(one).collect()
+    };
+    // Bright stock, toolpaths and saturated fields fill the stage right behind this key.
+    let busy = mode == RenderMode::CamStock || frontier;
     let mut keys = row().gap(14.0).items_center();
-    for (label, color) in entries {
+    for (label, color, to) in entries {
         keys = keys.child(
             row()
                 .gap(6.0)
                 .items_center()
-                .child(if mode == RenderMode::MoldFill && *label == "Mid" {
-                    // Everything between the gate and the last pocket runs from hot to cold.
-                    ramp(mold_front())
+                .child(if let Some(to) = to {
+                    ramp([color, to])
                 } else {
                     el().size(8.0, 8.0)
                         .radius(p.rounded(0.35))
-                        .fill(*color)
+                        .fill(color)
                         // The lowest step of a scale can be as dark as the panel under it.
                         .border(1.0, p.text.alpha(0.22))
                 })
-                .child(text(*label).font(META_STRONG).color(if busy {
+                .child(text(label).font(META_STRONG).color(if busy {
                     p.text
                 } else {
                     p.text_muted

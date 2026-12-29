@@ -71,9 +71,9 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 
 | Tab | What you do there |
 | --- | --- |
-| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays show overhangs, stress, heat, airflow, vibration, leftover stock, scan deviation, mold filling and sensor or antenna clearance, when they apply. |
+| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays show overhangs, stress, heat, airflow, vibration, leftover stock, scan deviation, mold filling, antenna clearance, battery heat or supersonic flow. The menu lists only those that fit the model. |
 | **Code** | Read the source with each rule's result beside it. It is read-only: your agent edits the file, or you open it in your own editor. |
-| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. Circuits show voltage, wire loss and run time. |
+| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. Circuits show voltage, wire loss and run time. **Train preview** learns a model from its own variants, so dragging a parameter shows an estimate until the exact result is in. |
 | **Build It** | Check the plate layer by layer, then export G-code or a drawing. CNC, sheet-metal, wiring and batch prices appear only for models that need them. |
 
 | Measure · View | Solve · Try It |
@@ -90,6 +90,13 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 | :---: | :---: |
 | ![A drone sensor pod with a circuit board, two wires and a gimbal](docs/assets/12-quad-drone-view-graphite.png) | ![A bearing block colored by its deviation from a simulated scan](docs/assets/13-metrology-dev-graphite.png) |
 | The [quad drone pod](samples/quad-drone-pod/quad-drone-pod.parts) sample. | Green is in tolerance. This scan is simulated. |
+
+| Battery fire test · View | Supersonic flow · View |
+| :---: | :---: |
+| ![An eight-cell battery module colored by heat after one cell fails, with a readout saying it was contained for 15 minutes](docs/assets/19-ev-battery-thermal-rosepine.png) | ![An aerospike nozzle colored from subsonic at the base to supersonic at the tip](docs/assets/20-aerospike-mach-graphite.png) |
+| One cell is forced to fail. In this simulation the aerogel holds the rest for 15 minutes. | An assumed air nozzle laid over the model, so the readout says so and claims no pass. |
+
+The [EV battery module](samples/ev-battery-module/ev-battery-module.parts) has 100 parts: eight cells, aerogel walls, a cold plate, a gasket lid and a circuit board. The [frontier guide](docs/13-v6-frontier-multiphysics.md) explains each of these simulations, what it assumes and how it was checked.
 
 | A3 drawing, third angle | A4 drawing, first angle |
 | :---: | :---: |
@@ -136,14 +143,17 @@ A rule that fails gives a code, a measurement and a limit:
 | `#FIT!` `#CAL!` | A fit is out of range, or the printer has no recent calibration |
 | `#CLASH!` `#RETAIN!` | Parts overlap, or something cannot be inserted or held |
 | `#WALL!` `#OVERHANG!` | A wall is too thin, or a print needs support |
-| `#BEND!` `#CREEPAGE!` | A wire or sheet bends too tightly, or high-voltage copper is too close |
 | `#GOUGE!` `#CLAMP!` `#CHATTER!` | The mill would cut the part, hit the vise, or vibrate |
 | `#DRAFT!` `#METROLOGY!` | A part would stick in its mold, or a scan is out of tolerance |
-| `#AMPACITY!` | A wire carries too much current |
-| `#FOV_CLIP!` `#RF_BLOCKED!` | A sensor or an antenna is blocked |
-| `#APPROX!` `#STALE!` | The input is only a mesh, or a cached result is out of date |
+| `#BEND!` `#CREEPAGE!` `#AMPACITY!` | A bend is too tight, high-voltage copper is too close, or a wire carries too much |
+| `#FOV_CLIP!` `#RF_BLOCKED!` `#VSWR!` `#EMI_LEAK!` | A sensor or antenna is blocked, badly matched, or the housing radiates |
+| `#SHATTER!` `#IP_LEAK!` | A drop cracks the part, or water gets past the gasket |
+| `#RUNAWAY!` `#SWELL!` | A failing cell sets off the next one, or the cells outgrow their space |
+| `#CHOKED!` `#SHOCK!` | The flow reaches its limit in the throat, or a shock wave costs pressure |
+| `#FATIGUE_LIFE!` `#DELAM!` `#MOISTURE!` | Over the years a part cracks, its layers separate, or it takes up water |
+| `#APPROX!` `#STALE!` `#SURROGATE_OOD!` | The result is approximate, out of date, or outside what the preview learned |
 
-Run `parts schema` for the full list.
+Those are the 34 proof codes. `parts schema` prints every command and code for an agent.
 
 The checks are calculations, not measurements. Print a calibration coupon with `parts calibrate` before you trust a tight fit, and test anything that carries a real load.
 
@@ -181,7 +191,7 @@ Teach your agent the format and the commands. The skill is under 2,000 tokens.
 
 ```sh
 parts skill --install     # Claude Code, Codex, OpenCode, Cursor and .agents/
-parts mcp                 # the main commands as 24 MCP tools, for hosts without a shell
+parts mcp                 # the main commands as 32 MCP tools, for hosts without a shell
 ```
 
 | To | Run |
@@ -204,10 +214,18 @@ parts mcp                 # the main commands as 24 MCP tools, for hosts without
 | Simulate a driven joint | `parts sim pod.parts` |
 | Estimate rotor loads and noise | `parts aero pod.parts` |
 | Check a sensor or antenna | `parts optics pod.parts`, `parts rf pod.parts` |
+| Look for radio leaks | `parts em pod.parts --freq-ghz 2.45` |
+| Drop it | `parts mpm pod.parts --drop-m 1.8` |
+| Check a gasket and a cold plate | `parts multiphase module.parts --ip67 --depth-m 1` |
+| Make one battery cell fail | `parts battery module.parts --barrier-mm 3` |
+| Solve stress on the exact surfaces | `parts iga bracket.parts --load-n 120` |
+| Run supersonic flow | `parts compressible nozzle.parts --area-ratio 2` |
+| Age it ten years | `parts durability bracket.parts --years 10 --rh-pct 85` |
+| Train the fast preview | `parts train-surrogate bracket.parts` |
 | Price a batch | `parts factory pod.parts --qty 1,100` |
 | Make a 3D page for a pull request | `parts pr-pack pod.parts` |
 
-The [v4 guide](docs/12-v4-universal-product-compiler.md) covers the newer commands and their limits.
+The [v4 guide](docs/12-v4-universal-product-compiler.md) and the [frontier guide](docs/13-v6-frontier-multiphysics.md) cover the newer commands and their limits. A frontier command fills in defaults for what your file does not declare, so read its inputs before you trust its answer.
 
 Most commands take `--json`. They exit with `0` when everything passes, `1` when a check fails and `2` when the input is wrong, so they work in CI as they are. [Hardware CI](docs/09-hardware-ci-with-bowerbird.md) has an example.
 
@@ -232,7 +250,7 @@ flowchart LR
 | [`parts-lang`](crates/parts-lang) | Reads `.parts` files, checks units, and rebuilds only what changed |
 | [`parts-geom`](crates/parts-geom) | Solids, NURBS surfaces, sketches, and STEP, 3MF, STL and KiCad import |
 | [`parts-proof`](crates/parts-proof) | Fits, walls, overhangs, clearances, tolerances, tool access and scans |
-| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration, circuits and optimization |
+| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration, circuits, batteries, radio fields and optimization |
 | [`parts-fab`](crates/parts-fab) | Slicing, CAM, molds, sheet-metal unfolding, drawings and URDF |
 | [`parts-view`](crates/parts-view) | The 3D renderer, shared by the app and the command line |
 | [`parts-cli`](crates/parts-cli) | The desktop app, built on [Rune](https://github.com/anomalyco/rune), plus the CLI and MCP server |

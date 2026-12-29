@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! 24-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! 32-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
 //! `parts_measure`, `parts_drawing`, `parts_cam`, `parts_solve`, `parts_decompile`,
-//! `parts_board`, `parts_review`, `parts_set` and six v4 tools directly over newline-delimited
+//! `parts_board`, `parts_review`, `parts_set` and the tooling and frontier verbs directly over newline-delimited
 //! stdin/stdout with zero external transport dependencies.
 
 use crate::cli::agent::{build_review_payload, execute_set_params, parse_set_assignment};
@@ -146,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 24 MCP verbs.
+/// Returns the JSON Schema definitions for all 32 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -794,7 +794,7 @@ pub fn tool_definitions() -> Value {
         }
     ]);
     let list = tools.as_array_mut().unwrap();
-    for (name, verb) in V4_TOOLS {
+    for (name, verb) in SCHEMA_TOOLS {
         let spec = crate::cli::schema::v4_command(verb).unwrap();
         let mut properties =
             json!({"file":{"type":"string","description":"Design path or sample alias"}});
@@ -804,6 +804,12 @@ pub fn tool_definitions() -> Value {
         for &(flag, description) in spec.flags {
             let key = flag.trim_start_matches('-').replace('-', "_");
             properties[&key] = match key.as_str() {
+                "chemistry" => {
+                    json!({"type":"string","enum":["nmc811","lfp","nca","lipo"],"description":"Cell chemistry"})
+                }
+                "cycles" | "samples" => {
+                    json!({"type":"integer","minimum":1,"description":description})
+                }
                 "qty" => {
                     json!({"oneOf":[{"type":"array","items":{"type":"integer","minimum":1}},{"type":"string"}],"description":"Batch sizes"})
                 }
@@ -817,18 +823,29 @@ pub fn tool_definitions() -> Value {
     tools
 }
 
-const V4_TOOLS: [(&str, &str); 6] = [
+const SCHEMA_TOOLS: [(&str, &str); 14] = [
     ("parts_mold", "mold"),
     ("parts_scan_diff", "scan-diff"),
     ("parts_circuit", "circuit"),
     ("parts_sim", "sim"),
     ("parts_factory", "factory"),
     ("parts_pr_pack", "pr-pack"),
+    ("parts_em", "em"),
+    ("parts_mpm", "mpm"),
+    ("parts_multiphase", "multiphase"),
+    ("parts_battery", "battery"),
+    ("parts_iga", "iga"),
+    ("parts_compressible", "compressible"),
+    ("parts_durability", "durability"),
+    ("parts_train_surrogate", "train-surrogate"),
 ];
 fn v4_type(key: &str) -> &'static str {
     match key {
         "min_draft" | "tol" | "capacity_mah" | "current_a" | "duration" => "number",
-        "synthetic" => "boolean",
+        "synthetic" | "qi" | "slosh" | "ip67" | "ip68" => "boolean",
+        "cycles" | "samples" => "integer",
+        "freq_ghz" | "seam_mm" | "drop_m" | "depth_m" | "heat_w" | "barrier_mm" | "load_n"
+        | "mach" | "area_ratio" | "chamber_bar" | "years" | "rh_pct" => "number",
         _ => "string",
     }
 }
@@ -856,6 +873,7 @@ fn call_v4(verb: &str, args: &Map<String, Value>) -> Result<Value, Value> {
                 }
                 continue;
             }
+            ("integer", Value::Number(n)) if n.is_u64() => n.to_string(),
             ("number", Value::Number(n)) => n.to_string(),
             ("string", Value::String(s)) => s.clone(),
             (_, Value::Array(a)) if key == "qty" => {
@@ -908,7 +926,7 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_review" => call_parts_review(args),
         "parts_set" => call_parts_set(args),
         other => {
-            let Some((_, verb)) = V4_TOOLS.iter().find(|(name, _)| *name == other) else {
+            let Some((_, verb)) = SCHEMA_TOOLS.iter().find(|(name, _)| *name == other) else {
                 return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
             };
             call_v4(verb, args)
@@ -1211,6 +1229,12 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::MetrologyDev => "metrology-sim",
         RenderMode::MoldFill => "mold-fill",
         RenderMode::OpticsRf => "optics-rf",
+        RenderMode::EmField => "em-field",
+        RenderMode::MpmDamage => "mpm-damage",
+        RenderMode::MultiphaseSeal => "multiphase",
+        RenderMode::BatteryThermal => "battery-thermal",
+        RenderMode::CompressibleMach => "mach",
+        RenderMode::DurabilityRisk => "durability",
     };
 
     Ok(json!({
@@ -2524,7 +2548,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 24 verbs
+        // tools/list returns exact 32 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -2554,7 +2578,15 @@ mod tests {
                 "parts_circuit",
                 "parts_sim",
                 "parts_factory",
-                "parts_pr_pack"
+                "parts_pr_pack",
+                "parts_em",
+                "parts_mpm",
+                "parts_multiphase",
+                "parts_battery",
+                "parts_iga",
+                "parts_compressible",
+                "parts_durability",
+                "parts_train_surrogate",
             ]
         );
     }

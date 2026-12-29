@@ -28,6 +28,178 @@ pub use render_mesh_png as render_png;
 
 pub const VIEWPORT_SLOT: u32 = 1;
 
+/// Validate a WGSL compute module and build each named pipeline without dispatching it.
+/// Returns `Ok(false)` when no headless adapter is available. The physics kernels use
+/// uniform and storage buffers with literal group and binding indices.
+pub fn validate_compute_wgsl_on_gpu(
+    wgsl_source: &str,
+    entry_points: &[&str],
+) -> Result<bool, String> {
+    use rune_gpu::{
+        BindGroupLayoutDescriptor, ComputePipelineDescriptor, ErrorFilter,
+        PipelineLayoutDescriptor, ShaderModuleDescriptor, ShaderSource,
+    };
+
+    if entry_points.is_empty() {
+        return Err("expected at least one compute entry point".into());
+    }
+    rune::gpu::register_wgsl_compiler();
+    let (device, _, _) = match engine::shared_headless_device() {
+        Ok(ctx) => ctx,
+        Err(_) if rune::gpu_adapters().is_empty() => {
+            // Still report malformed kernels and missing entry points on adapterless hosts.
+            let hooks = rune_gpu::wgsl_hooks::get().ok_or("WGSL compiler unavailable")?;
+            #[cfg(not(any(target_vendor = "apple", target_os = "windows")))]
+            {
+                use rune_gpu::wgsl_hooks::{HookShaderStage, SpvStageEmitRequest};
+                let parsed = (hooks.parse_spv)("parts_compute", wgsl_source, false)?;
+                for &entry in entry_points {
+                    (hooks.emit_spv_stage)(
+                        &parsed,
+                        &SpvStageEmitRequest {
+                            stage: HookShaderStage::Compute,
+                            entry_point: Some(entry),
+                            constants: &[],
+                            shader_f16: false,
+                        },
+                    )?;
+                }
+            }
+            #[cfg(target_vendor = "apple")]
+            (hooks.parse_msl)("parts_compute", wgsl_source)?;
+            #[cfg(target_os = "windows")]
+            for &entry in entry_points {
+                (hooks.emit_hlsl)(&rune_gpu::wgsl_hooks::HlslEmitRequest {
+                    source: wgsl_source,
+                    entry_point: Some(entry),
+                    resource_map: &[],
+                    sampler_index_buffers: &[],
+                    immediates_register: None,
+                    special_constants_register: None,
+                    constants: &[],
+                })?;
+            }
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+
+    // Rune reports shader compilation errors as Internal on Vulkan, and invalid
+    // pipelines as Validation. Capture both so a failed compile cannot escape as a panic.
+    fn checked<T>(device: &rune_gpu::Device, create: impl FnOnce() -> T) -> Result<T, String> {
+        let internal = device.push_error_scope(ErrorFilter::Internal);
+        let validation = device.push_error_scope(ErrorFilter::Validation);
+        let value = create();
+        let invalid = rune::task::block_on(validation.pop());
+        let failed = rune::task::block_on(internal.pop());
+        match failed.or(invalid) {
+            Some(err) => Err(err.to_string()),
+            None => Ok(value),
+        }
+    }
+    let groups = compute_buffer_bindings(wgsl_source, device.limits().max_bind_groups)?;
+    let (module, layout) = checked(&device, || {
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("parts_compute"),
+            source: ShaderSource::Wgsl(wgsl_source.into()),
+        });
+        let layouts: Vec<_> = groups
+            .iter()
+            .map(|entries| {
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: None,
+                    entries,
+                })
+            })
+            .collect();
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+            immediate_size: 0,
+        });
+        (module, layout)
+    })?;
+    for &entry in entry_points {
+        checked(&device, || {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+        .map_err(|err| format!("{entry}: {err}"))?;
+    }
+    Ok(true)
+}
+
+// Rune requires explicit pipeline layouts. Read only the resource declarations,
+// leaving all syntax, type and entry point validation to the WGSL compiler.
+fn compute_buffer_bindings(
+    source: &str,
+    max_groups: u32,
+) -> Result<Vec<Vec<rune_gpu::BindGroupLayoutEntry>>, String> {
+    use rune_gpu::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderStages};
+
+    fn index(decl: &str, attr: &str) -> Result<u32, String> {
+        decl.split_once(attr)
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .and_then(|(n, _)| n.trim_end_matches(['u', 'i']).parse().ok())
+            .ok_or_else(|| format!("expected literal index for {attr}…)"))
+    }
+    let mut compact = String::new();
+    let mut chars = source.chars().peekable();
+    let mut depth = 0;
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.next_if_eq(&'*').is_some() {
+            depth += 1;
+        } else if depth > 0 {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                depth -= 1;
+            }
+        } else if c == '/' && chars.next_if_eq(&'/').is_some() {
+            chars.find(|c| matches!(c, '\n' | '\r'));
+        } else if !c.is_whitespace() {
+            compact.push(c);
+        }
+    }
+    let mut groups = Vec::new();
+    for decl in compact.split(';').filter(|s| s.contains("@binding(")) {
+        let group = index(decl, "@group(")?;
+        let binding = index(decl, "@binding(")?;
+        if group >= max_groups {
+            return Err(format!("compute bind group {group} exceeds device limits"));
+        }
+        let ty = if decl.contains("var<uniform>") {
+            BufferBindingType::Uniform
+        } else if decl.contains("var<storage,read_write>") {
+            BufferBindingType::Storage { read_only: false }
+        } else if decl.contains("var<storage,read>") || decl.contains("var<storage>") {
+            BufferBindingType::Storage { read_only: true }
+        } else {
+            return Err(format!(
+                "unsupported compute resource at group {group}, binding {binding}"
+            ));
+        };
+        if groups.len() <= group as usize {
+            groups.resize_with(group as usize + 1, Vec::new);
+        }
+        groups[group as usize].push(BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+    }
+    Ok(groups)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderMode {
     Shaded,
@@ -42,6 +214,18 @@ pub enum RenderMode {
     MetrologyDev,
     MoldFill,
     OpticsRf,
+    /// Maxwell electric field magnitude and EMI leakage.
+    EmField,
+    /// Plastic strain and brittle crack damage.
+    MpmDamage,
+    /// Wetting, boiling dryout and seal breach risk.
+    MultiphaseSeal,
+    /// Cell temperature (25–175 °C) or normalized swelling stress.
+    BatteryThermal,
+    /// Mach number with the sonic transition at a normalized value of 0.45.
+    CompressibleMach,
+    /// Ten-year fatigue, delamination and moisture swelling risk.
+    DurabilityRisk,
 }
 
 impl RenderMode {
@@ -59,6 +243,12 @@ impl RenderMode {
                 | Self::MetrologyDev
                 | Self::MoldFill
                 | Self::OpticsRf
+                | Self::EmField
+                | Self::MpmDamage
+                | Self::MultiphaseSeal
+                | Self::BatteryThermal
+                | Self::CompressibleMach
+                | Self::DurabilityRisk
         )
     }
 
@@ -303,6 +493,7 @@ pub struct ViewportState {
 impl ViewportState {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
+    /// Use -1 on every vertex of an unsimulated part in mold fill and the six M12 modes.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }
@@ -688,6 +879,7 @@ impl Default for HeadlessRenderOpts {
 impl HeadlessRenderOpts {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
+    /// Use -1 on every vertex of an unsimulated part in mold fill and the six M12 modes.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }

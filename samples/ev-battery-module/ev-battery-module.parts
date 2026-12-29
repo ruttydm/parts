@@ -1,0 +1,284 @@
+parts 3
+part "EV module | Eight NMC-811 21700 cells"
+material = "PA12-CF"
+printer = "Bambu P1S"
+nozzle = 0.4 mm
+layer = 0.2 mm
+
+# Section model. The front skin is removed to show both cell bays.
+# Z=0 at the port plate, +Y toward the BMS. All dimensions in mm.
+param barrier_mm     = 3 mm   in 1..5       step 1    "Silica aerogel thickness"
+param gasket_squeeze = 0.5 mm in 0.3..0.6   step 0.1  "Compression of 2 mm EPDM"
+param lid_wall       = 4 mm   in 3..5       step 0.5  "EMI lid thickness"
+param bolt_pitch     = 60 mm  in 56..62     step 2    "Long-edge M4 pitch"
+
+# Brazed cold plate. Inlet and return open into the two legs of the U channel.
+part cold_plate {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#8297ac"
+    explode (0 mm, 0 mm, -28 mm)
+    box(146 mm, 84 mm, 4 mm) |> fillet(8 mm)
+    inlet = bore(8 mm, at: (-53 mm, -14 mm), depth: through)
+    return_port = bore(8 mm, at: (-53 mm, 14 mm), depth: through)
+}
+part coolant_necks {
+    material "6061-T6 Aluminum"
+    color "#477b9d"
+    extrude(circle(13 mm) - circle(8 mm), 12 mm)
+    |> pattern_linear(2, 0 mm, 28 mm, 0 mm)
+    |> translate(-53 mm, -14 mm, -12 mm)
+}
+part manifold {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#395c78"
+    extrude(rounded_rect(146 mm, 84 mm, 8 mm) - rounded_rect(122 mm, 52 mm, 7 mm), 5 mm)
+    |> translate(0 mm, 0 mm, 4 mm)
+}
+part flow_divider {
+    material "6061-T6 Aluminum"
+    color "#608399"
+    box(106 mm, 5 mm, 5 mm) |> translate(-8 mm, 0 mm, 4 mm)
+}
+part spreader {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#bccbd7"
+    box(146 mm, 84 mm, 3 mm) |> fillet(8 mm) |> translate(0 mm, 0 mm, 9 mm)
+}
+
+# Dielectric interface under the cans. Pitch 27 leaves a 6 mm inter-cell gap.
+part thermal_pad {
+    process: sheet
+    material "Dielectric silicone sheet"
+    color "#608e9e"
+    box(106 mm, 52 mm, 1 mm) |> fillet(4 mm) |> translate(0 mm, 0 mm, 12 mm)
+}
+part cells {
+    material "NMC-811 21700"
+    color "#2458b8"
+    cylinder(21 mm, 67 mm)
+    |> pattern_linear(4, 27 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 27 mm, 0 mm)
+    |> translate(-40.5 mm, -13.5 mm, 13 mm)
+}
+part crimp_rims {
+    material "Nickel-plated steel sheet"
+    color "#c5d5e0"
+    cylinder(20.6 mm, 1 mm)
+    |> pattern_linear(4, 27 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 27 mm, 0 mm)
+    |> translate(-40.5 mm, -13.5 mm, 80 mm)
+}
+part insulators {
+    material "Vulcanized fibre sheet"
+    color "#df6433"
+    extrude(circle(18 mm) - circle(10 mm), 0.6 mm)
+    |> pattern_linear(4, 27 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 27 mm, 0 mm)
+    |> translate(-40.5 mm, -13.5 mm, 81 mm)
+}
+part positive_caps {
+    material "Nickel-plated steel sheet"
+    color "#e8ecf1"
+    cylinder(9 mm, 2 mm)
+    |> pattern_linear(4, 27 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 27 mm, 0 mm)
+    |> translate(-40.5 mm, -13.5 mm, 81 mm)
+}
+
+# One continuous spine and six butt-jointed fins, all under the carrier.
+part firewall {
+    process: sheet
+    material "Silica aerogel sheet"
+    color "#f5e1b5"
+    box(106 mm, barrier_mm, 64 mm) |> translate(0 mm, 0 mm, 13 mm)
+}
+part partitions {
+    process: sheet
+    material "Silica aerogel sheet"
+    color "#ead5a9"
+    box(barrier_mm, 26 mm - barrier_mm / 2, 64 mm)
+    |> pattern_linear(3, 27 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 26 mm + barrier_mm / 2, 0 mm)
+    |> translate(-27 mm, -13 mm - barrier_mm / 4, 13 mm)
+}
+part carrier {
+    process: print
+    material "PA12-CF"
+    color "#293544"
+    explode (0 mm, 0 mm, 16 mm)
+    box(110 mm, 54 mm, 4 mm) |> fillet(4 mm) |> translate(0 mm, 0 mm, 77 mm)
+    a1 = bore(22 mm, at: (-40.5 mm, -13.5 mm), depth: through)
+    a2 = bore(22 mm, at: (-13.5 mm, -13.5 mm), depth: through)
+    a3 = bore(22 mm, at: (13.5 mm, -13.5 mm), depth: through)
+    a4 = bore(22 mm, at: (40.5 mm, -13.5 mm), depth: through)
+    b1 = bore(22 mm, at: (-40.5 mm, 13.5 mm), depth: through)
+    b2 = bore(22 mm, at: (-13.5 mm, 13.5 mm), depth: through)
+    b3 = bore(22 mm, at: (13.5 mm, 13.5 mm), depth: through)
+    b4 = bore(22 mm, at: (40.5 mm, 13.5 mm), depth: through)
+    bed on carrier.bottom
+}
+
+# One positive strap per parallel pair. Negative collectors and returns omitted.
+part busbars {
+    process: sheet
+    material "Nickel-plated copper sheet"
+    color "#d49a62"
+    box(8 mm, 49 mm, 1 mm) |> fillet(3 mm)
+    |> pattern_linear(4, 27 mm, 0 mm, 0 mm)
+    |> translate(-40.5 mm, -6.5 mm, 83 mm)
+}
+part hv_riser {
+    material "Copper"
+    color "#d49a62"
+    box(6 mm, 4 mm, 10.7 mm) |> translate(-13.5 mm, -27 mm, 84 mm)
+}
+part sense_riser {
+    material "Copper"
+    color "#d49a62"
+    box(4 mm, 4 mm, 11.5 mm) |> translate(13.5 mm, -27 mm, 84 mm)
+}
+part hv_lug {
+    material "Copper"
+    color "#ee7932"
+    box(6 mm, 4 mm, 6 mm) |> translate(-13.5 mm, -27 mm, 94.7 mm)
+}
+part sense_lug {
+    material "Copper"
+    color "#c39155"
+    box(4 mm, 4 mm, 4 mm) |> translate(13.5 mm, -27 mm, 95.5 mm)
+}
+part standoffs {
+    material "Brass"
+    color "#cca661"
+    extrude(circle(6 mm) - circle(3.2 mm), 12 mm)
+    |> pattern_linear(2, 54 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 18 mm, 0 mm)
+    |> translate(-27 mm, 4 mm, 81 mm)
+}
+board "bms-controller.kicad_pcb" as bms, at: (0, 13 mm, 93 mm), heat: 2 W
+route wire "hv_bus" from hv_lug.back to bms.vin, gauge: 12 AWG, min_bend: 16 mm, color: "#ff7216"
+route wire "bms_sense" from sense_lug.back to bms.jst, gauge: 22 AWG, min_bend: 6 mm, color: "#32b8ba"
+
+# Sectioned housing and gasket gland. The two flush lands bound the EPDM.
+part cheeks {
+    material "6061-T6 Aluminum"
+    color "#607891"
+    box(4 mm, 76 mm, 89 mm) |> fillet(1.8 mm)
+    |> pattern_linear(2, 136 mm, 0 mm, 0 mm)
+    |> translate(-68 mm, 0 mm, 12 mm)
+}
+part rear_skin {
+    material "6061-T6 Aluminum"
+    color "#34495e"
+    box(132 mm, 3 mm, 89 mm) |> translate(0 mm, 36 mm, 12 mm)
+}
+part lid_flange {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#7189a1"
+    extrude(rounded_rect(146 mm, 84 mm, 8 mm) - rounded_rect(112 mm, 56 mm, 4 mm), 9 mm)
+    |> translate(0 mm, 0 mm, 101 mm)
+    m1 = bore(4.1 mm, at: (-bolt_pitch, -37 mm), depth: through)
+    m2 = bore(4.1 mm, at: (0 mm, -37 mm), depth: through)
+    m3 = bore(4.1 mm, at: (bolt_pitch, -37 mm), depth: through)
+    m4 = bore(4.1 mm, at: (-bolt_pitch, 37 mm), depth: through)
+    m5 = bore(4.1 mm, at: (0 mm, 37 mm), depth: through)
+    m6 = bore(4.1 mm, at: (bolt_pitch, 37 mm), depth: through)
+    m7 = bore(4.1 mm, at: (-67 mm, 0 mm), depth: through)
+    m8 = bore(4.1 mm, at: (67 mm, 0 mm), depth: through)
+}
+part lid_outer_land {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#96a8b8"
+    extrude(rounded_rect(146 mm, 84 mm, 8 mm) - rounded_rect(124 mm, 68 mm, 10 mm), 2 mm - gasket_squeeze)
+    |> translate(0 mm, 0 mm, 110 mm)
+    m1 = bore(4.5 mm, at: (-bolt_pitch, -37 mm), depth: through)
+    m2 = bore(4.5 mm, at: (0 mm, -37 mm), depth: through)
+    m3 = bore(4.5 mm, at: (bolt_pitch, -37 mm), depth: through)
+    m4 = bore(4.5 mm, at: (-bolt_pitch, 37 mm), depth: through)
+    m5 = bore(4.5 mm, at: (0 mm, 37 mm), depth: through)
+    m6 = bore(4.5 mm, at: (bolt_pitch, 37 mm), depth: through)
+    m7 = bore(4.5 mm, at: (-67 mm, 0 mm), depth: through)
+    m8 = bore(4.5 mm, at: (67 mm, 0 mm), depth: through)
+}
+part lid_inner_land {
+    material "6061-T6 Aluminum"
+    color "#96a8b8"
+    extrude(rounded_rect(116 mm, 60 mm, 6 mm) - rounded_rect(112 mm, 56 mm, 4 mm), 2 mm - gasket_squeeze)
+    |> translate(0 mm, 0 mm, 110 mm)
+}
+part lid_gasket {
+    process: sheet
+    material "EPDM sheet"
+    color "#172029"
+    explode (0 mm, 0 mm, 37 mm)
+    extrude(rounded_rect(123 mm, 67 mm, 9.5 mm) - rounded_rect(117 mm, 61 mm, 6.5 mm), 2 mm - gasket_squeeze)
+    |> translate(0 mm, 0 mm, 110 mm)
+}
+part emi_lid {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#afc2d0"
+    explode (0 mm, 0 mm, 58 mm)
+    box(146 mm, 84 mm, lid_wall) |> fillet(8 mm)
+    |> translate(0 mm, 0 mm, 112 mm - gasket_squeeze)
+    m1 = bore(4.5 mm, at: (-bolt_pitch, -37 mm), depth: through)
+    m2 = bore(4.5 mm, at: (0 mm, -37 mm), depth: through)
+    m3 = bore(4.5 mm, at: (bolt_pitch, -37 mm), depth: through)
+    m4 = bore(4.5 mm, at: (-bolt_pitch, 37 mm), depth: through)
+    m5 = bore(4.5 mm, at: (0 mm, 37 mm), depth: through)
+    m6 = bore(4.5 mm, at: (bolt_pitch, 37 mm), depth: through)
+    m7 = bore(4.5 mm, at: (-67 mm, 0 mm), depth: through)
+    m8 = bore(4.5 mm, at: (67 mm, 0 mm), depth: through)
+}
+
+# DIN 912, Ø7 x 4 head. Simplified round socket and unthreaded shank.
+buy bolts = "din912/m4x12" x 8 @ 0.18 "M4×12 socket head cap screw"
+part lid_edge_shanks {
+    material "Black oxide steel"
+    color "#293544"
+    explode (0 mm, 0 mm, 78 mm)
+    cylinder(4 mm, 12 mm)
+    |> pattern_linear(3, bolt_pitch, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 74 mm, 0 mm)
+    |> translate(-bolt_pitch, -37 mm, 100 mm - gasket_squeeze + lid_wall)
+}
+part lid_end_shanks {
+    material "Black oxide steel"
+    color "#293544"
+    explode (0 mm, 0 mm, 78 mm)
+    cylinder(4 mm, 12 mm)
+    |> pattern_linear(2, 134 mm, 0 mm, 0 mm)
+    |> translate(-67 mm, 0 mm, 100 mm - gasket_squeeze + lid_wall)
+}
+part lid_edge_heads {
+    material "Black oxide steel"
+    color "#293544"
+    explode (0 mm, 0 mm, 78 mm)
+    cylinder(7 mm, 4 mm)
+    |> bore(3.46 mm, at: (0 mm, 0 mm), depth: 2 mm)
+    |> pattern_linear(3, bolt_pitch, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 74 mm, 0 mm)
+    |> translate(-bolt_pitch, -37 mm, 112 mm - gasket_squeeze + lid_wall)
+}
+part lid_end_heads {
+    material "Black oxide steel"
+    color "#293544"
+    explode (0 mm, 0 mm, 78 mm)
+    cylinder(7 mm, 4 mm)
+    |> bore(3.46 mm, at: (0 mm, 0 mm), depth: 2 mm)
+    |> pattern_linear(2, 134 mm, 0 mm, 0 mm)
+    |> translate(-67 mm, 0 mm, 112 mm - gasket_squeeze + lid_wall)
+}
+
+# Nominal v6 screening inputs. These literals do not follow the geometry sliders.
+battery { chemistry: "nmc811", cells: 8, barrier: "aerogel", barrier_mm: 3.0, cycles: 1000 }
+multiphase { ip_rating: "ip67", depth_m: 1.0, gasket: "epdm", squeeze_pct: 25, heat_w: 35 }
+
+must watertight(cold_plate, manifold, spreader, cells, firewall, carrier, busbars, lid_flange, lid_gasket, emi_lid)
+must wall >= 1.6 mm
+must keep creepage above 3.2 mm

@@ -7,22 +7,22 @@ use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, ha
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v4.0 agent-first declarative CAD skill (<1,850 tokens).
+/// Compact, zero-fluff `.parts` v6.0 agent-first declarative CAD skill (<1,850 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
-description: Review, surgically edit (`parts set`), scaffold, check, solve, CAM, ECAD/harness, decompile STEP, measure, render & diff `.parts`.
+description: Review, edit, verify, simulate and fabricate `.parts` CAD models.
 ---
 
-# `parts` v4.0
+# `parts` v6.0
 
-Compile `parts 1`, `parts 3`, `parts 4` or STEP. Check units, tolerances and proofs before fabrication.
+Compile `parts 1`, `parts 3`, `parts 4`, `parts 6` or STEP. Verify before fabrication.
 
-## 3-Step Golden Agent Loop
+## Review loop
 
 ```bash
-parts review <file> --json                # 1. Pins, proofs, params, diff, levers, next_actions
-parts set <file> param=val --check --json # 2. Surgical #REF!/#UNIT!/#RANGE! edit + proof delta
-parts render <file> --changes -o diff.png # 3. Spatial diff PNG
+parts review <file> --json # pins, proofs, params, next_actions
+parts set <file> param=val --check --json # checks #REF!/#UNIT!/#RANGE!
+parts render <file> --changes -o diff.png
 ```
 
 New: `parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. Schema: `parts schema [cmd] --json`. `PARTS_JSON=1` auto-JSON & `{"ok":false,"error_code":...}`.
@@ -32,11 +32,11 @@ New: `parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. 
 1. **Units (`#UNIT!`):** Need units (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare = scalar.
 2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`), never indices.
 3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM bores shrink (~0.14 mm PETG/0.4 mm); checked vs dated coupons.
-4. **Codes:** `#UNIT!`, `#REF!`, `#RANGE!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`, `#METROLOGY!`, `#DRAFT!`, `#AMPACITY!`, `#RF_BLOCKED!`, `#FOV_CLIP!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
+4. **34 codes** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`, `#METROLOGY!`, `#DRAFT!`, `#AMPACITY!`, `#RF_BLOCKED!`, `#FOV_CLIP!`, `#EMI_LEAK!`, `#VSWR!`, `#SHATTER!`, `#IP_LEAK!`, `#RUNAWAY!`, `#SWELL!`, `#CHOKED!`, `#SHOCK!`, `#FATIGUE_LIFE!`, `#DELAM!`, `#MOISTURE!`, `#SURROGATE_OOD!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
 
-## `.parts` DSL (`parts 1` to `parts 4`)
+## Model syntax
 
-- **Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/tan/atan2/sqrt/hypot/clamp/min/max/abs/floor/ceil/round`, `pi`).
+- **Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/hypot/clamp`, `pi`).
 - **SKUs/Imports:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`, `import("rpi5.step")`, `import_2d("m.dxf")`.
 - **ECAD/TPMS/CAM:** `board "c.kicad_pcb" as pcb, at:(0,0,14 mm), heat:8 W`, `route wire "pwr" from in.pin to pcb.vin, gauge:16 AWG, min_bend:12 mm`, `lattice gyroid in cover, cell:8 mm, density:0.3..0.6, skin:2 mm`, `sketch "ear" { ... }`, `cam { post:grbl, stock_margin:2 mm, vise_jaw:8 mm }`.
 - **Solids:** `rect`, `rounded_rect`, `circle`, `slot`, `c_jaw`, `arch`, `polygon`, `gear` (`+`/`-`/`&`); `extrude(p,h)`, `draft`, `loft`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone`, `sphere`, `torus`, `thread`, `sweep_helix`, `nurbs_canopy`, `sheet_bracket`, `rib`.
@@ -52,7 +52,7 @@ parts inspect m.parts [face] [--features] --json
 parts measure m.parts a b [-o m.png] --json
 parts notes m.parts --json
 parts diff m.parts --against base.parts --json
-parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65|--metrology-sim|--mold-fill|--optics-rf] -o out.png
+parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65|--metrology-sim|--mold-fill|--optics-rf|--em-field|--mpm-damage|--multiphase|--battery-thermal|--mach|--durability] -o out.png
 parts drawing m.parts [-o s.pdf] --json
 parts build m.parts --format step|3mf|stl|ap242|dxf|cut-pdf|drawing|urdf|cam -o out
 parts cam m.parts [--post grbl|linuxcnc|haas|fanuc --out p.nc] --json
@@ -61,9 +61,9 @@ parts decompile p.step [-o p.parts] --json
 parts board m.parts|c.kicad_pcb [--min-creepage 2.5] --json
 parts harness m.parts [--cut-list w.csv] --json
 parts calibrate generate|record|show [-o cal.toml]
-parts try m.parts --fea [--gradients --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json]
+parts try m.parts --fea --json
 parts optimize m.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis] --json
-parts slice m.parts [--infill gyroid|grid --pre-warp --mouse-ears --support-style tree --seam-style scarf] -o out.gcode
+parts slice m.parts [--infill gyroid|grid] -o out.gcode
 parts cnc m.parts [--mode 3plus2 --material al6061] --json
 parts fit 20 H7/g6 --json
 parts unfold m.parts [--format dxf|pdf|both] -o out --json
@@ -82,7 +82,15 @@ parts optics m.parts --fov 90
 parts rf m.parts --freq-ghz 2.4
 parts factory m.parts --qty 1,100 --manual build.html
 parts pr-pack m.parts --base HEAD -o review.html
-parts mcp # 24 tools: parts_review, parts_set, parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_mold, parts_scan_diff, parts_circuit, parts_sim, parts_factory, parts_pr_pack
+parts em m.parts --qi
+parts mpm m.parts --slosh
+parts multiphase m.parts --ip67
+parts battery m.parts --cycles 1000
+parts iga m.parts --load-n 100
+parts compressible m.parts --mach 2
+parts durability m.parts --years 10
+parts train-surrogate m.parts --samples 24 # preview only
+parts mcp # 32 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_em, parts_mpm, parts_multiphase, parts_battery, parts_iga, parts_compressible, parts_durability, parts_train_surrogate
 ```
 
 ## Example (`bracket.parts`)

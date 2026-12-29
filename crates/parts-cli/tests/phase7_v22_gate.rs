@@ -876,12 +876,12 @@ fn p7_6_mcp_12_tools_measure_drawing_and_skill_token_budget() {
         "expected 6 JSON-RPC responses (notification skipped)"
     );
 
-    // 6a. Exact 24 MCP tools
+    // 6a. Exact 32 MCP tools
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(
         tools.len(),
-        24,
-        "expected 24 MCP tools, got {}",
+        32,
+        "expected 32 MCP tools, got {}",
         tools.len()
     );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();

@@ -36,7 +36,7 @@ fn assert_hangs(rt: &Runtime<AppState>, menu: &str, button: &str, size: (f32, f3
 #[test]
 fn the_top_bar_never_crowds() {
     // The longest title, and the widest verdict.
-    for sample in [POD, ROVER, QUAD] {
+    for sample in [POD, ROVER, QUAD, EV] {
         let state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         every_desk(state, |rt, _, context| {
             assert_no_overlap(rt, "top_bar", context);
@@ -59,7 +59,7 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
     state.model_menu_open = true;
     every_desk(state, |rt, size, context| {
         assert_hangs(rt, "model_menu", "model_switcher", size, context);
-        for idx in (0..7).chain([QUAD]) {
+        for idx in (0..7).chain([QUAD, EV]) {
             let row = format!("model_pick_{idx}");
             assert!(inside(rt, &row, "model_menu"), "{row}: {context}");
             assert!(
@@ -68,6 +68,10 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
             );
         }
         assert!(says(rt, "model_pick_8", "Quad Drone Pod v4"), "{context}");
+        assert!(
+            says(rt, "model_pick_9", "EV Battery Module v6"),
+            "{context}"
+        );
         assert!(gone(rt, "model_pick_7"), "no file was opened: {context}");
     });
 
@@ -146,39 +150,58 @@ fn the_overlay_menu_offers_only_what_applies() {
         let state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         lenses(&state).into_iter().map(|lens| lens.label).collect()
     };
-    let printed = ["Overhang", "FEA", "Modal", "Topo", "Mold fill", "Metrology"];
-    for sample in 0..4 {
-        assert_eq!(offered(sample), printed, "sample {sample}");
-    }
+    let printed = [
+        "Overhang",
+        "Mold fill",
+        "Metrology",
+        "FEA",
+        "Modal",
+        "Topo",
+        "Impact (MPM)",
+        "10-yr life",
+    ];
     let with = |extra: &[&'static str]| -> Vec<&'static str> {
         let all = [
             "Overhang",
-            "FEA",
-            "Thermal",
-            "Flow",
-            "Modal",
-            "Topo",
             "CAM",
             "Mold fill",
-            "Optics & RF",
             "Metrology",
+            "FEA",
+            "Modal",
+            "Topo",
+            "Impact (MPM)",
+            "10-yr life",
+            "Thermal",
+            "Flow",
+            "Battery thermal",
+            "Seal / IP67",
+            "Mach / Shock",
+            "Optics & RF",
+            "EM field",
         ];
         let keep = |label: &&str| printed.contains(label) || extra.contains(label);
         all.into_iter().filter(keep).collect()
     };
+    for sample in [0, 1, 3] {
+        assert_eq!(offered(sample), printed, "sample {sample}");
+    }
+    // An enclosure is a housing around electronics. This one is vented, so it seals nothing.
+    assert_eq!(offered(2), with(&["EM field"]));
     assert_eq!(offered(4), with(&["CAM"]));
     // Hot electronics have to stay cool, and a KiCad board also has something to receive.
-    assert_eq!(offered(POD), with(&["Thermal", "Flow", "CAM"]));
+    assert_eq!(offered(POD), with(&["CAM", "Thermal", "Flow", "EM field"]));
+    let board = ["CAM", "Thermal", "Flow", "Optics & RF", "EM field"];
     for sample in [ROVER, QUAD] {
-        let all = with(&["Thermal", "Flow", "CAM", "Optics & RF"]);
-        assert_eq!(offered(sample), all, "sample {sample}");
+        assert_eq!(offered(sample), with(&board), "sample {sample}");
     }
+    let module = [&board[..], &["Battery thermal", "Seal / IP67"]].concat();
+    assert_eq!(offered(EV), with(&module));
 }
 
 #[test]
 fn the_overlay_menu_names_the_lens_in_use_and_switches_it_off() {
     // The longest list there is.
-    let mut state = AppState::new_with_sample(QUAD, ThemePreset::Graphite);
+    let mut state = AppState::new_with_sample(EV, ThemePreset::Graphite);
     state.lens_menu_open = true;
     every_desk(state, |rt, size, context| {
         assert_hangs(rt, "lens_menu", "btn_overlay", size, context);

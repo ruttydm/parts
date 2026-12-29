@@ -134,6 +134,10 @@ fn long_parameter_labels_drop_their_qualifiers_first() {
         fit_label("H7/g6 bearing bore Ø", size, 90.0),
         "Bearing bore Ø"
     );
+    assert_eq!(
+        fit_label("Compression of 2 mm EPDM", size, 95.0),
+        "Compression"
+    );
     assert_eq!(fit_label("Base length", size, 200.0), "Base length");
     assert_eq!(fit_label("wall", size, 1.0), "wall");
     assert_eq!(

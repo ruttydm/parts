@@ -6,6 +6,7 @@ use super::controls::{
     measure, nudge, pane_header, quiet, sans_width, segmented, severity_color, severity_glyph,
     slider, soft_button, stat, step_decimals,
 };
+use super::frontier::{battery_line, life_line, preview_pill};
 use super::overlays::{caliper_pill, field_readout, readout_pill, solve_pareto_card};
 use super::viewport::{tool_stack, viewport_stage};
 use super::words::{Reading, capitalised, check_label, face_title, typographic};
@@ -60,6 +61,7 @@ pub(super) fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         viewport_stage(s, p, frame, false).child(
                             tool_stack()
                                 .child(try_actions_dock(s, p))
+                                .children(preview_pill(s, p))
                                 .children(solve_pareto_card(s, p))
                                 .children(field_readout(s).map(|r| readout_pill(s, r, stage_w, p)))
                                 .children(caliper_pill(s, p, stage_w)),
@@ -194,7 +196,10 @@ pub(super) fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severit
             Severity::Warn => 1,
             Severity::Fail => 2,
         });
-    if s.sim.swept_collision {
+    if s.v6_drag_pending() {
+        // Every figure here still belongs to the solid before the drag.
+        ("Previewing", Severity::Warn)
+    } else if s.sim.swept_collision {
         ("Collision", Severity::Fail)
     } else if !holds {
         ("Overloaded", Severity::Fail)
@@ -517,6 +522,8 @@ fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(header)
         .children(physics_readouts(s, p, frame))
         .children(power_line(s, p, frame))
+        .children(battery_line(s).map(|line| line.view(p, frame)))
+        .children(life_line(s).map(|line| line.view(p, frame)))
         .children(top_lever(s, p, frame))
 }
 
@@ -1009,6 +1016,12 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     const EVIDENCE_W: f32 = 64.0;
     const CODE_W: f32 = 74.0;
     let wide = !frame.compact;
+    // The bench above only grows for a model that has these to report.
+    let extra_lines = usize::from(power_reading(s).is_some())
+        + usize::from(battery_line(s).is_some())
+        + usize::from(life_line(s).is_some());
+    // Without a lever to pull, its row is free for one of them.
+    let extra_lines = extra_lines.saturating_sub(usize::from(top_lever(s, p, frame).is_none()));
     // Room for a diameter and its gap side by side; in a narrower table the gap wraps under it.
     let measured_w = match frame.content_w() {
         w if w >= 1000.0 => 244.0,
@@ -1025,7 +1038,13 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
         .map(|path| face_title(path, s).chars().count())
         .max()
         .unwrap_or(0);
-    let face_w = (longest_face as f32 * MONO_SMALL.size * MONO_ADVANCE + 4.0).clamp(116.0, 176.0);
+    let widest_face = if frame.content_w() >= 1000.0 {
+        216.0
+    } else {
+        176.0
+    };
+    let face_w =
+        (longest_face as f32 * MONO_SMALL.size * MONO_ADVANCE + 4.0).clamp(116.0, widest_face);
     // Full titles where the longest one fits; otherwise every row uses its short name, so the
     // column never mixes the two or cuts one off.
     let wide_only = if wide {
@@ -1147,11 +1166,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     col()
         .key("proof_audit_table")
         .w_full()
-        .max_h(frame.audit_h(if power_reading(s).is_some() {
-            BENCH_H + POWER_LINE_H
-        } else {
-            BENCH_H
-        }))
+        .max_h(frame.audit_h(BENCH_H + extra_lines as f32 * POWER_LINE_H))
         .min_h(0.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)

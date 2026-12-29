@@ -1,16 +1,24 @@
 #![forbid(unsafe_code)]
 
 pub mod adjoint;
+pub mod battery;
 pub mod cfd_thermal;
 pub mod circuit;
+pub mod compressible;
+pub mod durability;
 pub mod dynamics_v2;
+pub mod em_fdtd;
 pub mod fea;
+pub mod iga;
 pub mod kinematics;
 pub mod magnetics;
 pub mod milling_physics;
+pub mod mpm_sph;
 pub mod multibody;
+pub mod multiphase;
 pub mod nonlinear;
 pub mod solve;
+pub mod surrogate;
 pub mod toolpath_fea;
 pub mod topo_opt;
 pub mod xpbd;

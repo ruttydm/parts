@@ -1,0 +1,9 @@
+# Geometric corners only. Temperature scales length parameters with the
+# testbench profile. Cell propagation and seal pressure use separate solvers.
+suite "21700 module | Firewall and temperature"
+target "ev-battery-module.parts"
+matrix temp_c = [-20, 25, 60]
+sweep param barrier_mm = [1 mm, 3 mm, 5 mm]
+assert all_checks_pass
+assert min_wall_mm >= 1.6
+assert max_mass_g <= 1450

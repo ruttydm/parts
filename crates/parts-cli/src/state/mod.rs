@@ -3,6 +3,8 @@
 //! Studio application state, document loading, live file watching, and parameter editing.
 
 mod fab;
+mod frontier;
+pub(crate) use frontier::V6Preview;
 mod review;
 mod sim;
 #[cfg(test)]
@@ -118,6 +120,17 @@ pub struct PlateLayer {
 }
 
 pub struct AppState {
+    pub v6_em_report: Option<parts_sim::em_fdtd::EmFdtdReport>,
+    pub v6_mpm_report: Option<parts_sim::mpm_sph::MpmReport>,
+    pub v6_multiphase_report: Option<parts_sim::multiphase::MultiphaseReport>,
+    pub v6_battery_report: Option<parts_sim::battery::BatteryPackReport>,
+    pub v6_compressible_report: Option<parts_sim::compressible::CompressibleReport>,
+    pub v6_durability_report: Option<parts_sim::durability::DurabilityReport>,
+    pub v6_surrogate: Option<parts_sim::surrogate::TrainedSurrogate>,
+    pub v6_surrogate_enabled: bool,
+    pub v6_surrogate_pred: Option<parts_sim::surrogate::SurrogatePrediction>,
+    v6_ood_radius: Option<f64>,
+    v6_last_drag: Option<Instant>,
     pub v4_scan_report: Option<parts_proof::ScanDiffReport>,
     pub v4_scan_source: Option<String>,
     pub v4_mold_report: Option<parts_fab::MoldToolingResult>,
@@ -127,6 +140,9 @@ pub struct AppState {
     circuit_cache: std::sync::OnceLock<Result<parts_sim::CircuitPowerReport, String>>,
     factory_cache: std::sync::OnceLock<parts_lang::AssemblyFactoryReport>,
     declared_cache: std::sync::OnceLock<parts_lang::V4Declarations>,
+    v6_declared_cache: std::sync::OnceLock<parts_lang::V6Declarations>,
+    v6_battery_cache: std::sync::OnceLock<Result<V6Preview, String>>,
+    v6_durability_cache: std::sync::OnceLock<Result<V6Preview, String>>,
     pub active_sample: usize,
     pub external_path: Option<PathBuf>,
     pub doc: PartDoc,
@@ -254,6 +270,17 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
+            v6_em_report: None,
+            v6_mpm_report: None,
+            v6_multiphase_report: None,
+            v6_battery_report: None,
+            v6_compressible_report: None,
+            v6_durability_report: None,
+            v6_surrogate: None,
+            v6_surrogate_enabled: false,
+            v6_surrogate_pred: None,
+            v6_ood_radius: None,
+            v6_last_drag: None,
             v4_scan_report: None,
             v4_scan_source: None,
             v4_mold_report: None,
@@ -263,8 +290,11 @@ impl AppState {
             circuit_cache: Default::default(),
             factory_cache: Default::default(),
             declared_cache: Default::default(),
-            active_sample: if sample_idx == 8 {
-                8
+            v6_declared_cache: Default::default(),
+            v6_battery_cache: Default::default(),
+            v6_durability_cache: Default::default(),
+            active_sample: if matches!(sample_idx, 8 | 9) {
+                sample_idx
             } else {
                 sample_idx.min(6)
             },
@@ -390,6 +420,12 @@ impl AppState {
             if lower == "actuator-pod" || lower == "actuator-pod.parts" || lower == "pod" {
                 return Ok(Self::new_with_sample(5, theme_preset));
             }
+            if matches!(
+                lower.as_str(),
+                "ev-battery-module" | "ev-battery-module.parts"
+            ) {
+                return Ok(Self::new_with_sample(9, theme_preset));
+            }
             if matches!(lower.as_str(), "quad-drone-pod" | "quad-drone-pod.parts") {
                 return Ok(Self::new_with_sample(8, theme_preset));
             }
@@ -436,6 +472,7 @@ impl AppState {
                 (4, None)
             }
             (ModelKind::ActuatorPod, "actuator-pod.parts") | (_, "actuator-pod.parts") => (5, None),
+            (_, "ev-battery-module.parts") => (9, None),
             (_, "quad-drone-pod.parts") => (8, None),
             (_, "rover-actuator.parts") => (6, None),
             _ => (7, Some(path)),
@@ -449,6 +486,17 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
+            v6_em_report: None,
+            v6_mpm_report: None,
+            v6_multiphase_report: None,
+            v6_battery_report: None,
+            v6_compressible_report: None,
+            v6_durability_report: None,
+            v6_surrogate: None,
+            v6_surrogate_enabled: false,
+            v6_surrogate_pred: None,
+            v6_ood_radius: None,
+            v6_last_drag: None,
             v4_scan_report: None,
             v4_scan_source: None,
             v4_mold_report: None,
@@ -458,6 +506,9 @@ impl AppState {
             circuit_cache: Default::default(),
             factory_cache: Default::default(),
             declared_cache: Default::default(),
+            v6_declared_cache: Default::default(),
+            v6_battery_cache: Default::default(),
+            v6_durability_cache: Default::default(),
             active_sample,
             external_path,
             doc: doc.clone(),
@@ -595,6 +646,8 @@ impl AppState {
     }
 
     fn rebuild_geometry_and_frame_camera(&mut self, reset_camera: bool) {
+        self.v6_last_drag = None;
+        self.predict_v6_surrogate();
         let t0 = Instant::now();
         let built = match &self.doc.model_kind {
             ModelKind::External(path) => {
@@ -715,6 +768,7 @@ impl AppState {
                     self.slice_options.stress_zones.clear();
                 }
                 match mode {
+                    mode if V6Preview::supports(mode) => self.refresh_v6(mode),
                     RenderMode::Thermal => self.refresh_thermal_cfd(true),
                     RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
                     RenderMode::ModalMode => self.refresh_modal(),
@@ -826,6 +880,7 @@ impl AppState {
             Ok(doc) => {
                 // A bench still at the declared load follows the file; one a person moved stays.
                 let at_declared = (self.sim_inputs.load_n - working_load_n(&self.doc)).abs() < 1e-3;
+                self.clear_v6_surrogate();
                 self.doc = doc;
                 self.sim_inputs.load_n = if at_declared {
                     working_load_n(&self.doc)
@@ -865,6 +920,16 @@ impl AppState {
             Some(spec) => val.clamp(spec.min, spec.max),
             None => val,
         };
+        // Coalesce slider events while the preview is enabled. Keep the last
+        // verified mesh and proofs together until the next exact rebuild.
+        if self.v6_surrogate_enabled && self.v6_surrogate.is_some() {
+            if self.overrides.get(name) != Some(&snapped) {
+                self.overrides.insert(name.into(), snapped);
+                self.v6_last_drag = Some(Instant::now());
+                self.predict_v6_surrogate();
+            }
+            return;
+        }
         self.apply_param(name, snapped);
     }
 
@@ -1007,6 +1072,7 @@ impl AppState {
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
                 self.active_sample = 7;
+                self.clear_v6_surrogate();
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -1056,9 +1122,14 @@ impl AppState {
             }
             return;
         }
-        let sample_idx = if idx == 8 { 8 } else { idx.min(6) };
+        let sample_idx = if matches!(idx, 8 | 9) {
+            idx
+        } else {
+            idx.min(6)
+        };
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
+        self.clear_v6_surrogate();
         self.doc = doc;
         self.source_error = source_error;
         self.sidecar = sidecar;
@@ -1115,6 +1186,7 @@ impl AppState {
     }
 
     pub fn set_tab(&mut self, tab: Tab) {
+        self.finish_v6_drag();
         self.close_menus();
         self.tab = tab;
         match tab {
@@ -1145,11 +1217,18 @@ impl AppState {
     }
 
     pub fn poll_watchers(&mut self, now_secs: f64) -> bool {
+        let mut changed = false;
+        if self
+            .v6_last_drag
+            .is_some_and(|last| last.elapsed().as_millis() >= 80)
+        {
+            self.finish_v6_drag();
+            changed = true;
+        }
         if now_secs - self.last_poll_secs < 0.35 {
-            return false;
+            return changed;
         }
         self.last_poll_secs = now_secs;
-        let mut changed = false;
 
         if self
             .status_toast
@@ -1170,6 +1249,7 @@ impl AppState {
                 self.file_mtime = cur_mtime;
                 match load_doc_from_path(&path) {
                     Ok((doc, sidecar, _)) => {
+                        self.clear_v6_surrogate();
                         self.doc = doc;
                         self.sidecar = sidecar;
                         self.source_error = None;
@@ -1293,15 +1373,7 @@ fn working_inputs(doc: &PartDoc) -> SimInputs {
 }
 
 pub fn resolve_existing_path(input: &str) -> Result<PathBuf, String> {
-    let direct = PathBuf::from(input);
-    if direct.is_file() {
-        return Ok(direct);
-    }
-    let in_samples = PathBuf::from("samples").join(input);
-    if in_samples.is_file() {
-        return Ok(in_samples);
-    }
-    Err(format!("file not found: {input}"))
+    crate::cli::resolve_model_disk_path(input).ok_or_else(|| format!("file not found: {input}"))
 }
 
 pub fn load_doc_from_path(
@@ -1390,6 +1462,12 @@ fn load_sample_doc(
             ModelKind::ActuatorPod,
             "Forced-Air Robotic Actuator Pod",
         ),
+        9 => (
+            "samples/ev-battery-module/ev-battery-module.parts",
+            include_str!("../../../../samples/ev-battery-module/ev-battery-module.parts"),
+            ModelKind::Declarative,
+            "EV Battery Module v6",
+        ),
         // Index 7 is reserved for the external file in Studio.
         8 => (
             "samples/quad-drone-pod/quad-drone-pod.parts",
@@ -1413,7 +1491,7 @@ fn load_sample_doc(
 
     let sample_path = {
         let rel = PathBuf::from(sample_file);
-        if rel.is_file() || !matches!(sample_idx, 6 | 8) {
+        if rel.is_file() || !matches!(sample_idx, 6 | 8 | 9) {
             rel
         } else {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))

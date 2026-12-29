@@ -297,9 +297,9 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
 
-    // 2. tools/list -> 24 tools
+    // 2. tools/list -> 32 tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 32);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         tool_names,
@@ -327,7 +327,15 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
             "parts_circuit",
             "parts_sim",
             "parts_factory",
-            "parts_pr_pack"
+            "parts_pr_pack",
+            "parts_em",
+            "parts_mpm",
+            "parts_multiphase",
+            "parts_battery",
+            "parts_iga",
+            "parts_compressible",
+            "parts_durability",
+            "parts_train_surrogate",
         ]
     );
 

@@ -157,7 +157,7 @@ pub fn grid_extent_for_bounds(bounds: &Aabb) -> f32 {
 
 /// Packs exploded visible solid mesh geometry into `[f32; 13]` solid vertices and `u32` indices.
 /// When `scalar_field` is `Some((vals, default_val))`, writes the normalized per-vertex scalar
-/// field value (`vals.get(orig_vert_idx).copied().unwrap_or(default_val).clamp(0.0, 1.0)`) into
+/// field value (clamped to [0, 1], with values below -0.5 preserved as the -1 sentinel) into
 /// the `overhang_deg` float slot (slot 10) using the original `SceneMesh.vertices` index prior to
 /// visibility remapping.
 pub fn pack_solid_vertices(
@@ -861,6 +861,12 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::MetrologyDev => 9.0,
         crate::RenderMode::MoldFill => 10.0,
         crate::RenderMode::OpticsRf => 11.0,
+        crate::RenderMode::EmField => 12.0,
+        crate::RenderMode::MpmDamage => 13.0,
+        crate::RenderMode::MultiphaseSeal => 14.0,
+        crate::RenderMode::BatteryThermal => 15.0,
+        crate::RenderMode::CompressibleMach => 16.0,
+        crate::RenderMode::DurabilityRisk => 17.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

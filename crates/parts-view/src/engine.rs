@@ -392,7 +392,7 @@ impl CadGpuEngine {
         self.ensure_targets(device, target_w, target_h);
 
         // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/scalar-field/CAM-stock changed.
-        // Leave Thermal / FlowVelocity neutral (shaded) when no scalar field has been uploaded,
+        // Avoid displaying an apparent measurement when no simulation field has been uploaded,
         // and fall back CamStock to Shaded when no dexel stock preview has been supplied yet.
         let cam_stock_active = params.mode == RenderMode::CamStock
             && params
@@ -404,6 +404,12 @@ impl CadGpuEngine {
                 | RenderMode::FlowVelocity
                 | RenderMode::MetrologyDev
                 | RenderMode::MoldFill
+                | RenderMode::EmField
+                | RenderMode::MpmDamage
+                | RenderMode::MultiphaseSeal
+                | RenderMode::BatteryThermal
+                | RenderMode::CompressibleMach
+                | RenderMode::DurabilityRisk
         ) && params.stress_values.is_none())
             || (params.mode == RenderMode::CamStock && !cam_stock_active)
         {

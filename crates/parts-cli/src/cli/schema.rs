@@ -825,7 +825,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         SchemaCommand {
             name: "mcp",
             group: "Agent & Studio",
-            summary: "Run the 24-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            summary: "Run the 32-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
             synopsis: "parts mcp",
             flags: vec![],
             exit_codes: exit_map_standard(),
@@ -845,13 +845,45 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
                     description: "Mold flow arrival time",
                 },
                 SchemaFlag {
+                    flag: "--em-field",
+                    description: "Electric field",
+                },
+                SchemaFlag {
+                    flag: "--mpm-damage",
+                    description: "Impact damage",
+                },
+                SchemaFlag {
+                    flag: "--multiphase",
+                    description: "Seal and cooling margin",
+                },
+                SchemaFlag {
+                    flag: "--battery-thermal",
+                    description: "Cell heat and swelling",
+                },
+                SchemaFlag {
+                    flag: "--mach",
+                    description: "Mach number",
+                },
+                SchemaFlag {
+                    flag: "--durability",
+                    description: "Durability risk",
+                },
+                SchemaFlag {
                     flag: "--optics-rf",
                     description: "Optical and RF ray paths",
                 },
             ]);
         }
     }
-    for spec in V4_COMMANDS {
+    for (group, spec) in V4_COMMANDS
+        .iter()
+        .map(|spec| ("Tooling, Lab & Factory", spec))
+        .chain(
+            FRONTIER_COMMANDS
+                .iter()
+                .map(|spec| ("Frontier physics", spec)),
+        )
+    {
         let mut flags: Vec<_> = spec
             .flags
             .iter()
@@ -863,7 +895,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         });
         commands.push(SchemaCommand {
             name: spec.name,
-            group: "Tooling, Lab & Factory",
+            group,
             summary: spec.summary,
             synopsis: spec.usage,
             flags,
@@ -884,8 +916,164 @@ pub(crate) struct V4Command {
     example: &'static str,
 }
 pub(crate) fn v4_command(name: &str) -> Option<&'static V4Command> {
-    V4_COMMANDS.iter().find(|c| c.name == name)
+    V4_COMMANDS
+        .iter()
+        .chain(FRONTIER_COMMANDS)
+        .find(|c| c.name == name)
 }
+
+const FRONTIER_COMMANDS: &[V4Command] = &[
+    V4Command {
+        name: "em",
+        summary: "Enclosure EMI and optional reference Qi coils",
+        usage: "parts em <file> [--freq-ghz F] [--seam-mm G] [--qi] [--json]",
+        flags: &[
+            ("--freq-ghz", "Frequency in GHz"),
+            ("--seam-mm", "PEC seam width in mm"),
+            ("--qi", "Evaluate inductive coupling"),
+        ],
+        fields: &[
+            "sweep",
+            "radiation",
+            "qi",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts em quad-drone-pod --qi --json",
+    },
+    V4Command {
+        name: "mpm",
+        summary: "Impact damage and optional tank slosh",
+        usage: "parts mpm <file> [--drop-m H] [--slosh] [--json]",
+        flags: &[
+            ("--drop-m", "Drop height in metres"),
+            ("--slosh", "Run the reference SPH tank"),
+        ],
+        fields: &[
+            "peak_damage",
+            "fractured_fraction",
+            "slosh",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts mpm quad-drone-pod --drop-m 1 --json",
+    },
+    V4Command {
+        name: "multiphase",
+        summary: "Immersion seal and cold plate cooling",
+        usage: "parts multiphase <file> [--ip67|--ip68] [--depth-m D] [--heat-w W] [--json]",
+        flags: &[
+            ("--ip67", "One metre immersion"),
+            ("--ip68", "Custom immersion"),
+            ("--depth-m", "Depth in metres"),
+            ("--heat-w", "Heat load in watts"),
+        ],
+        fields: &["seal", "plate", "diagnostics", "ok", "exit_code", "file"],
+        example: "parts multiphase ev-battery-module --ip68 --depth-m 2 --json",
+    },
+    V4Command {
+        name: "battery",
+        summary: "Cell discharge, runaway containment and swelling",
+        usage: "parts battery <file> [--chemistry nmc811|lfp|nca|lipo] [--barrier-mm B] [--cycles N] [--json]",
+        flags: &[
+            ("--chemistry", "nmc811|lfp|nca|lipo"),
+            ("--barrier-mm", "Barrier thickness in mm"),
+            ("--cycles", "Service cycles"),
+        ],
+        fields: &[
+            "discharge",
+            "propagation",
+            "swelling",
+            "minimum_firewall_mm",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts battery ev-battery-module --cycles 1000 --json",
+    },
+    V4Command {
+        name: "iga",
+        summary: "Local NURBS stress concentration",
+        usage: "parts iga <file> [--load-n F] [--json]",
+        flags: &[("--load-n", "Load in newtons on the gross YZ section")],
+        fields: &[
+            "face_path",
+            "kt_factor",
+            "peak_von_mises_mpa",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts iga bearing-block --load-n 100 --json",
+    },
+    V4Command {
+        name: "compressible",
+        summary: "Nozzle or prescribed inlet Mach flow",
+        usage: "parts compressible <file> [--mach M] [--area-ratio R] [--chamber-bar P] [--json]",
+        flags: &[
+            ("--mach", "Prescribe planar inlet Mach"),
+            ("--area-ratio", "Exit to throat area ratio"),
+            ("--chamber-bar", "Stagnation pressure in bar"),
+        ],
+        fields: &[
+            "peak_mach",
+            "exit_mach",
+            "thrust_n",
+            "mass_flow_kg_s",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts compressible aerospike-thruster --chamber-bar 10 --json",
+    },
+    V4Command {
+        name: "durability",
+        summary: "Fatigue duty, laminate reserve and ten-year moisture",
+        usage: "parts durability <file> [--years Y] [--rh-pct R] [--cycles N] [--json]",
+        flags: &[
+            ("--years", "Fatigue duty years"),
+            ("--rh-pct", "Relative humidity percent"),
+            ("--cycles", "Total duty cycles"),
+        ],
+        fields: &[
+            "fatigue",
+            "laminate",
+            "moisture",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts durability bearing-block --years 10 --json",
+    },
+    V4Command {
+        name: "train-surrogate",
+        summary: "Train and checksum a local physics surrogate",
+        usage: "parts train-surrogate <file> [--samples N] [--out <path>] [--json]",
+        flags: &[
+            ("--samples", "Number of training designs"),
+            ("--out", "Output sidecar path"),
+        ],
+        fields: &[
+            "out",
+            "samples",
+            "validation_l2",
+            "median_latency_us",
+            "diagnostics",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts train-surrogate bearing-block --samples 24 --json",
+    },
+];
 
 const V4_COMMANDS: &[V4Command] = &[
     V4Command {
@@ -1039,6 +1227,78 @@ const V4_COMMANDS: &[V4Command] = &[
 
 fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
     vec![
+        SchemaDiagnostic {
+            code: "#EMI_LEAK!",
+            category: "em",
+            meaning: "Radiated emissions above limit",
+            recovery: "Improve shielding or close seams",
+        },
+        SchemaDiagnostic {
+            code: "#VSWR!",
+            category: "em",
+            meaning: "Antenna mismatch",
+            recovery: "Tune the feed impedance",
+        },
+        SchemaDiagnostic {
+            code: "#SHATTER!",
+            category: "mpm",
+            meaning: "Impact fracture",
+            recovery: "Reinforce the impact zone",
+        },
+        SchemaDiagnostic {
+            code: "#IP_LEAK!",
+            category: "multiphase",
+            meaning: "Immersion seal breach",
+            recovery: "Check gasket squeeze and bolt pitch",
+        },
+        SchemaDiagnostic {
+            code: "#RUNAWAY!",
+            category: "battery",
+            meaning: "Runaway propagation",
+            recovery: "Increase cell isolation or cooling",
+        },
+        SchemaDiagnostic {
+            code: "#SWELL!",
+            category: "battery",
+            meaning: "Excessive cell swelling pressure",
+            recovery: "Increase housing clearance",
+        },
+        SchemaDiagnostic {
+            code: "#CHOKED!",
+            category: "compressible",
+            meaning: "Sonic flow restriction",
+            recovery: "Check throat area and mass flow",
+        },
+        SchemaDiagnostic {
+            code: "#SHOCK!",
+            category: "compressible",
+            meaning: "Shock pressure rise",
+            recovery: "Check expansion ratio and back pressure",
+        },
+        SchemaDiagnostic {
+            code: "#FATIGUE_LIFE!",
+            category: "durability",
+            meaning: "Insufficient fatigue life",
+            recovery: "Reduce stress range or flaw size",
+        },
+        SchemaDiagnostic {
+            code: "#DELAM!",
+            category: "durability",
+            meaning: "Laminate failure",
+            recovery: "Review ply orientation and loading",
+        },
+        SchemaDiagnostic {
+            code: "#MOISTURE!",
+            category: "durability",
+            meaning: "Moisture conditioning limit",
+            recovery: "Check material and wet fit",
+        },
+        SchemaDiagnostic {
+            code: "#SURROGATE_OOD!",
+            category: "train-surrogate",
+            meaning: "Prediction outside training domain",
+            recovery: "Verify with the exact solver",
+        },
         SchemaDiagnostic {
             code: "#FOV_CLIP!",
             category: "optics",
@@ -1297,6 +1557,12 @@ pub(super) fn cmd_schema(args: &[String]) -> i32 {
         return 0;
     }
 
+    let mut groups = Vec::new();
+    for cmd in &commands {
+        if !groups.contains(&cmd.group) {
+            groups.push(cmd.group);
+        }
+    }
     if json {
         let payload = json!({
             "ok": true,
@@ -1309,13 +1575,7 @@ pub(super) fn cmd_schema(args: &[String]) -> i32 {
                     "description": "Auto-enable machine-readable JSON output and structured JSON error envelopes."
                 }
             ],
-            "groups": [
-                "Review & Inspect",
-                "Safe Param Edits",
-                "Verify & Simulate",
-                "Fabricate & Export",
-                "Agent & Studio"
-            ],
+            "groups": groups,
             "commands": commands,
             "diagnostics": diagnostics,
             "cli_error_codes": cli_errors,
@@ -1328,13 +1588,6 @@ pub(super) fn cmd_schema(args: &[String]) -> i32 {
         env!("CARGO_PKG_VERSION")
     );
     outln!("  Set PARTS_JSON=1 to auto-enable JSON output across commands.");
-    let groups = [
-        "Review & Inspect",
-        "Safe Param Edits",
-        "Verify & Simulate",
-        "Fabricate & Export",
-        "Agent & Studio",
-    ];
     for group in groups {
         outln!("\n{group}:");
         for cmd in commands.iter().filter(|c| c.group == group) {
