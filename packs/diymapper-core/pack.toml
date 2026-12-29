@@ -1,0 +1,71 @@
+[pack]
+name = "diymapper/core"
+version = "1.0"
+
+# Offline estimates from the standard solids. Tolerances are illustrative
+# assembly allowances except for the bearing limits in the standard model.
+# Each SHA-256 covers the UTF-8 lines from name through tolerance, including LF.
+# Both screws use std/din912. Pass size: M4 explicitly for the M4 variant.
+
+[[items]]
+name = "nema17"
+sku = "NEMA17-40"
+model = "std/nema17"
+unit_cost_eur = 12.50
+mass_g = 280.0
+tolerance = "42.3 mm frame, 40 mm body, 31 mm mount pitch +/-0.15 mm"
+content_sha256 = "5a450e2573eba24ac4b296280d5ff124d7219d355cc29a6ff534145bc64be33e"
+
+[[items]]
+name = "mgn12h"
+sku = "MGN12H-150"
+model = "std/mgn12h"
+unit_cost_eur = 16.00
+mass_g = 151.5
+tolerance = "150 mm rail with carriage, length +/-0.50 mm"
+content_sha256 = "7b211272a30c542c8cd08f88c55d0cec9d2e47ae7a422446e2b9232565cab3e7"
+
+[[items]]
+name = "608-2rs"
+sku = "skf/608-2rs"
+model = "std/608-2rs"
+unit_cost_eur = 2.40
+mass_g = 12.0
+tolerance = "ISO 492 Normal, OD 21.991..22.000 mm, ID 7.992..8.000 mm"
+content_sha256 = "77bfa9f69238fe17a3a0b4b3f3aad1a7643745bbef8aaca0719d357b5a4dcef7"
+
+[[items]]
+name = "xt30"
+sku = "amass/xt30u-m"
+model = "std/xt30"
+unit_cost_eur = 0.85
+mass_g = 0.9
+tolerance = "XT30U male, 5 mm pin pitch +/-0.10 mm"
+content_sha256 = "a3577360b3e01117c500cc1578a7cac56a5babef88578d6e489cf23be90ecb95"
+
+[[items]]
+name = "din912-m3"
+sku = "din912/m3x12"
+model = "std/din912"
+unit_cost_eur = 0.14
+mass_g = 1.1456
+tolerance = "M3 x 12 mm, shank length +/-0.30 mm"
+content_sha256 = "e1fd5e9e14b082d728c18a2b0a3cb9ed88046ce298a661b63e0437bdeca64313"
+
+[[items]]
+name = "din912-m4"
+sku = "din912/m4x12"
+model = "std/din912"
+unit_cost_eur = 0.14
+mass_g = 2.2346
+tolerance = "M4 x 12 mm, shank length +/-0.30 mm"
+content_sha256 = "ecd3afbad81b5dba0fcefa3e82d6446dfeace2a96187d014470e434980b698b3"
+
+[[items]]
+name = "heatset-m3"
+sku = "ruthex/rx-m3x5.7"
+model = "std/heatset-m3"
+unit_cost_eur = 0.14
+mass_g = 0.4038
+tolerance = "Ruthex RX-M3 x 5.7 mm, 4 mm pilot diameter +/-0.05 mm"
+content_sha256 = "dda95089a6fe6d7c727def85dd61a328d9c8e0eee41f64ea78f3c1cc8405425c"

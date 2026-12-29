@@ -6,7 +6,9 @@ pub mod dynamics_v2;
 pub mod fea;
 pub mod kinematics;
 pub mod magnetics;
+pub mod milling_physics;
 pub mod nonlinear;
+pub mod solve;
 pub mod toolpath_fea;
 pub mod topo_opt;
 pub mod xpbd;
@@ -48,6 +50,9 @@ pub use magnetics::{
     biot_savart_b_field_tesla, hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n,
     magnet_to_magnet_force_n,
 };
+pub use milling_physics::{
+    MillingCutSpec, MillingPhysicsReport, StabilityLobePoint, WorkpieceAlloy, analyze_milling_cut,
+};
 pub use nonlinear::{
     BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, HertzContactReport, HertzContactSpec,
     HertzGeometry, HyperelasticModel, HyperelasticStretchReport, HyperelasticStretchStep,
@@ -57,6 +62,11 @@ pub use nonlinear::{
     j2_radial_return_3d, solve_bolted_flange_contact, solve_column_buckling,
     solve_column_buckling_loaded, solve_hertzian_contact, solve_hyperelastic_stretch,
     solve_j2_elastoplastic_cycle, solve_nonlinear_snap_fit, solve_tpu_living_hinge,
+};
+pub use solve::{
+    ConstraintMargin, DesignEvaluation, ParamBound, ParetoPoint, SolveConfig, SolveIteration,
+    SolveObjective, SolveReport, format_pareto_ascii, solve_cantilever_bracket_demo,
+    solve_parametric_design,
 };
 pub use toolpath_fea::{
     BedSurfaceKind, RoadVoxelKind, SpoolStrengthOverride, ThermalCreepFatigueConfig,

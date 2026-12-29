@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bom;
+pub mod cam;
 pub mod dispatch;
 pub mod drawing;
 pub mod dxf;
@@ -20,6 +21,11 @@ pub mod urdf;
 pub mod warp_comp;
 
 pub use bom::{export_bom_csv, export_bom_markdown, export_bom_toml};
+pub use cam::{
+    CamMove, CamMoveKind, CamOpKind, CamOperation, CamOptions, CamProgram, CamVerification,
+    CncPostProcessor, CncTool, DexelGrid, StockSpec, ToolKind, aluminum_6061_tools, plan_cnc_cam,
+    simulate_dexel_stock, write_cnc_gcode,
+};
 pub use dispatch::{
     DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
     dispatch_gcode,

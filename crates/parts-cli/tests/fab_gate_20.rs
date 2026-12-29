@@ -503,6 +503,7 @@ fn build_coupon_doc_and_mesh() -> (PartDoc, SceneMesh) {
         motors: Vec::new(),
         sheet_decls: Vec::new(),
         joints: Vec::new(),
+        ..PartDoc::default()
     };
     (doc, mesh)
 }

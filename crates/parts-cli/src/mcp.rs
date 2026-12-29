@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Twelve-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Sixteen-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
-//! `parts_measure`, and `parts_drawing` directly over newline-delimited stdin/stdout
-//! with zero external transport dependencies.
+//! `parts_measure`, `parts_drawing`, `parts_cam`, `parts_solve`, `parts_decompile`, and
+//! `parts_board` directly over newline-delimited stdin/stdout with zero external transport
+//! dependencies.
 
 use crate::cli::{
     FEA_PROVENANCE_NOTE, OrientationArg, caliper_measurement_json, fea_summary_json,
@@ -138,7 +139,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 12 MCP verbs.
+/// Returns the JSON Schema definitions for all 16 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -241,6 +242,10 @@ pub fn tool_definitions() -> Value {
                     "optimize": {
                         "type": "boolean",
                         "description": "Alias for `topo`: run SIMP topology optimization and render load-path density colormap (default: false)."
+                    },
+                    "cam_sim": {
+                        "type": "number",
+                        "description": "Optional CNC stock-removal simulation progress in 0.0..1.0 to render 3D dexel stock & colored toolpaths."
                     },
                     "latch": {
                         "type": "number",
@@ -611,6 +616,117 @@ pub fn tool_definitions() -> Value {
                 "required": ["file"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "parts_cam",
+            "description": "Plan 3-axis / indexed CNC CAM operations (Facing, AdaptivePocket, ContourFinish, HelicalBore, PeckDrill, EdgeChamfer), run dexel gouge/clamp verification and Altintas-Budak milling chatter physics, and optionally export G-code + setup sheet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample (`servo-bracket`, `rover-actuator`, etc.)."
+                    },
+                    "post": {
+                        "type": "string",
+                        "enum": ["grbl", "linuxcnc", "haas", "fanuc"],
+                        "description": "CNC post-processor dialect (defaults to model `cam { post: ... }` or `linuxcnc`)."
+                    },
+                    "step": {
+                        "type": "number",
+                        "description": "Optional simulation progress in 0.0..1.0 to sample dexel removed/rest volume."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output `.nc` G-code path."
+                    },
+                    "setup_sheet": {
+                        "type": "string",
+                        "description": "Optional output Markdown setup sheet path."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_solve",
+            "description": "Autonomously optimize bounded `.parts` parameters against declared `must` proofs, structural safety factor, thermal/modal limits, and mass/cost objectives, returning the winning parameter set and Pareto frontier.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts` or built-in sample (`bearing-block`, `rover-actuator`, etc.)."
+                    },
+                    "objective": {
+                        "type": "string",
+                        "enum": ["mass", "cost", "sf", "balanced"],
+                        "description": "Optimization objective (default: `mass`)."
+                    },
+                    "max_evals": {
+                        "type": "integer",
+                        "description": "Maximum physics/proof evaluation budget (default: 80)."
+                    },
+                    "write": {
+                        "type": "boolean",
+                        "description": "Write converged winning parameter values back into `<file>` preserving formatting and comments (default: false)."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_decompile",
+            "description": "Decompile an external STEP AP214/AP242 file into clean, compiling parametric `.parts 3` source code with automatic bore, boss, pocket, and fillet feature recognition.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to a `.step` / `.stp` CAD file."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "Optional output `.parts` file path."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional part title for generated `.parts` header."
+                    },
+                    "material": {
+                        "type": "string",
+                        "description": "Optional material name for generated `.parts` header."
+                    },
+                    "printer": {
+                        "type": "string",
+                        "description": "Optional printer/process profile for generated `.parts` header."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_board",
+            "description": "Inspect raw KiCad `.kicad_pcb` files or `.parts` files declaring `board \"...\"`: board envelope, mounting holes, components, external port cutout envelopes, thermal IC heat sources, and high-voltage `#CREEPAGE!` verification.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to a `.kicad_pcb` file or `.parts` file with `board \"...\"`."
+                    },
+                    "min_creepage": {
+                        "type": "number",
+                        "description": "Minimum high-voltage copper creepage/clearance in mm (default: 2.5)."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -648,6 +764,10 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_multiphysics" => call_parts_multiphysics(args),
         "parts_measure" => call_parts_measure(args),
         "parts_drawing" => call_parts_drawing(args),
+        "parts_cam" => call_parts_cam(args),
+        "parts_solve" => call_parts_solve(args),
+        "parts_decompile" => call_parts_decompile(args),
+        "parts_board" => call_parts_board(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -793,6 +913,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     let modal = optional_bool(args, "modal")?.unwrap_or(false);
     let topo = optional_bool(args, "topo")?.unwrap_or(false)
         || optional_bool(args, "optimize")?.unwrap_or(false);
+    let cam_sim = optional_f32(args, "cam_sim")?.map(|v| v.clamp(0.0, 1.0));
     let latch_deg = optional_f32(args, "latch")?.unwrap_or(0.0).clamp(0.0, 115.0);
     let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
     let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
@@ -831,7 +952,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         ))
     })?;
 
-    let mode = if topo {
+    let mode = if cam_sim.is_some() {
+        RenderMode::CamStock
+    } else if topo {
         RenderMode::TopoDensity
     } else if thermal {
         RenderMode::Thermal
@@ -854,7 +977,14 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     for (k, v) in &overrides {
         effective.insert(k.clone(), *v);
     }
-    let (render_mesh, stress_values, fea_meta) = if mode == RenderMode::TopoDensity {
+    let (render_mesh, stress_values, cam_preview, fea_meta) = if mode == RenderMode::CamStock {
+        let bundle = multiphysics::run_cam_suite(&loaded.doc, &loaded.mesh, None);
+        let overlay = multiphysics::build_cam_preview_overlay(
+            &bundle.program,
+            cam_sim.unwrap_or(0.65),
+        );
+        (loaded.mesh, None, Some(Arc::new(overlay)), None)
+    } else if mode == RenderMode::TopoDensity {
         let rep = parts_sim::optimize_part_for_doc(
             &loaded.doc,
             &loaded.mesh,
@@ -865,19 +995,19 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         );
         let field = multiphysics::project_topo_density_to_field(&rep, &loaded.mesh);
         let sv = Some(Arc::new(field.vertex_stress_01));
-        (loaded.mesh, sv, None)
+        (loaded.mesh, sv, None, None)
     } else if mode == RenderMode::Thermal {
         let bundle = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
         let sv = Some(Arc::new(bundle.cht.thermal_field.vertex_stress_01.clone()));
-        (loaded.mesh, sv, None)
+        (loaded.mesh, sv, None, None)
     } else if mode == RenderMode::FlowVelocity {
         let bundle = multiphysics::run_thermal_and_cfd(&loaded.doc, &loaded.mesh, &effective);
         let sv = Some(Arc::new(bundle.cfd.velocity_field.vertex_stress_01.clone()));
-        (loaded.mesh, sv, None)
+        (loaded.mesh, sv, None, None)
     } else if mode == RenderMode::ModalMode {
         let rep = multiphysics::run_modal(&loaded.doc, &loaded.mesh);
         let sv = Some(Arc::new(rep.mode_field.vertex_stress_01.clone()));
-        (loaded.mesh, sv, None)
+        (loaded.mesh, sv, None, None)
     } else if mode == RenderMode::FeaStress {
         let fea_cfg = FeaConfig {
             material: FilamentKind::from_material_str(&loaded.doc.material),
@@ -886,13 +1016,13 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         let res = parts_sim::solve_h8_mesh_fea(&loaded.doc, &loaded.mesh, &fea_cfg);
         let sv = Some(Arc::new(res.stress_field.vertex_stress_01.clone()));
         let meta = Some(fea_summary_json(&res));
-        (loaded.mesh, sv, meta)
+        (loaded.mesh, sv, None, meta)
     } else if changes && !overrides.is_empty() {
         let base = load_model_at(&file, &BTreeMap::new(), latch_deg).map_err(err_json)?;
         let report = parts_geom::compute_spatial_diff(&loaded.mesh, &base.mesh);
-        (report.diff_mesh, None, None)
+        (report.diff_mesh, None, None, None)
     } else {
-        (loaded.mesh, None, None)
+        (loaded.mesh, None, None, None)
     };
 
     let pal = theme.resolve();
@@ -910,6 +1040,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         edge_color: edge,
         accent_color: accent,
         stress_values,
+        cam_preview,
         ..HeadlessRenderOpts::default()
     };
 
@@ -932,6 +1063,7 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::FlowVelocity => "flow",
         RenderMode::ModalMode => "modal",
         RenderMode::TopoDensity => "topo",
+        RenderMode::CamStock => "cam",
     };
 
     Ok(json!({
@@ -1791,6 +1923,231 @@ fn call_parts_drawing(args: &Map<String, Value>) -> Result<Value, Value> {
     }))
 }
 
+fn call_parts_cam(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let post_opt = optional_str(args, "post")?;
+    let step_opt = optional_f32(args, "step")?.map(|v| v.clamp(0.0, 1.0));
+    let out_opt = optional_str(args, "out")?;
+    let sheet_opt = optional_str(args, "setup_sheet")?;
+    let overrides = parse_params_map(args.get("params"))?;
+
+    let post_override = match post_opt.as_deref() {
+        Some(p) => Some(multiphysics::parse_cnc_post(p).map_err(err_json)?),
+        None => None,
+    };
+
+    let loaded = load_model(&file, &overrides).map_err(err_json)?;
+    let bundle = multiphysics::run_cam_suite(&loaded.doc, &loaded.mesh, post_override);
+    let prog = &bundle.program;
+    let ver = &prog.verification;
+    let phys = &bundle.milling_physics;
+
+    let step_snapshot = step_opt.map(|f| {
+        let g = parts_fab::simulate_dexel_stock(prog, f);
+        json!({
+            "step": f,
+            "removed_cm3": g.removed_volume_cm3(),
+            "rest_material_cm3": g.rest_material_volume_cm3(),
+            "max_gouge_mm": g.max_gouge_mm(),
+            "clamp_collisions": g.clamp_collision_count,
+        })
+    });
+
+    if let Some(ref p_str) = out_opt {
+        let p = PathBuf::from(p_str);
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| err_json(format!("failed to create {}: {e}", parent.display())))?;
+        }
+        parts_fab::write_cnc_gcode(&p, prog).map_err(err_json)?;
+    }
+    if let Some(ref s_str) = sheet_opt {
+        write_output_file(Path::new(s_str), prog.setup_sheet_md.as_bytes()).map_err(err_json)?;
+    }
+
+    let ops: Vec<Value> = prog
+        .operations
+        .iter()
+        .map(|op| {
+            json!({
+                "index": op.index,
+                "name": op.name,
+                "kind": format!("{:?}", op.kind),
+                "tool_number": op.tool.number,
+                "tool_name": op.tool.name,
+                "tool_diameter_mm": op.tool.diameter_mm,
+                "rpm": op.rpm,
+                "feed_mm_min": op.feed_mm_min,
+                "mrr_cm3_min": op.mrr_cm3_min,
+                "spindle_power_kw": op.spindle_power_kw,
+                "tool_deflection_um": op.tool_deflection_um,
+                "est_time_sec": op.est_time_sec,
+                "move_count": op.moves.len(),
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "file": file,
+        "title": prog.part_title,
+        "post": multiphysics::cam_post_label(prog.post),
+        "passed": bundle.passed,
+        "gouge_free": ver.gouge_free,
+        "max_gouge_mm": ver.max_gouge_mm,
+        "clamp_clear": ver.clamp_clear,
+        "clamp_collisions": ver.clamp_collisions,
+        "max_deflection_um": ver.max_deflection_um,
+        "peak_spindle_kw": ver.peak_spindle_kw,
+        "total_time_min": prog.total_time_min,
+        "total_removed_cm3": prog.total_removed_cm3,
+        "rest_material_cm3": prog.dexel.rest_material_volume_cm3(),
+        "operations": ops,
+        "diagnostics": ver.diagnostics,
+        "milling_physics": {
+            "analyzed_operation": bundle.analyzed_operation,
+            "chipload_mm": phys.chipload_mm,
+            "mrr_cm3_min": phys.mrr_cm3_min,
+            "tangential_force_n": phys.tangential_force_n,
+            "radial_force_n": phys.radial_force_n,
+            "spindle_power_kw": phys.spindle_power_kw,
+            "endmill_deflection_um": phys.endmill_deflection_um,
+            "thin_wall_deflection_um": phys.thin_wall_deflection_um,
+            "critical_ap_lim_mm": phys.critical_ap_lim_mm,
+            "chatter_margin": phys.chatter_margin,
+            "chatter_risk": phys.chatter_risk,
+            "recommended_rpm": phys.recommended_rpm,
+            "diagnostic": phys.diagnostic,
+        },
+        "step_snapshot": step_snapshot,
+        "gcode_lines": prog.gcode.lines().count(),
+        "out": out_opt,
+        "setup_sheet": sheet_opt,
+    }))
+}
+
+fn call_parts_solve(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let obj_str = optional_str(args, "objective")?.unwrap_or_else(|| "mass".into());
+    let max_evals = match args.get("max_evals") {
+        None | Some(Value::Null) => 80usize,
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| err_json("argument 'max_evals' must be a positive integer".into()))?
+            .clamp(4, 250) as usize,
+        Some(_) => return Err(err_json("argument 'max_evals' must be an integer".into())),
+    };
+    let write_back = optional_bool(args, "write")?.unwrap_or(false);
+
+    let objective = multiphysics::parse_solve_objective(&obj_str).map_err(err_json)?;
+    let loaded = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+    let report =
+        multiphysics::run_parametric_solve(&loaded.doc, objective, max_evals).map_err(err_json)?;
+
+    let mut written_path: Option<String> = None;
+    if write_back && report.converged {
+        let disk_path = loaded
+            .doc
+            .source_path
+            .clone()
+            .or_else(|| resolve_model_disk_path(&file))
+            .ok_or_else(|| err_json("write=true requires a writable .parts file on disk".into()))?;
+        let raw = std::fs::read_to_string(&disk_path)
+            .map_err(|e| err_json(format!("failed to read {}: {e}", disk_path.display())))?;
+        let updated = multiphysics::apply_solve_params_to_source(&raw, &report.best_param_map)
+            .map_err(err_json)?;
+        std::fs::write(&disk_path, updated.as_bytes())
+            .map_err(|e| err_json(format!("failed to write {}: {e}", disk_path.display())))?;
+        written_path = Some(disk_path.display().to_string());
+    }
+
+    Ok(json!({
+        "file": file,
+        "title": loaded.doc.title,
+        "objective": multiphysics::solve_objective_label(objective),
+        "written": written_path,
+        "converged": report.converged,
+        "mass_delta_pct": report.mass_delta_pct,
+        "sf_delta_pct": report.sf_delta_pct,
+        "constraints_fixed": report.constraints_fixed,
+        "evaluations_used": report.evaluations_used,
+        "best_param_map": report.best_param_map,
+        "initial": report.initial,
+        "best": report.best,
+        "pareto_frontier": report.pareto_frontier,
+        "summary": report.summary,
+    }))
+}
+
+fn call_parts_decompile(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let out_opt = optional_str(args, "out")?;
+    let opts = parts_lang::DecompileOptions {
+        title: optional_str(args, "title")?,
+        material: optional_str(args, "material")?,
+        printer: optional_str(args, "printer")?,
+        ..parts_lang::DecompileOptions::default()
+    };
+
+    let step_path = Path::new(&file);
+    let report = parts_lang::decompile_step_file(step_path, &opts).map_err(err_json)?;
+    let parsed = parts_lang::parse_parts(&report.source, None);
+    let verified_compile = parsed.is_ok();
+    let param_count = parsed.as_ref().map_or(0, |d| d.params.len());
+    let sz = report.bounds.size();
+
+    let step_features = parts_geom::load_external_cad(step_path)
+        .ok()
+        .map(|m| parts_geom::inspect_step_features(&m));
+    let bores = step_features.as_ref().map_or(0, |f| f.bores);
+    let bosses = step_features.as_ref().map_or(0, |f| f.bosses);
+    let pockets = step_features.as_ref().map_or(0, |f| f.pockets);
+
+    if let Some(ref out_s) = out_opt {
+        write_output_file(Path::new(out_s), report.source.as_bytes()).map_err(err_json)?;
+    }
+
+    Ok(json!({
+        "file": file,
+        "out": out_opt,
+        "verified_compile": verified_compile,
+        "envelope_mm": [sz.x, sz.y, sz.z],
+        "recognized_features": report.recognized_features,
+        "bores": bores,
+        "bosses": bosses,
+        "pockets": pockets,
+        "param_count": param_count,
+        "warnings": report.warnings,
+        "source": report.source,
+    }))
+}
+
+fn call_parts_board(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let min_creepage_mm = optional_f32(args, "min_creepage")?.unwrap_or(2.5).max(0.1);
+    let is_raw_pcb = Path::new(&file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb"));
+
+    let report = if is_raw_pcb {
+        multiphysics::inspect_boards_from_doc_or_pcb(&file, None, min_creepage_mm)
+            .map_err(err_json)?
+    } else {
+        let loaded = load_model(&file, &BTreeMap::new()).map_err(err_json)?;
+        let base_dir = loaded.doc.source_path.as_deref().and_then(Path::parent);
+        multiphysics::inspect_boards_from_doc_or_pcb(
+            &file,
+            Some((&loaded.doc, base_dir)),
+            min_creepage_mm,
+        )
+        .map_err(err_json)?
+    };
+
+    serde_json::to_value(&report).map_err(|e| err_json(e.to_string()))
+}
+
 // ============================================================================
 // Model Loading & JSON Argument Helpers
 // ============================================================================
@@ -1955,7 +2312,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 12 verbs
+        // tools/list returns exact 16 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -1976,7 +2333,11 @@ mod tests {
                 "parts_optimize",
                 "parts_multiphysics",
                 "parts_measure",
-                "parts_drawing"
+                "parts_drawing",
+                "parts_cam",
+                "parts_solve",
+                "parts_decompile",
+                "parts_board"
             ]
         );
     }

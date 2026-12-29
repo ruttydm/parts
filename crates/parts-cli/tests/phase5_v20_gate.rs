@@ -667,11 +667,11 @@ fn p5_8_mcp_ten_tools_and_skill_under_2000_tokens() {
         env!("CARGO_PKG_VERSION")
     );
 
-    // Exact 12 tools exposed
+    // Exact 16 tools exposed
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "parts_check",
@@ -686,6 +686,10 @@ fn p5_8_mcp_ten_tools_and_skill_under_2000_tokens() {
         "parts_multiphysics",
         "parts_measure",
         "parts_drawing",
+        "parts_cam",
+        "parts_solve",
+        "parts_decompile",
+        "parts_board",
     ] {
         assert!(names.contains(expected), "missing MCP tool `{expected}`");
     }

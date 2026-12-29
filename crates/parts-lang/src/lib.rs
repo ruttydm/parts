@@ -2,17 +2,30 @@
 
 pub mod ast;
 pub mod dag;
+pub mod decompile;
 pub mod eval;
 pub mod hardware;
+pub mod modules;
 pub mod partdown;
+pub mod stdlib;
 pub mod units;
 
-pub use ast::{
-    FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl,
+pub use ast::{FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl};
+pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode};
+pub use decompile::{
+    DecompileOptions, DecompileReport, decompile_step_features, decompile_step_file,
 };
-pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode, build_scene_incremental};
 pub use hardware::{HardwareSpec, all_hardware_specs, lookup_sku};
+pub use modules::{
+    BoardDecl, CamDecl, HardwarePackItem, HardwarePackManifest, LatticeDecl, ResolvedProject,
+    SketchConstraint, SketchDecl, SketchEntity, UseDecl, UseTarget, WireRouteDecl,
+    evaluate_doc_harness, evaluate_doc_sketches, load_doc_boards, parse_pack_toml,
+    resolve_project_imports,
+};
 pub use partdown::{is_partdown_source, parse_partdown2};
+pub use stdlib::{
+    StdHardwareCatalog, StdMatingFrame, StdPartSpec, list_std_parts, resolve_std_part,
+};
 pub use units::{Quantity, UnitDim, UnitEnv, closest_match, eval_expr, levenshtein};
 
 use parts_geom::SceneMesh;
@@ -22,7 +35,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelKind {
     BearingBlock,
     CableClip,
@@ -30,6 +43,7 @@ pub enum ModelKind {
     GearedLatch,
     ServoBracket,
     ActuatorPod,
+    #[default]
     Declarative,
     External(PathBuf),
 }
@@ -64,7 +78,7 @@ pub struct MustRule {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PartDoc {
     pub source_path: Option<PathBuf>,
     pub title: String,
@@ -95,6 +109,18 @@ pub struct PartDoc {
     pub sheet_decls: Vec<SheetDecl>,
     #[serde(default)]
     pub joints: Vec<JointDecl>,
+    #[serde(default)]
+    pub uses: Vec<UseDecl>,
+    #[serde(default)]
+    pub boards: Vec<BoardDecl>,
+    #[serde(default)]
+    pub wires: Vec<WireRouteDecl>,
+    #[serde(default)]
+    pub lattices: Vec<LatticeDecl>,
+    #[serde(default)]
+    pub sketches: Vec<SketchDecl>,
+    #[serde(default)]
+    pub cam_setup: Option<CamDecl>,
 }
 
 impl PartDoc {
@@ -357,7 +383,7 @@ pub fn sample_electronics_enclosure_source() -> &'static str {
     SAMPLE_ELECTRONICS_ENCLOSURE
 }
 
-/// Parse a `.parts` (0.1 / 1) or Partdown 2 (`.part`) source into a `PartDoc`.
+/// Parse a `.parts` (0.1 / 1 / 3) or Partdown 2 (`.part`) source into a `PartDoc`.
 /// Automatically delegates to `parse_partdown2` when `is_partdown_source(source, path)` is true.
 pub fn parse_parts(source: &str, path: Option<&Path>) -> Result<PartDoc, String> {
     if is_partdown_source(source, path) {
@@ -371,7 +397,7 @@ pub(crate) fn parse_parts_inner(
     path: Option<&Path>,
     allow_partdown: bool,
 ) -> Result<PartDoc, String> {
-    let prog = ast::parse_program(source, allow_partdown)?;
+    let (mut prog, v3) = modules::parse(source, allow_partdown, &BTreeMap::new())?;
 
     let title = prog.title.clone().unwrap_or_else(|| {
         path.and_then(|p| p.file_stem())
@@ -380,7 +406,11 @@ pub(crate) fn parse_parts_inner(
             .to_string()
     });
 
-    let model_kind = if !prog.parts.is_empty() || !prog.imports.is_empty() || prog.is_partdown {
+    let model_kind = if !prog.parts.is_empty()
+        || !prog.imports.is_empty()
+        || prog.is_partdown
+        || (v3.any() && prog.model_name.is_none())
+    {
         ModelKind::Declarative
     } else {
         match prog.model_name.as_deref().map(|s| s.to_ascii_lowercase()) {
@@ -470,6 +500,29 @@ pub(crate) fn parse_parts_inner(
         ModelKind::External(_) => {}
     }
 
+    // A standalone parse supplies BOM and face provenance without reading
+    // external module files. Project resolution refreshes these for overrides.
+    for u in &v3.uses {
+        if let UseTarget::Std(name) = &u.target {
+            let (solid, spec) = resolve_std_part(name, &u.overrides)
+                .map_err(|e| format!("line {}: {e}", u.line))?;
+            for face in solid.faces {
+                face_source_lines.insert(face.path.replacen(name, &u.alias, 1), u.line);
+            }
+            prog.bought.push(BoughtSku {
+                name: u.alias.clone(),
+                sku: spec.sku,
+                label: spec.name,
+                qty: 1,
+                unit_cost_eur: spec.unit_cost_eur,
+                line: u.line,
+            });
+        }
+    }
+    for b in &v3.boards {
+        modules::register_board_face_source_lines(&mut face_source_lines, &b.alias, b.line);
+    }
+
     let mut joints = prog.joints;
     if let Some(ref asm) = prog.assembly {
         joints.extend(asm.joints.clone());
@@ -501,6 +554,12 @@ pub(crate) fn parse_parts_inner(
         motors: prog.motors,
         sheet_decls,
         joints,
+        uses: v3.uses,
+        boards: v3.boards,
+        wires: v3.wires,
+        lattices: v3.lattices,
+        sketches: v3.sketches,
+        cam_setup: v3.cam_setup,
     })
 }
 
@@ -1173,7 +1232,88 @@ pub fn save_sidecar(model_path: &Path, sidecar: &SidecarView) -> Result<(), Stri
         .map_err(|e| format!("failed to write sidecar '{}': {e}", sp.display()))
 }
 
+/// Build with the current parameter values and zero joint displacement.
+pub fn build_scene(doc: &PartDoc) -> Result<SceneMesh, String> {
+    build_scene_for_doc(doc, &BTreeMap::new(), 0.)
+}
+
+pub fn build_scene_from_path(path: &Path) -> Result<SceneMesh, String> {
+    let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    build_scene(&parse_parts(&source, Some(path))?)
+}
+
+pub fn build_scene_incremental(
+    doc: &PartDoc,
+    overrides: &BTreeMap<String, f32>,
+    latch_deg: f32,
+    cache: &mut DagCache,
+) -> Result<(SceneMesh, DagStats), String> {
+    // External files can change without changing the importing source. Never
+    // reuse the v2 root hash for a v3 module tree.
+    if doc.uses.is_empty()
+        && doc.boards.is_empty()
+        && doc.wires.is_empty()
+        && doc.lattices.is_empty()
+        && doc.sketches.is_empty()
+        && doc.cam_setup.is_none()
+        && !doc.source.contains("part \"")
+    {
+        return dag::build_scene_incremental(doc, overrides, latch_deg, cache);
+    }
+    let start = std::time::Instant::now();
+    let mesh = build_scene_for_doc(doc, overrides, latch_deg)?;
+    Ok((
+        mesh,
+        DagStats {
+            total_nodes: 1,
+            cache_hits: 0,
+            cache_misses: 1,
+            rebuild_ms: start.elapsed().as_secs_f32() * 1000.,
+        },
+    ))
+}
+
 pub fn build_scene_for_doc(
+    doc: &PartDoc,
+    overrides: &BTreeMap<String, f32>,
+    latch_deg: f32,
+) -> Result<SceneMesh, String> {
+    if doc.uses.is_empty() {
+        let base_mesh = build_local_scene(doc, overrides, latch_deg)?;
+        if doc.boards.is_empty() && doc.lattices.is_empty() && doc.wires.is_empty() {
+            return Ok(base_mesh);
+        }
+        let eff_doc = if !overrides.is_empty() && !doc.source.is_empty() {
+            let mut merged = doc.current_params();
+            for (k, v) in overrides {
+                merged.insert(k.clone(), *v);
+            }
+            let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
+            let mut cloned = doc.clone();
+            if let Ok((_, decls)) = modules::parse(&doc.source, is_pd, &merged) {
+                cloned.boards = decls.boards;
+                cloned.wires = decls.wires;
+                cloned.lattices = decls.lattices;
+                cloned.sketches = decls.sketches;
+                cloned.cam_setup = decls.cam_setup;
+            }
+            std::borrow::Cow::Owned(cloned)
+        } else {
+            std::borrow::Cow::Borrowed(doc)
+        };
+        let base_dir = eff_doc.source_path.as_deref().and_then(Path::parent);
+        return Ok(modules::augment_scene_with_v3_decls(
+            &eff_doc, base_dir, base_mesh,
+        ));
+    }
+    let path = doc
+        .source_path
+        .as_deref()
+        .unwrap_or(Path::new("untitled.parts"));
+    Ok(modules::resolve(path, doc, overrides, latch_deg)?.mesh)
+}
+
+fn build_local_scene(
     doc: &PartDoc,
     overrides: &BTreeMap<String, f32>,
     latch_deg: f32,
@@ -1210,7 +1350,7 @@ pub fn build_scene_for_doc(
         }
         ModelKind::Declarative => {
             let is_pd = is_partdown_source(&doc.source, doc.source_path.as_deref());
-            let prog = ast::parse_program(&doc.source, is_pd)?;
+            let (prog, _) = modules::parse(&doc.source, is_pd, &merged)?;
             let mut evaluated = eval::eval_program(&prog, &merged, doc.source_path.as_deref())?;
             if latch_deg.abs() > 1e-4 && !doc.joints.is_empty() {
                 apply_declarative_joints(&mut evaluated.mesh, &doc.joints, latch_deg);

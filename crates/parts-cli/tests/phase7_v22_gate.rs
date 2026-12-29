@@ -838,9 +838,9 @@ fn p7_6_mcp_12_tools_measure_drawing_and_skill_token_budget() {
         .collect();
     assert_eq!(lines.len(), 6, "expected 6 JSON-RPC responses (notification skipped)");
 
-    // 6a. Exact 12 MCP tools
+    // 6a. Exact 16 MCP tools
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12, "expected 12 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 16, "expected 16 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"parts_measure"));
     assert!(names.contains(&"parts_drawing"));
@@ -888,15 +888,16 @@ fn p7_6_mcp_12_tools_measure_drawing_and_skill_token_budget() {
     );
     assert_eq!(skill_body["within_budget"], true);
 
-    // 6g. `parts --version` reports 2.2.0
+    // 6g. `parts --version` reports workspace version
     let ver_out = Command::new(parts_bin())
         .arg("--version")
         .output()
         .expect("run parts --version");
     assert!(ver_out.status.success());
     assert!(
-        String::from_utf8_lossy(&ver_out.stdout).contains("2.2.0"),
-        "expected version 2.2.0, got {}",
+        String::from_utf8_lossy(&ver_out.stdout).contains(env!("CARGO_PKG_VERSION")),
+        "expected version {}, got {}",
+        env!("CARGO_PKG_VERSION"),
         String::from_utf8_lossy(&ver_out.stdout)
     );
 

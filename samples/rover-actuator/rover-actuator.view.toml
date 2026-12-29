@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.58
+pitch = 0.72
+distance = 222.0
+
+[[pins]]
+id = "pin-1"
+face = "cnc_housing.bearing_bore"
+author = "Mechanical review"
+text = "Gauge the 22.015 mm seat after clamping. Check the measured diametral gap against the 608 outer race before fitting the carrier."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "pcb.usb_c"
+author = "Electronics review"
+text = "Insert a USB-C plug from the front (-Y). Check the full 18 mm overmould envelope with the cover installed."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "wire.power_bus.sheath"
+author = "Harness review"
+text = "Check that the 16 AWG lead keeps a 12 mm bend radius at J2 and stays clear of the moving rail carriage."
+resolved = false

@@ -3,32 +3,45 @@
 //! Shared v2.0 multi-physics orchestration bridging `parts-lang`, `parts-sim`,
 //! `parts-proof`, `parts-fab`, and `parts-view` for CLI, MCP, and desktop `AppState`.
 
-use parts_fab::{ExportedRoadKind, SliceOptions, WarpDisplacementSample, extract_toolpath_field};
-use parts_geom::{Aabb, PartKind, SceneMesh, StressField, StressZone, Vec3};
-use parts_lang::{ModelKind, PartDoc};
+use parts_fab::{
+    CamMoveKind, CamOpKind, CamOptions, CamProgram, CncPostProcessor, ExportedRoadKind,
+    SeamStyle, SliceOptions, StockSpec, WarpDisplacementSample, extract_toolpath_field,
+    plan_cnc_cam,
+};
+use parts_geom::{
+    Aabb, CreepageReport, HarnessReport, PartKind, PortCutoutEnvelope, SceneMesh, StressField,
+    StressZone, ThermalSourceSite, Vec3, check_pcb_creepage, parse_kicad_pcb,
+};
+use parts_lang::{ModelKind, PartDoc, load_doc_boards};
 use parts_proof::{
-    BoreOrientation, CalibrationProfile, MonteCarloReport, run_monte_carlo_stackup,
-    stack_from_calibrated_fit, stack_from_iso286,
+    BoreOrientation, CalibrationProfile, DiagnosticCode, MonteCarloReport, Severity,
+    run_monte_carlo_stackup, stack_from_calibrated_fit, stack_from_iso286,
 };
 use parts_sim::{
     BedSurfaceKind, BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, ChtConfig, ChtReport,
-    CoolingFan, CylinderMagnet, DropSurface, DropTestReport, DropTestSpec, FilamentKind,
-    HeatSource, HyperelasticModel, LbmDuctReport, LbmDuctSpec, LivingHingeReport, LivingHingeSpec,
-    MagnetGrade, MagnetPullReport, MetricFastenerSize, ModalVibrationReport, ModelGradientReport,
-    NonlinearSnapReport, NonlinearSnapSpec, PlasticMaterial, PrintOrientation, RoadVoxelKind,
+    ConstraintMargin, CoolingFan, CylinderMagnet, DesignEvaluation, DropSurface, DropTestReport,
+    DropTestSpec, FilamentKind, HeatSource, HyperelasticModel, LbmDuctReport,
+    LbmDuctSpec, LivingHingeReport, LivingHingeSpec, MagnetGrade, MagnetPullReport,
+    MetricFastenerSize, MillingCutSpec, MillingPhysicsReport, ModalVibrationReport,
+    ModelGradientReport, NonlinearSnapReport, NonlinearSnapSpec, ParamBound, PlasticMaterial,
+    PrintOrientation, RoadVoxelKind, SimInputs, SolveConfig, SolveObjective, SolveReport,
     ThermalMaterial, ThermalPolymerKind, ToolpathFeaConfig, ToolpathFeaResult, ToolpathField,
-    ToolpathRoadSample, WarpConfig, WarpReport, compute_model_gradients,
-    hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n, simulate_drop_test,
-    simulate_print_warpage, solve_bolted_flange_contact, solve_column_buckling_loaded,
-    solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd_on_mesh, solve_mesh_modal_vibration,
-    solve_nonlinear_snap_fit, solve_toolpath_exact_fea, solve_tpu_living_hinge,
+    ToolpathRoadSample, WarpConfig, WarpReport, WorkpieceAlloy, analyze_milling_cut,
+    compute_model_gradients, hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n,
+    simulate_drop_test, simulate_print_warpage, solve_bolted_flange_contact,
+    solve_column_buckling_loaded, solve_conjugate_heat_transfer_on_mesh,
+    solve_lbm_duct_cfd_on_mesh, solve_mesh_modal_vibration, solve_nonlinear_snap_fit,
+    solve_parametric_design, solve_toolpath_exact_fea, solve_tpu_living_hinge,
 };
 use parts_view::{
-    ComputeBackend, GpuPhysicsCompute, LbmGpuConfig, THERMAL_MASK_AIR, THERMAL_MASK_FIXED_TEMP,
-    THERMAL_MASK_SOLID, ThermalGpuConfig,
+    CamPreviewOverlay, ComputeBackend, GpuPhysicsCompute, LbmGpuConfig, THERMAL_MASK_AIR,
+    THERMAL_MASK_FIXED_TEMP, THERMAL_MASK_SOLID, ThermalGpuConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
+use std::fmt::Write as _;
+use std::path::Path;
 
 /// Combined GPU-compute + FVM Conjugate Heat Transfer + D3Q19 LBM CFD output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,10 +160,12 @@ fn extract_must_pull_limit(doc: &PartDoc, fallback: f64) -> f64 {
     fallback
 }
 
-/// Returns `true` iff `doc` explicitly declares at least one `heat` source (or is the flagship
-/// forced-air `ActuatorPod` model), preventing interactive views from fabricating a fake heatmap.
+/// Returns `true` iff `doc` explicitly declares at least one `heat` source, an ECAD `board`
+/// with thermal ICs / power dissipation, or is the flagship forced-air `ActuatorPod` model.
 pub fn doc_has_thermal_source(doc: &PartDoc) -> bool {
-    !doc.heat_sources.is_empty() || matches!(doc.model_kind, ModelKind::ActuatorPod)
+    !doc.heat_sources.is_empty()
+        || !doc.boards.is_empty()
+        || matches!(doc.model_kind, ModelKind::ActuatorPod)
 }
 
 /// Build a physically consistent [`ChtConfig`] from `.parts` multi-physics declarations and params.
@@ -170,6 +185,21 @@ pub fn build_cht_config_with_power(
     override_heat_w: Option<f64>,
 ) -> ChtConfig {
     let sz = mesh.bounds.size();
+    let loaded_boards = if !doc.boards.is_empty() {
+        load_doc_boards(doc, None)
+    } else {
+        Vec::new()
+    };
+    let board_thermal_sites: Vec<(String, ThermalSourceSite)> = loaded_boards
+        .iter()
+        .flat_map(|(alias, b, _)| {
+            b.thermal_sources
+                .iter()
+                .cloned()
+                .map(move |ts| (alias.clone(), ts))
+        })
+        .collect();
+
     let power_w = override_heat_w
         .filter(|w| w.is_finite() && *w > 0.0)
         .unwrap_or_else(|| {
@@ -179,23 +209,51 @@ pub fn build_cht_config_with_power(
                     .map(|h| f64::from(h.power_w.max(0.0)))
                     .sum::<f64>()
                     .max(0.1)
+            } else if !board_thermal_sites.is_empty() {
+                let site_sum: f64 = board_thermal_sites
+                    .iter()
+                    .map(|(_, ts)| f64::from(ts.power_watts.max(0.0)))
+                    .sum();
+                let decl_sum: f64 = doc
+                    .boards
+                    .iter()
+                    .map(|b| f64::from(b.heat_w.max(0.0)))
+                    .sum();
+                site_sum.max(decl_sum).max(0.5)
+            } else if !doc.boards.is_empty() {
+                doc.boards
+                    .iter()
+                    .map(|b| f64::from(b.heat_w.max(0.0)))
+                    .sum::<f64>()
+                    .max(1.0)
             } else if matches!(doc.model_kind, ModelKind::ActuatorPod) {
                 15.0
             } else {
                 10.0
             }
         });
-    let heat_face = doc
-        .heat_sources
-        .first()
-        .map(|h| h.target_face.clone())
-        .unwrap_or_else(|| "pcb_soc.die".into());
+
+    let (heat_face, heat_area_mm2) = if let Some(h) = doc.heat_sources.first() {
+        (h.target_face.clone(), 225.0)
+    } else if let Some((alias, ts)) = board_thermal_sites
+        .iter()
+        .max_by(|a, b| a.1.power_watts.total_cmp(&b.1.power_watts))
+    {
+        (
+            format!("{alias}.{}", ts.refdes.to_ascii_lowercase()),
+            f64::from(ts.footprint_area_mm2.max(25.0)),
+        )
+    } else if let Some(b) = doc.boards.first() {
+        (format!("{}.soc", b.alias), 225.0)
+    } else {
+        ("pcb_soc.die".into(), 225.0)
+    };
 
     let decl_cfm = doc
         .fans
         .first()
         .map(|f| f64::from(f.flow_cfm))
-        .unwrap_or(6.5);
+        .unwrap_or(if !doc.boards.is_empty() { 4.0 } else { 6.5 });
     let flow_cfm = param_f64(doc, params, "fan_cfm", decl_cfm).clamp(0.0, 24.0);
     let fan_name = doc
         .fans
@@ -203,16 +261,40 @@ pub fn build_cht_config_with_power(
         .map(|f| f.spec.clone())
         .unwrap_or_else(|| "4010-axial".into());
 
-    let wall_mm = param_f64(doc, params, "wall", 3.2).clamp(1.2, 8.0);
-    let fin_count = param_f64(doc, params, "fin_count", 6.0)
-        .round()
-        .clamp(3.0, 14.0) as usize;
-    let fin_height_mm = param_f64(doc, params, "fin_height", 14.0).clamp(6.0, 22.0);
+    let wall_mm = param_f64(
+        doc,
+        params,
+        "wall",
+        param_f64(doc, params, "housing_wall", 3.2),
+    )
+    .clamp(1.2, 8.0);
+    let fin_count = param_f64(
+        doc,
+        params,
+        "fin_count",
+        if mesh.parts.iter().any(|p| p.name.contains("fin")) {
+            12.0
+        } else {
+            6.0
+        },
+    )
+    .round()
+    .clamp(3.0, 14.0) as usize;
+    let fin_height_mm = param_f64(
+        doc,
+        params,
+        "fin_height",
+        param_f64(doc, params, "fin_h", 14.0),
+    )
+    .clamp(4.0, 22.0);
     let max_soc_c = extract_must_temp_limit(doc, "die", extract_must_temp_limit(doc, "soc", 75.0));
     let max_wall_c = extract_must_temp_limit(doc, "wall", 60.0);
 
     let has_heatsink = matches!(doc.model_kind, ModelKind::ActuatorPod)
-        || mesh.parts.iter().any(|p| p.name.contains("heatsink"));
+        || mesh
+            .parts
+            .iter()
+            .any(|p| p.name.contains("heatsink") || p.name.contains("fin"));
 
     ChtConfig {
         enclosure_length_mm: f64::from(sz.x.max(40.0)),
@@ -232,7 +314,7 @@ pub fn build_cht_config_with_power(
         heat_source: HeatSource {
             name: heat_face,
             power_w,
-            area_mm2: 225.0,
+            area_mm2: heat_area_mm2,
             max_junction_c: max_soc_c,
             r_jc_k_per_w: 0.55,
         },
@@ -569,8 +651,8 @@ pub fn run_montecarlo(
     run_monte_carlo_stackup(&spec)
 }
 
-/// Slice via `parts-fab`, extract exact road & seam deposition field, convert into
-/// `parts_sim::ToolpathField`, and execute toolpath-exact anisotropic H8 FEA.
+/// Slice via `parts-fab` using default options, extract exact road & seam deposition field,
+/// convert into `parts_sim::ToolpathField`, and execute toolpath-exact anisotropic H8 FEA.
 pub fn run_toolpath_exact_fea(
     doc: &PartDoc,
     mesh: &SceneMesh,
@@ -579,8 +661,63 @@ pub fn run_toolpath_exact_fea(
     let mut slice_opts = SliceOptions::for_doc(doc);
     slice_opts.supports = false;
     slice_opts.infill_density = 0.25;
+    run_toolpath_exact_fea_with_options(doc, mesh, load_n, &slice_opts)
+}
+
+/// Slice via `parts-fab` respecting the active Build It [`SliceOptions`] (`seam_style`,
+/// `infill_pattern`, `support_style`, `supports`, `wall_loops`, `infill_density`), then run
+/// toolpath-exact seam-aware anisotropic H8 FEA. Switching `Aligned` → `Scarf` upgrades seam
+/// road voxels to `RoadVoxelKind::ScarfSeam`, visibly improving Seam SF.
+pub fn run_toolpath_exact_fea_with_options(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    load_n: f32,
+    base_opts: &SliceOptions,
+) -> ToolpathExactBundle {
+    let mut slice_opts = base_opts.clone();
+    slice_opts.infill_density = slice_opts.infill_density.clamp(0.15, 1.0);
     let build = parts_fab::slice_model(doc, mesh, &slice_opts);
     let exported = extract_toolpath_field(&build);
+
+    // Map sliced build-plate coordinates back into model-space coordinates so every deposited
+    // perimeter, infill road, bridge, aligned seam, and scarf seam aligns with the H8 mesh voxels.
+    let mut part_bounds = Aabb::EMPTY;
+    for p in &mesh.parts {
+        if matches!(p.kind, PartKind::Printed) && p.bounds.is_valid() {
+            part_bounds.include_aabb(p.bounds);
+        }
+    }
+    if !part_bounds.is_valid() {
+        part_bounds = mesh.bounds;
+    }
+    let (shift_x, shift_y, shift_z) = if let Some(pl) = build
+        .plates
+        .first()
+        .filter(|pl| pl.placements.len() == 1)
+        .and_then(|pl| pl.placements.first())
+    {
+        let p_min_z = mesh
+            .parts
+            .iter()
+            .find(|p| p.part_id == pl.part_id)
+            .map(|p| p.bounds.min.z)
+            .unwrap_or(part_bounds.min.z);
+        (-pl.offset_xy[0], -pl.offset_xy[1], p_min_z)
+    } else if !exported.segments.is_empty() {
+        let mut rmin = [f32::INFINITY; 3];
+        let mut rmax = [f32::NEG_INFINITY; 3];
+        for seg in &exported.segments {
+            for k in 0..3 {
+                rmin[k] = rmin[k].min(seg.center[k]);
+                rmax[k] = rmax[k].max(seg.center[k]);
+            }
+        }
+        let rc = [0.5 * (rmin[0] + rmax[0]), 0.5 * (rmin[1] + rmax[1])];
+        let pc = part_bounds.center();
+        (pc.x - rc[0], pc.y - rc[1], part_bounds.min.z - rmin[2])
+    } else {
+        (0.0, 0.0, 0.0)
+    };
 
     // Subsample if huge to keep voxel-to-road assignment fast while preserving every road class
     let stride = (exported.segments.len() / 6_000).max(1);
@@ -603,7 +740,11 @@ pub fn run_toolpath_exact_fea(
             ExportedRoadKind::ScarfSeam => RoadVoxelKind::ScarfSeam,
         };
         roads.push(ToolpathRoadSample {
-            center: seg.center,
+            center: [
+                seg.center[0] + shift_x,
+                seg.center[1] + shift_y,
+                seg.center[2] + shift_z,
+            ],
             tangent_xy: seg.tangent_xy,
             kind,
             infill_density: if kind == RoadVoxelKind::Infill {
@@ -611,17 +752,24 @@ pub fn run_toolpath_exact_fea(
             } else {
                 1.0
             },
-            layer_z: seg.z_mm,
+            layer_z: seg.z_mm + shift_z,
         });
     }
 
-    let seam_points: Vec<[f32; 3]> = exported.seams.iter().map(|s| s.pos).collect();
-    let sim_field = ToolpathField {
+    let seam_points: Vec<[f32; 3]> = exported
+        .seams
+        .iter()
+        .map(|s| [s.pos[0] + shift_x, s.pos[1] + shift_y, s.pos[2] + shift_z])
+        .collect();
+    let mut sim_field = ToolpathField {
         roads,
         seam_points,
         layer_height_mm: exported.layer_height_mm.max(0.1),
         nozzle_mm: doc.nozzle_mm.max(0.2),
     };
+    if slice_opts.seam_style == SeamStyle::Scarf {
+        sim_field = sim_field.with_scarf_seams();
+    }
 
     let cfg = ToolpathFeaConfig {
         material: FilamentKind::from_material_str(&doc.material),
@@ -995,4 +1143,951 @@ pub fn project_topo_density_to_field(
         peak_mpa: report.achieved_vol_frac as f32,
         zones,
     }
+}
+
+
+// ============================================================================
+// v3.0.0 Orchestration: CNC CAM + Milling Physics, Parametric Solve, ECAD & Harness
+// ============================================================================
+
+/// Parse a CNC post-processor identifier (`grbl`, `linuxcnc`, `haas`, `fanuc`).
+pub fn parse_cnc_post(raw: &str) -> Result<CncPostProcessor, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "grbl" => Ok(CncPostProcessor::Grbl),
+        "linuxcnc" | "linux-cnc" | "emc" => Ok(CncPostProcessor::LinuxCnc),
+        "haas" | "haasngc" | "haas-ngc" | "ngc" => Ok(CncPostProcessor::HaasNgc),
+        "fanuc" => Ok(CncPostProcessor::Fanuc),
+        other => Err(format!(
+            "unknown CNC post-processor '{other}' (expected grbl|linuxcnc|haas|fanuc)"
+        )),
+    }
+}
+
+/// Canonical short label for a [`CncPostProcessor`].
+pub fn cam_post_label(post: CncPostProcessor) -> &'static str {
+    match post {
+        CncPostProcessor::Grbl => "grbl",
+        CncPostProcessor::LinuxCnc => "linuxcnc",
+        CncPostProcessor::HaasNgc => "haas",
+        CncPostProcessor::Fanuc => "fanuc",
+    }
+}
+
+/// Human-friendly display label for a [`CncPostProcessor`].
+pub fn cam_post_display(post: CncPostProcessor) -> &'static str {
+    match post {
+        CncPostProcessor::Grbl => "GRBL",
+        CncPostProcessor::LinuxCnc => "LinuxCNC",
+        CncPostProcessor::HaasNgc => "Haas",
+        CncPostProcessor::Fanuc => "Fanuc",
+    }
+}
+
+/// Returns `true` when `doc` declares a `cam { ... }` block or `mesh` contains CNC metal parts.
+pub fn doc_has_cam_or_cnc(doc: &PartDoc, mesh: &SceneMesh) -> bool {
+    if doc.cam_setup.is_some() || matches!(doc.model_kind, ModelKind::ServoBracket) {
+        return true;
+    }
+    mesh.parts.iter().any(|p| {
+        if !matches!(p.kind, PartKind::Printed) {
+            return false;
+        }
+        let name = format!("{} {}", p.name, p.label).to_ascii_lowercase();
+        let mat = p.material.to_ascii_lowercase();
+        name.contains("cnc")
+            || (!mat.contains("sheet")
+                && !mat.contains("5052")
+                && ["6061", "7075", "alumin", "steel", "brass", "titanium"]
+                    .iter()
+                    .any(|m| mat.contains(m)))
+    })
+}
+
+/// Infer [`WorkpieceAlloy`] from a material description string.
+pub fn alloy_from_material(mat: &str) -> WorkpieceAlloy {
+    let up = mat.to_ascii_uppercase();
+    if up.contains("7075") {
+        WorkpieceAlloy::Aluminum7075T6
+    } else if up.contains("304") || up.contains("316") || up.contains("STAINLESS") {
+        WorkpieceAlloy::Stainless304
+    } else if up.contains("1018") || up.contains("STEEL") {
+        WorkpieceAlloy::MildSteel1018
+    } else if up.contains("BRASS") || up.contains("360") {
+        WorkpieceAlloy::Brass360
+    } else if up.contains("DELRIN") || up.contains("POM") || up.contains("ACETAL") {
+        WorkpieceAlloy::DelrinPom
+    } else {
+        WorkpieceAlloy::Aluminum6061T6
+    }
+}
+
+/// Build physically realistic [`CamOptions`] from `doc.cam_setup` and optional CLI/UI post override.
+///
+/// When `vise_jaw > 0 mm` is specified, automatically provisions a bottom machining carrier
+/// (`margin_bottom_mm >= vise_jaw + 2.0 mm`) so outer-contour cuts to `Z = part_min_z` remain
+/// strictly clear of the vise jaws (`clamp_clear == true`).
+pub fn cam_options_for_doc(doc: &PartDoc, post_override: Option<CncPostProcessor>) -> CamOptions {
+    let mut opts = CamOptions::default();
+    if let Some(ref cam) = doc.cam_setup {
+        if let Ok(parsed) = parse_cnc_post(&cam.post) {
+            opts.post = parsed;
+        }
+        let xy = cam.stock_margin_mm.max(2.0);
+        let jaw = cam.vise_jaw_mm.max(0.0);
+        opts.stock = StockSpec {
+            margin_xy_mm: xy,
+            margin_top_mm: cam.stock_margin_mm.clamp(1.0, 4.0),
+            margin_bottom_mm: if jaw > 0.0 { jaw + 2.0 } else { 0.0 },
+            vise_jaw_height_mm: jaw,
+            material: if doc.material.trim().is_empty() {
+                "6061-T6 Aluminum".into()
+            } else {
+                doc.material.clone()
+            },
+        };
+    } else {
+        let up = doc.material.to_ascii_uppercase();
+        if up.contains("6061")
+            || up.contains("7075")
+            || up.contains("ALUM")
+            || up.contains("STEEL")
+            || up.contains("BRASS")
+            || up.contains("DELRIN")
+        {
+            opts.stock.material = doc.material.clone();
+        }
+    }
+    if let Some(post) = post_override {
+        opts.post = post;
+    }
+    opts
+}
+
+/// Combined CNC CAM toolpath program + Altintas–Budak regenerative chatter & deflection report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CamSuiteBundle {
+    pub program: CamProgram,
+    pub milling_physics: MillingPhysicsReport,
+    pub analyzed_operation: String,
+    pub passed: bool,
+}
+
+/// Plan 3-axis / indexed CNC CAM via `parts-fab` and evaluate Kienzle cutting forces,
+/// endmill/thin-wall deflection, and Altintas–Budak chatter stability lobes via `parts-sim`.
+pub fn run_cam_suite(
+    doc: &PartDoc,
+    mesh: &SceneMesh,
+    post_override: Option<CncPostProcessor>,
+) -> CamSuiteBundle {
+    let opts = cam_options_for_doc(doc, post_override);
+    let program = plan_cnc_cam(doc, mesh, &opts);
+
+    // Pick the most demanding peripheral cut (AdaptivePocket, else ContourFinish, else first op)
+    let target_op = program
+        .operations
+        .iter()
+        .find(|op| op.kind == CamOpKind::AdaptivePocket)
+        .or_else(|| {
+            program
+                .operations
+                .iter()
+                .find(|op| op.kind == CamOpKind::ContourFinish)
+        })
+        .or_else(|| program.operations.first());
+
+    let alloy = alloy_from_material(&opts.stock.material);
+    let (analyzed_operation, cut_spec) = if let Some(op) = target_op {
+        let wall_t = doc
+            .params
+            .iter()
+            .find(|p| p.name == "wall" || p.name.contains("housing_wall"))
+            .map(|p| p.value.clamp(1.5, 12.0));
+        // Use actual pocket/machined wall cut depth (never the full billet + bottom vise carrier).
+        let part_z = (program.stock_bounds_max[2]
+            - program.stock_bounds_min[2]
+            - opts.stock.margin_bottom_mm
+            - opts.stock.margin_top_mm)
+            .clamp(3.0, 20.0);
+        let wall_h = wall_t.map(|_| (part_z * 0.6).clamp(3.0, 10.0));
+        let woc = (op.tool.diameter_mm * op.tool.woc_ratio).clamp(0.1, op.tool.diameter_mm * 0.95);
+        (
+            op.name.clone(),
+            MillingCutSpec {
+                alloy,
+                tool_dia_mm: op.tool.diameter_mm.max(1.0),
+                tool_stickout_mm: (op.tool.flute_length_mm * 1.15).max(op.tool.diameter_mm * 2.5),
+                flutes: op.tool.flutes.max(1),
+                rpm: op.rpm.max(1000),
+                feed_mm_min: op.feed_mm_min.max(50.0),
+                axial_doc_ap_mm: op.tool.doc_mm.max(0.25),
+                radial_woc_ae_mm: woc,
+                wall_thickness_mm: wall_t,
+                wall_height_mm: wall_h,
+                wall_length_mm: None,
+                natural_freq_hz: None,
+                damping_ratio: 0.03,
+            },
+        )
+    } else {
+        ("Default 6 mm rougher".to_string(), MillingCutSpec::default())
+    };
+
+    let milling_physics = analyze_milling_cut(&cut_spec);
+    let passed = !program.operations.is_empty()
+        && program.verification.gouge_free
+        && program.verification.clamp_clear;
+
+    CamSuiteBundle {
+        program,
+        milling_physics,
+        analyzed_operation,
+        passed,
+    }
+}
+
+/// Build a 3D [`CamPreviewOverlay`] from a [`CamProgram`] at simulation progress `0.0..=1.0`,
+/// combining colored dexel stock removal geometry with colored CNC rapid/cutting/helical toolpaths.
+pub fn build_cam_preview_overlay(program: &CamProgram, progress: f32) -> CamPreviewOverlay {
+    let frac = progress.clamp(0.0, 1.0);
+    let (positions, colors, indices) = program.dexel.to_mesh_preview(frac);
+
+    let total_moves: usize = program.operations.iter().map(|op| op.moves.len()).sum();
+    let max_moves = (frac * total_moves as f32).round() as usize;
+    let mut emitted = 0usize;
+    let mut segments: Vec<([f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+
+    for op in &program.operations {
+        if emitted >= max_moves {
+            break;
+        }
+        let op_cut_color = match op.kind {
+            CamOpKind::Facing => [0.42, 0.68, 0.94],
+            CamOpKind::AdaptivePocket => [0.16, 0.84, 0.92],
+            CamOpKind::ContourFinish => [0.22, 0.86, 0.54],
+            CamOpKind::HelicalBore => [0.98, 0.80, 0.24],
+            CamOpKind::PeckDrill => [0.95, 0.56, 0.20],
+            CamOpKind::EdgeChamfer => [0.76, 0.52, 0.96],
+        };
+        let is_dense_roughing = matches!(op.kind, CamOpKind::Facing | CamOpKind::AdaptivePocket);
+        for (move_idx, m) in op.moves.iter().enumerate() {
+            if emitted >= max_moves {
+                break;
+            }
+            emitted += 1;
+            // Keep the machined billet cavity clearly visible beneath completed dense roughing passes,
+            // while rendering the active cutting frontier + all finishing/bore/drill/chamfer passes at 100%.
+            let behind_frontier = max_moves.saturating_sub(emitted) > 160;
+            if is_dense_roughing && behind_frontier && move_idx % 12 != 0 {
+                continue;
+            }
+
+            let color = match m.kind {
+                CamMoveKind::Rapid => [0.24, 0.62, 0.66],
+                CamMoveKind::Plunge | CamMoveKind::PeckCycle => [0.96, 0.62, 0.18],
+                CamMoveKind::HelixCcw => [0.98, 0.82, 0.24],
+                CamMoveKind::CutLinear | CamMoveKind::CutArcCw | CamMoveKind::CutArcCcw => {
+                    op_cut_color
+                }
+            };
+
+            if let Some([i, j]) = m.arc_ij
+                && matches!(
+                    m.kind,
+                    CamMoveKind::CutArcCw | CamMoveKind::CutArcCcw | CamMoveKind::HelixCcw
+                )
+            {
+                let cx = m.from[0] + i;
+                let cy = m.from[1] + j;
+                let r = i.hypot(j);
+                if r > 1e-4 {
+                    let start = (-j).atan2(-i);
+                    let end = (m.to[1] - cy).atan2(m.to[0] - cx);
+                    let sign = if m.kind == CamMoveKind::CutArcCw {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
+                    let same_xy =
+                        (m.from[0] - m.to[0]).abs() < 1e-4 && (m.from[1] - m.to[1]).abs() < 1e-4;
+                    let sweep = if same_xy {
+                        sign * TAU
+                    } else {
+                        sign * ((end - start) * sign).rem_euclid(TAU)
+                    };
+                    let steps = ((sweep.abs() * r / 1.5).ceil() as usize).clamp(8, 32);
+                    let mut prev = m.from;
+                    for k in 1..=steps {
+                        let t = k as f32 / steps as f32;
+                        let (s, c) = (start + t * sweep).sin_cos();
+                        let next = if k == steps {
+                            m.to
+                        } else {
+                            [
+                                cx + r * c,
+                                cy + r * s,
+                                m.from[2] + t * (m.to[2] - m.from[2]),
+                            ]
+                        };
+                        segments.push((prev, next, color));
+                        prev = next;
+                    }
+                    continue;
+                }
+            }
+
+            let dx = m.to[0] - m.from[0];
+            let dy = m.to[1] - m.from[1];
+            let dz = m.to[2] - m.from[2];
+            if dx * dx + dy * dy + dz * dz > 1e-6 {
+                segments.push((m.from, m.to, color));
+            }
+        }
+    }
+
+    // Highlight any sampled gouge points as crisp red vertical markers in 3D
+    for &gp in &program.dexel.gouge_points {
+        segments.push((gp, [gp[0], gp[1], gp[2] + 3.0], [0.96, 0.16, 0.14]));
+    }
+
+    CamPreviewOverlay::from_slices(&positions, &colors, &indices, &segments)
+}
+
+// ============================================================================
+// v3.0.0 Autonomous Parametric Solve Bridge
+// ============================================================================
+
+/// Parse a CLI solve objective name (`mass`, `cost`, `sf`, `balanced`).
+pub fn parse_solve_objective(raw: &str) -> Result<SolveObjective, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mass" | "min-mass" | "minimize-mass" | "lightest" => Ok(SolveObjective::MinimizeMass),
+        "cost" | "min-cost" | "minimize-cost" | "cheapest" => Ok(SolveObjective::MinimizeCost),
+        "sf" | "safety" | "safety-factor" | "max-sf" | "strongest" => {
+            Ok(SolveObjective::MaximizeSafetyFactor)
+        }
+        "balanced" | "balance" | "pareto" => {
+            Ok(SolveObjective::BalancedMassAndSf { sf_weight: 8.0 })
+        }
+        other => Err(format!(
+            "unknown --objective '{other}' (expected mass|cost|sf|balanced)"
+        )),
+    }
+}
+
+/// Canonical short label for a [`SolveObjective`].
+pub fn solve_objective_label(obj: SolveObjective) -> &'static str {
+    match obj {
+        SolveObjective::MinimizeMass => "mass",
+        SolveObjective::MinimizeCost => "cost",
+        SolveObjective::MaximizeSafetyFactor => "sf",
+        SolveObjective::BalancedMassAndSf { .. } => "balanced",
+    }
+}
+
+fn extract_first_number(text: &str) -> Option<f32> {
+    let mut buf = String::new();
+    let mut started = false;
+    for ch in text.chars() {
+        if ((ch == '-' || ch == '+') && !started)
+            || ch.is_ascii_digit()
+            || (ch == '.' && started)
+        {
+            buf.push(ch);
+            started = true;
+        } else if started {
+            break;
+        }
+    }
+    if buf == "-" || buf == "+" || buf == "." {
+        return None;
+    }
+    buf.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn extract_hold_requirement(doc: &PartDoc) -> (f32, f32, bool) {
+    for r in &doc.must_rules {
+        let low = r.raw.to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("must hold ") {
+            let load = extract_first_number(rest).unwrap_or(35.0).max(1.0);
+            let sf = rest
+                .split_once("safety_factor:")
+                .or_else(|| rest.split_once("sf:"))
+                .and_then(|(_, rhs)| extract_first_number(rhs))
+                .unwrap_or(2.0)
+                .clamp(1.0, 10.0);
+            return (load, sf, true);
+        }
+    }
+    (35.0, 1.5, false)
+}
+
+fn extract_wall_requirement(doc: &PartDoc) -> Option<f32> {
+    for r in &doc.must_rules {
+        let low = r.raw.to_ascii_lowercase();
+        if low.contains("wall")
+            && let Some((_, rhs)) = low.split_once(">=")
+            && let Some(lim) = extract_first_number(rhs)
+        {
+            return Some(lim);
+        }
+    }
+    None
+}
+
+fn material_eur_per_gram(material: &str) -> f32 {
+    let up = material.to_ascii_uppercase();
+    if up.contains("6061") || up.contains("7075") || up.contains("ALUM") {
+        0.045
+    } else if up.contains("STEEL") || up.contains("304") {
+        0.055
+    } else if up.contains("PA12") || up.contains("CF") || up.contains("NYLON") {
+        0.095
+    } else if up.contains("ASA") || up.contains("ABS") {
+        0.032
+    } else {
+        0.028
+    }
+}
+
+/// Bridge the real `.parts` compiler (`build_scene_for_doc`), physical proofs (`parts-proof`),
+/// structural & multi-physics evaluators (`parts-sim`), and cost estimator into
+/// [`parts_sim::solve_parametric_design`].
+pub fn run_parametric_solve(
+    doc: &PartDoc,
+    objective: SolveObjective,
+    max_evals: usize,
+) -> Result<SolveReport, String> {
+    let mut bounds: Vec<ParamBound> = Vec::new();
+    for p in &doc.params {
+        let lo = p.min.min(p.value);
+        let hi = p.max.max(p.value);
+        if lo.is_finite() && hi.is_finite() && hi > lo + 1e-5 {
+            bounds.push(ParamBound {
+                name: p.name.clone(),
+                label: if p.label.is_empty() {
+                    p.name.clone()
+                } else {
+                    p.label.clone()
+                },
+                initial: p.value.clamp(lo, hi),
+                min: lo,
+                max: hi,
+                step: if p.step.is_finite() && p.step >= 0.0 {
+                    p.step
+                } else {
+                    0.0
+                },
+                unit: p.unit.clone(),
+            });
+        }
+    }
+    if bounds.is_empty() {
+        return Err(
+            "model has no bounded parameters (`param x = v in min..max`) to optimize".into(),
+        );
+    }
+
+    let cal = parts_proof::default_calibration();
+    let (load_n, req_sf, _has_hold_rule) = extract_hold_requirement(doc);
+    let req_wall_mm = extract_wall_requirement(doc);
+    let check_thermal = doc_has_thermal_source(doc)
+        && doc
+            .must_rules
+            .iter()
+            .any(|r| r.raw.to_ascii_lowercase().contains(" below "));
+    let max_temp_c = extract_must_temp_limit(doc, "die", extract_must_temp_limit(doc, "soc", 75.0)) as f32;
+    let check_modal = doc
+        .must_rules
+        .iter()
+        .any(|r| r.raw.to_ascii_lowercase().contains("resonate above"));
+    let min_modal_hz = extract_must_freq_limit(doc, 180.0) as f32;
+    let bought_cost: f32 = doc
+        .bought
+        .iter()
+        .map(|b| b.unit_cost_eur * b.qty as f32)
+        .sum();
+    let mat_rate = material_eur_per_gram(&doc.material);
+    let sim_inputs = SimInputs {
+        load_n,
+        latch_angle_deg: 0.0,
+        ..SimInputs::default()
+    };
+
+    // Determine fixed constraint schema from initial proof so every call returns the exact
+    // same `(code, name)` sequence as required by `solve_parametric_design`.
+    let init_params = doc.current_params();
+    let init_mesh = parts_lang::build_scene_for_doc(doc, &BTreeMap::new(), 0.0)?;
+    let init_proof = parts_proof::evaluate(doc, &init_mesh, &init_params, &cal);
+
+    let has_clash_check = init_proof
+        .checks
+        .iter()
+        .any(|c| c.code == DiagnosticCode::Clash);
+    let has_wall_check = req_wall_mm.is_some()
+        || init_proof
+            .checks
+            .iter()
+            .any(|c| c.code == DiagnosticCode::Wall);
+    let fit_titles: Vec<String> = init_proof
+        .checks
+        .iter()
+        .filter(|c| c.code == DiagnosticCode::Fit)
+        .map(|c| c.title.clone())
+        .collect();
+
+    let build_invalid_eval = |x: &[f32]| -> DesignEvaluation {
+        let mut constraints = vec![ConstraintMargin {
+            code: "#SOLID!".into(),
+            name: "Watertight solid".into(),
+            measured: 0.0,
+            limit: 1.0,
+            margin: -1.0,
+            passed: false,
+        }];
+        if has_clash_check {
+            constraints.push(ConstraintMargin {
+                code: "#CLASH!".into(),
+                name: "Assembly clearance".into(),
+                measured: -1.0,
+                limit: 0.0,
+                margin: -1.0,
+                passed: false,
+            });
+        }
+        if has_wall_check {
+            let lim = req_wall_mm.unwrap_or(1.6);
+            constraints.push(ConstraintMargin {
+                code: "#WALL!".into(),
+                name: "Minimum wall".into(),
+                measured: 0.0,
+                limit: lim,
+                margin: -lim,
+                passed: false,
+            });
+        }
+        for title in &fit_titles {
+            constraints.push(ConstraintMargin {
+                code: "#FIT!".into(),
+                name: title.clone(),
+                measured: -1.0,
+                limit: 0.0,
+                margin: -1.0,
+                passed: false,
+            });
+        }
+        constraints.push(ConstraintMargin {
+            code: "#STRESS!".into(),
+            name: "Structural safety factor".into(),
+            measured: 0.0,
+            limit: req_sf,
+            margin: -req_sf,
+            passed: false,
+        });
+        if check_thermal {
+            constraints.push(ConstraintMargin {
+                code: "#THERMAL!".into(),
+                name: "Peak temperature".into(),
+                measured: max_temp_c + 25.0,
+                limit: max_temp_c,
+                margin: -25.0,
+                passed: false,
+            });
+        }
+        if check_modal {
+            constraints.push(ConstraintMargin {
+                code: "#MODAL!".into(),
+                name: "Fundamental resonance".into(),
+                measured: 0.0,
+                limit: min_modal_hz,
+                margin: -min_modal_hz,
+                passed: false,
+            });
+        }
+        DesignEvaluation {
+            params: x.to_vec(),
+            mass_g: 1e6,
+            est_cost_eur: 1e5,
+            min_sf: 0.0,
+            peak_temp_c: None,
+            modal_f1_hz: None,
+            constraints,
+            all_passed: false,
+            violation_l2: 1e3,
+            gradients_obj: None,
+        }
+    };
+
+    let cfg = SolveConfig {
+        objective,
+        max_evaluations: max_evals.clamp(8, 250),
+        pareto_samples: 12,
+        tol_param: 1e-4,
+        use_adjoint_gradients: false,
+        seed: 5862,
+    };
+
+    let report = solve_parametric_design(&bounds, &cfg, |x| {
+        let mut overrides = BTreeMap::new();
+        let mut effective = doc.current_params();
+        for (b, &v) in bounds.iter().zip(x.iter()) {
+            overrides.insert(b.name.clone(), v);
+            effective.insert(b.name.clone(), v);
+        }
+
+        let Ok(mesh) = parts_lang::build_scene_for_doc(doc, &overrides, 0.0) else {
+            return build_invalid_eval(x);
+        };
+        if !mesh.bounds.is_valid() || mesh.vertices.is_empty() {
+            return build_invalid_eval(x);
+        }
+
+        let proof = parts_proof::evaluate(doc, &mesh, &effective, &cal);
+        let sim = parts_sim::simulate(doc, &mesh, &effective, &sim_inputs);
+        let mut min_sf = sim.safety_factor_xy.min(sim.safety_factor_z);
+        if !min_sf.is_finite() {
+            min_sf = 0.0;
+        }
+
+        let mut constraints = Vec::new();
+        let solid_ok = mesh.watertight
+            && !proof
+                .checks
+                .iter()
+                .any(|c| c.code == DiagnosticCode::Solid && c.severity == Severity::Fail);
+        constraints.push(ConstraintMargin {
+            code: "#SOLID!".into(),
+            name: "Watertight solid".into(),
+            measured: if solid_ok { 1.0 } else { 0.0 },
+            limit: 1.0,
+            margin: if solid_ok { 1.0 } else { -1.0 },
+            passed: solid_ok,
+        });
+
+        if has_clash_check {
+            let clash_items: Vec<_> = proof
+                .checks
+                .iter()
+                .filter(|c| c.code == DiagnosticCode::Clash)
+                .collect();
+            let clash_fail = clash_items.iter().any(|c| c.severity == Severity::Fail);
+            let measured = clash_items
+                .iter()
+                .filter_map(|c| extract_first_number(&c.measured))
+                .fold(f32::INFINITY, f32::min);
+            let (meas_val, margin) = if clash_fail {
+                let m = if measured.is_finite() {
+                    -measured.abs().max(0.05)
+                } else {
+                    -1.0
+                };
+                (m, m)
+            } else {
+                let m = if measured.is_finite() {
+                    measured.max(0.1)
+                } else {
+                    1.0
+                };
+                (m, m)
+            };
+            constraints.push(ConstraintMargin {
+                code: "#CLASH!".into(),
+                name: "Assembly clearance".into(),
+                measured: meas_val,
+                limit: 0.0,
+                margin,
+                passed: !clash_fail,
+            });
+        }
+
+        if has_wall_check {
+            let wall_chk = proof
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Wall);
+            let lim = req_wall_mm
+                .or_else(|| wall_chk.and_then(|c| extract_first_number(&c.limit)))
+                .unwrap_or(1.6);
+            let meas = wall_chk
+                .and_then(|c| extract_first_number(&c.measured))
+                .or_else(|| effective.get("wall").copied())
+                .unwrap_or(lim);
+            let pass = wall_chk.map_or(meas >= lim, |c| c.severity != Severity::Fail);
+            let margin = if pass {
+                (meas - lim).max(0.0)
+            } else {
+                (meas - lim).min(-0.05)
+            };
+            constraints.push(ConstraintMargin {
+                code: "#WALL!".into(),
+                name: "Minimum wall".into(),
+                measured: meas,
+                limit: lim,
+                margin,
+                passed: pass,
+            });
+        }
+
+        for title in &fit_titles {
+            let fit_chk = proof
+                .checks
+                .iter()
+                .find(|c| c.code == DiagnosticCode::Fit && c.title == *title);
+            let (meas, lim, margin, pass) = match fit_chk {
+                Some(c) => {
+                    let ok = c.severity != Severity::Fail;
+                    let m = extract_first_number(&c.measured).unwrap_or(if ok { 0.1 } else { -0.1 });
+                    let l = extract_first_number(&c.limit).unwrap_or(0.0);
+                    let mg = if ok { 0.1 } else { -0.15 - (m - l).abs() };
+                    (m, l, mg, ok)
+                }
+                None => (0.1, 0.0, 0.1, true),
+            };
+            constraints.push(ConstraintMargin {
+                code: "#FIT!".into(),
+                name: title.clone(),
+                measured: meas,
+                limit: lim,
+                margin,
+                passed: pass,
+            });
+        }
+
+        let stress_ok = min_sf >= req_sf;
+        constraints.push(ConstraintMargin {
+            code: "#STRESS!".into(),
+            name: "Structural safety factor".into(),
+            measured: min_sf,
+            limit: req_sf,
+            margin: min_sf - req_sf,
+            passed: stress_ok,
+        });
+
+        let peak_temp_c = if check_thermal {
+            let cht_cfg = build_cht_config(doc, &mesh, &effective);
+            let cht = solve_conjugate_heat_transfer_on_mesh(&cht_cfg, &mesh);
+            let peak = cht.max_soc_c as f32;
+            let ok = peak <= max_temp_c;
+            constraints.push(ConstraintMargin {
+                code: "#THERMAL!".into(),
+                name: "Peak temperature".into(),
+                measured: peak,
+                limit: max_temp_c,
+                margin: max_temp_c - peak,
+                passed: ok,
+            });
+            Some(peak)
+        } else {
+            None
+        };
+
+        let modal_f1_hz = if check_modal {
+            let modal = run_modal(doc, &mesh);
+            let f1 = modal.fundamental_hz as f32;
+            let ok = f1 >= min_modal_hz;
+            constraints.push(ConstraintMargin {
+                code: "#MODAL!".into(),
+                name: "Fundamental resonance".into(),
+                measured: f1,
+                limit: min_modal_hz,
+                margin: f1 - min_modal_hz,
+                passed: ok,
+            });
+            Some(f1)
+        } else {
+            None
+        };
+
+        let all_passed = constraints.iter().all(|c| c.passed);
+        let mass_g = mesh.total_mass_g.max(0.1);
+        let est_cost_eur = bought_cost + mass_g * mat_rate;
+
+        DesignEvaluation {
+            params: x.to_vec(),
+            mass_g,
+            est_cost_eur,
+            min_sf,
+            peak_temp_c,
+            modal_f1_hz,
+            constraints,
+            all_passed,
+            violation_l2: 0.0,
+            gradients_obj: None,
+        }
+    });
+
+    Ok(report)
+}
+
+/// Surgically rewrite winning solver parameters into a `.parts` source string while preserving
+/// comments, units, bounds, and formatting.
+pub fn apply_solve_params_to_source(
+    source: &str,
+    param_map: &[(String, f32)],
+) -> Result<String, String> {
+    let mut updated = source.to_string();
+    for (name, val) in param_map {
+        updated = parts_lang::rewrite_param_in_source(&updated, name, *val)?;
+    }
+    Ok(updated)
+}
+
+// ============================================================================
+// v3.0.0 ECAD Board Inspection & Wire Harness Cut-List Helpers
+// ============================================================================
+
+/// Summary of one inspected KiCad PCB (either standalone `.kicad_pcb` or from `board "..."`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardInspectionItem {
+    pub alias: String,
+    pub source: String,
+    pub version: String,
+    pub width_mm: f32,
+    pub height_mm: f32,
+    pub thickness_mm: f32,
+    pub mounting_hole_count: usize,
+    pub component_count: usize,
+    pub pad_count: usize,
+    pub ports: Vec<PortCutoutEnvelope>,
+    pub thermal_sources: Vec<ThermalSourceSite>,
+    pub creepage: CreepageReport,
+}
+
+/// Aggregate report for `parts board` and `parts_board`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoardInspectionReport {
+    pub file: String,
+    pub min_creepage_mm: f32,
+    pub boards: Vec<BoardInspectionItem>,
+    pub passed: bool,
+}
+
+/// Inspect either a standalone `.kicad_pcb` file or all `board "..."` declarations in a `.parts` file.
+pub fn inspect_boards_from_doc_or_pcb(
+    file: &str,
+    doc_and_dir: Option<(&PartDoc, Option<&Path>)>,
+    min_creepage_mm: f32,
+) -> Result<BoardInspectionReport, String> {
+    let path = Path::new(file);
+    let is_raw_pcb = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb"));
+
+    if is_raw_pcb {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let board = parse_kicad_pcb(&raw)?;
+        let creepage = check_pcb_creepage(&board, min_creepage_mm);
+        let passed = creepage.passed;
+        let item = BoardInspectionItem {
+            alias: path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("pcb")
+                .to_string(),
+            source: file.to_string(),
+            version: board.version,
+            width_mm: board.width_mm,
+            height_mm: board.height_mm,
+            thickness_mm: board.thickness_mm,
+            mounting_hole_count: board.mounting_holes.len(),
+            component_count: board.components.len(),
+            pad_count: board.pads.len(),
+            ports: board.ports,
+            thermal_sources: board.thermal_sources,
+            creepage,
+        };
+        return Ok(BoardInspectionReport {
+            file: file.to_string(),
+            min_creepage_mm,
+            boards: vec![item],
+            passed,
+        });
+    }
+
+    let Some((doc, base_dir)) = doc_and_dir else {
+        return Err(format!(
+            "cannot inspect boards from '{file}' without a parsed .parts document"
+        ));
+    };
+    if doc.boards.is_empty() {
+        return Err(format!("no `board \"...\"` declarations found in '{file}'"));
+    }
+
+    // Respect `must keep creepage above X mm` when stricter than default
+    let mut eff_min_creepage = min_creepage_mm;
+    for r in &doc.must_rules {
+        let low = r.raw.to_ascii_lowercase();
+        if low.contains("creepage")
+            && let Some((_, rhs)) = low.split_once("above ")
+            && let Some(v) = extract_first_number(rhs)
+        {
+            eff_min_creepage = eff_min_creepage.max(v);
+        }
+    }
+
+    let loaded = load_doc_boards(doc, base_dir);
+    let mut items = Vec::with_capacity(loaded.len());
+    for (idx, (alias, board, _origin)) in loaded.into_iter().enumerate() {
+        let src = doc
+            .boards
+            .get(idx)
+            .map(|b| b.path.display().to_string())
+            .unwrap_or_else(|| alias.clone());
+        let creepage = check_pcb_creepage(&board, eff_min_creepage);
+        items.push(BoardInspectionItem {
+            alias,
+            source: src,
+            version: board.version,
+            width_mm: board.width_mm,
+            height_mm: board.height_mm,
+            thickness_mm: board.thickness_mm,
+            mounting_hole_count: board.mounting_holes.len(),
+            component_count: board.components.len(),
+            pad_count: board.pads.len(),
+            ports: board.ports,
+            thermal_sources: board.thermal_sources,
+            creepage,
+        });
+    }
+
+    let passed = !items.is_empty() && items.iter().all(|b| b.creepage.passed);
+    Ok(BoardInspectionReport {
+        file: file.to_string(),
+        min_creepage_mm: eff_min_creepage,
+        boards: items,
+        passed,
+    })
+}
+
+/// Format a [`HarnessReport`] as a manufacturing wire cut-list CSV.
+pub fn harness_cut_list_csv(report: &HarnessReport) -> String {
+    let mut out = String::from(
+        "name,from,to,awg,outer_diameter_mm,cut_length_mm,min_bend_limit_mm,achieved_bend_mm,min_clearance_mm,mass_g,est_cost_eur,status\n",
+    );
+    for (w, row) in report.wires.iter().zip(report.bom.iter()) {
+        let status = if w.bend_ok && w.clearance_ok {
+            "PASS"
+        } else if !w.bend_ok {
+            "#BEND!"
+        } else {
+            "#CLASH!"
+        };
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{}",
+            row.name,
+            row.from_label,
+            row.to_label,
+            row.awg,
+            row.outer_diameter_mm,
+            row.cut_length_mm,
+            w.spec.min_bend_radius_mm,
+            w.min_achieved_bend_radius_mm,
+            w.min_obstacle_clearance_mm,
+            row.mass_g,
+            row.est_cost_eur,
+            status
+        );
+    }
+    out
 }

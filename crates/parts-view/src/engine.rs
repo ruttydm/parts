@@ -12,14 +12,15 @@ use crate::caliper::{CaliperMeasurement, CaliperOverlayLine};
 use crate::geometry::{
     CALIPER_VERTEX_FLOATS, CALIPER_VERTEX_STRIDE, GridUploadKey, LINE_VERTEX_FLOATS,
     LINE_VERTEX_STRIDE, MeshUploadKey, SOLID_VERTEX_STRIDE, TRIAD_VERTEX_FLOATS,
-    TRIAD_VERTEX_STRIDE, UniformParams, build_caliper_overlay_geometry, build_ground_grid,
-    build_triad_geometry, compute_section_plane, effective_bounds, grid_extent_for_bounds,
-    is_light_bg, pack_scene_geometry, pack_uniforms,
+    TRIAD_VERTEX_STRIDE, UniformParams, build_caliper_overlay_geometry,
+    build_cam_toolpath_overlay_geometry, build_ground_grid, build_triad_geometry,
+    compute_section_plane, effective_bounds, grid_extent_for_bounds, is_light_bg,
+    pack_cam_stock_geometry, pack_scene_geometry, pack_uniforms,
 };
 use crate::shaders::{
     BG_WGSL, CALIPER_OVERLAY_WGSL, LINE_WGSL, PAINT_WGSL, SOLID_WGSL, TRIAD_WGSL,
 };
-use crate::{HeadlessRenderOpts, OrbitCamera, RenderMode, ViewPreset};
+use crate::{CamPreviewOverlay, HeadlessRenderOpts, OrbitCamera, RenderMode, ViewPreset};
 
 /// Offscreen supersampled color (`Rgba8Unorm`) + depth (`Depth32Float`) targets.
 struct OffscreenTargets {
@@ -53,6 +54,8 @@ pub struct DrawParams<'a> {
     pub stress_values: Option<&'a [f32]>,
     pub stress_rev: u64,
     pub caliper: Option<&'a CaliperMeasurement>,
+    pub cam_preview: Option<&'a CamPreviewOverlay>,
+    pub cam_preview_rev: u64,
 }
 
 /// All pipelines, buffers, and resizable offscreen targets bound to one `rune_gpu::Device`.
@@ -79,6 +82,10 @@ pub struct CadGpuEngine {
 
     caliper_vb: rune_gpu::Buffer,
     caliper_vertex_count: u32,
+
+    cam_toolpath_vb: rune_gpu::Buffer,
+    cam_toolpath_vertex_count: u32,
+    cam_toolpath_rev: u64,
 
     triad_vb: rune_gpu::Buffer,
     triad_vertex_count: u32,
@@ -505,6 +512,13 @@ impl CadGpuEngine {
             grid_extent: 120.0,
             caliper_vb: make_buf("parts_caliper_vb", 4096, BufferUsages::VERTEX | BufferUsages::COPY_DST),
             caliper_vertex_count: 0,
+            cam_toolpath_vb: make_buf(
+                "parts_cam_toolpath_vb",
+                4096,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
+            cam_toolpath_vertex_count: 0,
+            cam_toolpath_rev: 0,
             triad_vb: make_buf("parts_triad_vb", 16384, BufferUsages::VERTEX | BufferUsages::COPY_DST),
             triad_vertex_count: 0,
             paint_module,
@@ -658,12 +672,18 @@ impl CadGpuEngine {
 
         self.ensure_targets(device, target_w, target_h);
 
-        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/scalar-field changed.
-        // Leave Thermal / FlowVelocity neutral (shaded) when no scalar field has been uploaded.
-        let effective_mode = if matches!(
+        // 1. Sync mesh geometry buffers only when mesh/explode/hidden/edge-color/scalar-field/CAM-stock changed.
+        // Leave Thermal / FlowVelocity neutral (shaded) when no scalar field has been uploaded,
+        // and fall back CamStock to Shaded when no dexel stock preview has been supplied yet.
+        let cam_stock_active = params.mode == RenderMode::CamStock
+            && params
+                .cam_preview
+                .is_some_and(|p| !p.stock_indices.is_empty());
+        let effective_mode = if (matches!(
             params.mode,
             crate::RenderMode::Thermal | crate::RenderMode::FlowVelocity
-        ) && params.stress_values.is_none()
+        ) && params.stress_values.is_none())
+            || (params.mode == RenderMode::CamStock && !cam_stock_active)
         {
             crate::RenderMode::Shaded
         } else {
@@ -679,20 +699,32 @@ impl CadGpuEngine {
             params.stress_rev,
             scalar_mode,
             default_scalar,
+            cam_stock_active,
+            if cam_stock_active {
+                params.cam_preview_rev
+            } else {
+                0
+            },
         );
         if self.mesh_key.as_ref() != Some(&mkey) {
-            let scalar_field = if scalar_mode {
-                Some((params.stress_values.unwrap_or(&[]), default_scalar))
+            let (solid_f, indices, edge_f) = if cam_stock_active {
+                let cam = params.cam_preview.expect("cam_stock_active checked above");
+                let (sf, idx) = pack_cam_stock_geometry(cam);
+                (sf, idx, Vec::new())
             } else {
-                None
+                let scalar_field = if scalar_mode {
+                    Some((params.stress_values.unwrap_or(&[]), default_scalar))
+                } else {
+                    None
+                };
+                pack_scene_geometry(
+                    params.mesh,
+                    params.explode,
+                    params.hidden_parts,
+                    params.edge_color,
+                    scalar_field,
+                )
             };
-            let (solid_f, indices, edge_f) = pack_scene_geometry(
-                params.mesh,
-                params.explode,
-                params.hidden_parts,
-                params.edge_color,
-                scalar_field,
-            );
             let solid_bytes: &[u8] = bytemuck::cast_slice(&solid_f);
             if !solid_bytes.is_empty() {
                 ensure_buffer_cap(
@@ -734,7 +766,12 @@ impl CadGpuEngine {
 
         // 2. Sync ground grid only when extent, grid color, or light/dark theme changes.
         let is_light = is_light_bg(params.bg_color);
-        let bounds = effective_bounds(params.mesh);
+        let mut bounds = effective_bounds(params.mesh);
+        if params.mode == RenderMode::CamStock
+            && let Some(cam_b) = params.cam_preview.and_then(CamPreviewOverlay::bounds)
+        {
+            bounds.include_aabb(cam_b);
+        }
         let extent = grid_extent_for_bounds(&bounds);
         let gkey = GridUploadKey::new(extent, params.grid_color, is_light);
         if self.grid_key.as_ref() != Some(&gkey) {
@@ -768,6 +805,32 @@ impl CadGpuEngine {
             grid_fade_radius: self.grid_extent,
         });
         write_buf(encoder, &self.uniform_buf, bytemuck::cast_slice(&uniforms));
+
+        if params.mode == RenderMode::CamStock
+            && let Some(cam) = params.cam_preview
+            && !cam.toolpath_segments.is_empty()
+        {
+            if self.cam_toolpath_rev != params.cam_preview_rev || self.cam_toolpath_vertex_count == 0
+            {
+                let tp_f = build_cam_toolpath_overlay_geometry(&cam.toolpath_segments);
+                let tp_bytes: &[u8] = bytemuck::cast_slice(&tp_f);
+                if !tp_bytes.is_empty() {
+                    ensure_buffer_cap(
+                        device,
+                        &mut self.cam_toolpath_vb,
+                        "parts_cam_toolpath_vb",
+                        tp_bytes.len() as u64,
+                        BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    );
+                    write_buf(encoder, &self.cam_toolpath_vb, tp_bytes);
+                }
+                self.cam_toolpath_vertex_count = (tp_f.len() / CALIPER_VERTEX_FLOATS) as u32;
+                self.cam_toolpath_rev = params.cam_preview_rev;
+            }
+        } else {
+            self.cam_toolpath_vertex_count = 0;
+            self.cam_toolpath_rev = 0;
+        }
 
         if let Some(m) = params.caliper {
             let overlay = CaliperOverlayLine::from_measurement(m);
@@ -875,14 +938,20 @@ impl CadGpuEngine {
             }
         }
 
-        // Pass 2a: Always-on-top 3D digital caliper dimension overlay
-        if self.caliper_vertex_count > 0 {
+        // Pass 2a: 3D colored CNC toolpath overlay (CamStock mode) & always-on-top digital caliper
+        if self.cam_toolpath_vertex_count > 0 || self.caliper_vertex_count > 0 {
             let overlay_imm: [f32; 4] = [target_w as f32, target_h as f32, 0.0, 0.0];
             pass.set_pipeline(&self.caliper_pipeline);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_immediates(0, bytemuck::cast_slice(&overlay_imm));
-            pass.set_vertex_buffer(0, self.caliper_vb.slice(..));
-            pass.draw(0..self.caliper_vertex_count, 0..1);
+            if self.cam_toolpath_vertex_count > 0 {
+                pass.set_vertex_buffer(0, self.cam_toolpath_vb.slice(..));
+                pass.draw(0..self.cam_toolpath_vertex_count, 0..1);
+            }
+            if self.caliper_vertex_count > 0 {
+                pass.set_vertex_buffer(0, self.caliper_vb.slice(..));
+                pass.draw(0..self.caliper_vertex_count, 0..1);
+            }
         }
 
         // Pass 2b: Compact screen-corner XYZ orientation triad
@@ -1003,7 +1072,16 @@ pub fn render_headless_rgba(
     }
 
     with_headless_ctx(|ctx| {
-        let bounds = effective_bounds(mesh);
+        let mut bounds = effective_bounds(mesh);
+        if opts.mode == RenderMode::CamStock
+            && let Some(cam_b) = opts.cam_preview.as_deref().and_then(CamPreviewOverlay::bounds)
+        {
+            if bounds.is_valid() {
+                bounds.include_aabb(cam_b);
+            } else {
+                bounds = cam_b;
+            }
+        }
         let section_plane = compute_section_plane(&bounds, opts.section_axis, opts.section_frac);
         let rev = ctx.next_rev;
         ctx.next_rev = ctx.next_rev.wrapping_add(1).max(1);
@@ -1043,6 +1121,8 @@ pub fn render_headless_rgba(
                 },
                 stress_rev: rev,
                 caliper: opts.caliper.as_ref(),
+                cam_preview: opts.cam_preview.as_deref(),
+                cam_preview_rev: rev,
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());
@@ -1159,6 +1239,8 @@ pub fn render_headless_rgba(
                 },
                 stress_rev: rev,
                 caliper: opts.caliper.as_ref(),
+                cam_preview: opts.cam_preview.as_deref(),
+                cam_preview_rev: rev,
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());

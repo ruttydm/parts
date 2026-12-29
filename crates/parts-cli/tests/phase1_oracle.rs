@@ -268,9 +268,9 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
 
-    // 2. tools/list -> 12 tools
+    // 2. tools/list -> 16 tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         tool_names,
@@ -286,7 +286,11 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
             "parts_optimize",
             "parts_multiphysics",
             "parts_measure",
-            "parts_drawing"
+            "parts_drawing",
+            "parts_cam",
+            "parts_solve",
+            "parts_decompile",
+            "parts_board"
         ]
     );
 
@@ -650,7 +654,7 @@ must wall >= 1.6 mm
     // 3. AppState loads `.part` directly and also switches cleanly to 3rd flagship enclosure.
     let mut st = AppState::from_target(Some(part_file.to_str().unwrap()), ThemePreset::Graphite)
         .expect("load .part into AppState");
-    assert_eq!(st.active_sample, 6);
+    assert_eq!(st.active_sample, 7);
     assert!(st.mesh.watertight);
     assert!(!st.mesh.vertices.is_empty());
 

@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use parts_geom::{Aabb, EdgeSegment, PartKind, SceneMesh, Vec3};
 
 use crate::caliper::CaliperOverlayLine;
-use crate::{OrbitCamera, SectionAxis};
+use crate::{CamPreviewOverlay, OrbitCamera, SectionAxis};
 
 /// Number of `f32` scalars per packed solid vertex (`pos3 + normal3 + color3 + meta4`).
 pub const SOLID_VERTEX_FLOATS: usize = 13;
@@ -42,9 +42,12 @@ pub struct MeshUploadKey {
     pub stress_rev: u64,
     pub scalar_mode: bool,
     pub default_scalar_bits: u32,
+    pub cam_stock_active: bool,
+    pub cam_preview_rev: u64,
 }
 
 impl MeshUploadKey {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mesh_rev: u64,
         explode: f32,
@@ -53,6 +56,8 @@ impl MeshUploadKey {
         stress_rev: u64,
         scalar_mode: bool,
         default_scalar: f32,
+        cam_stock_active: bool,
+        cam_preview_rev: u64,
     ) -> Self {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         hidden_parts.hash(&mut h);
@@ -64,6 +69,8 @@ impl MeshUploadKey {
             stress_rev,
             scalar_mode,
             default_scalar_bits: default_scalar.to_bits(),
+            cam_stock_active,
+            cam_preview_rev,
         }
     }
 }
@@ -703,6 +710,82 @@ pub fn build_caliper_overlay_geometry(overlay: &CaliperOverlayLine) -> Vec<f32> 
     out
 }
 
+/// Packs a colored CNC dexel stock preview mesh into `[f32; 13]` solid vertices with crisp flat
+/// per-triangle normals and sequential `u32` indices for the existing PBR solid shader.
+pub fn pack_cam_stock_geometry(overlay: &CamPreviewOverlay) -> (Vec<f32>, Vec<u32>) {
+    let tri_count = overlay.stock_indices.len() / 3;
+    let mut solid_floats = Vec::with_capacity(tri_count * 3 * SOLID_VERTEX_FLOATS);
+    let mut indices = Vec::with_capacity(tri_count * 3);
+    let mut next_v = 0u32;
+
+    for tri in overlay.stock_indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= overlay.stock_positions.len()
+            || i1 >= overlay.stock_positions.len()
+            || i2 >= overlay.stock_positions.len()
+        {
+            continue;
+        }
+        let p0 = Vec3::from_array(overlay.stock_positions[i0]);
+        let p1 = Vec3::from_array(overlay.stock_positions[i1]);
+        let p2 = Vec3::from_array(overlay.stock_positions[i2]);
+        let cross = p1.sub(p0).cross(p2.sub(p0));
+        let n = if cross.len_sq() > 1e-10 {
+            cross.normalize()
+        } else {
+            Vec3::Z
+        };
+        let fallback_col = [0.75, 0.83, 0.87];
+        for (p, idx) in [(p0, i0), (p1, i1), (p2, i2)] {
+            let c = overlay.stock_colors.get(idx).copied().unwrap_or(fallback_col);
+            solid_floats.extend_from_slice(&[
+                p.x, p.y, p.z, n.x, n.y, n.z, c[0], c[1], c[2], 1.0, 0.0, 0.0, 1.0,
+            ]);
+            indices.push(next_v);
+            next_v += 1;
+        }
+    }
+
+    (solid_floats, indices)
+}
+
+/// Packs 3D colored CNC toolpath segments `(start, end, rgb)` into screen-space-extruded
+/// anti-aliased overlay quads (`CALIPER_VERTEX_FLOATS = 12`) rendered by the 3D overlay pipeline.
+pub fn build_cam_toolpath_overlay_geometry(
+    segments: &[([f32; 3], [f32; 3], [f32; 3])],
+) -> Vec<f32> {
+    let mut out = Vec::with_capacity(segments.len() * 6 * CALIPER_VERTEX_FLOATS);
+    let half_w = 2.1f32;
+    for &(a, b, rgb) in segments {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        if dx * dx + dy * dy + dz * dz < 1e-8 {
+            continue;
+        }
+        let col = [rgb[0], rgb[1], rgb[2], 0.94];
+        let a_neg = [
+            a[0], a[1], a[2], b[0], b[1], b[2], col[0], col[1], col[2], col[3], half_w, -1.0,
+        ];
+        let a_pos = [
+            a[0], a[1], a[2], b[0], b[1], b[2], col[0], col[1], col[2], col[3], half_w, 1.0,
+        ];
+        let b_pos = [
+            b[0], b[1], b[2], a[0], a[1], a[2], col[0], col[1], col[2], col[3], -half_w, 1.0,
+        ];
+        let b_neg = [
+            b[0], b[1], b[2], a[0], a[1], a[2], col[0], col[1], col[2], col[3], -half_w, -1.0,
+        ];
+        out.extend_from_slice(&a_neg);
+        out.extend_from_slice(&b_neg);
+        out.extend_from_slice(&b_pos);
+        out.extend_from_slice(&a_neg);
+        out.extend_from_slice(&b_pos);
+        out.extend_from_slice(&a_pos);
+    }
+    out
+}
+
 /// Inputs packed into the 128-byte shader uniform block (`[f32; 32]`).
 pub struct UniformParams {
     pub camera: OrbitCamera,
@@ -729,6 +812,7 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::FlowVelocity => 5.0,
         crate::RenderMode::ModalMode => 6.0,
         crate::RenderMode::TopoDensity => 7.0,
+        crate::RenderMode::CamStock => 8.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

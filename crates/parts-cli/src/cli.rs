@@ -63,7 +63,13 @@ USAGE:
   parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [--json] [-o <diff.png>]
   parts notes <file> [--json]
   parts render <file> [options] -o <out.png>
-  parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf [--param k=v ...] [-o <out>]
+  parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf|cam [--param k=v ...] [-o <out>]
+  parts cam <file> [--post grbl|linuxcnc|haas|fanuc] [--step 0.0..1.0] [--out <file.nc>]
+                   [--setup-sheet <file.md>] [--param k=v ...] [--json]
+  parts solve <file> [--objective mass|cost|sf|balanced] [--max-evals N] [--write] [--json]
+  parts decompile <file.step> [-o <out.parts>] [--title <name>] [--material <mat>] [--json]
+  parts board <file> [--min-creepage 2.5] [--json]
+  parts harness <file> [--cut-list <file.csv>] [--param k=v ...] [--json]
   parts cnc <file> [--mode 3axis|3axis-flip|3plus2|5axis]
                    [--material al6061|al7075|ss304|steel1018|brass360|delrin]
                    [--tool-d <mm>] [--fit <face:diam:spec> ...] [--param k=v ...] [--json]
@@ -96,6 +102,7 @@ BUILT-IN MODELS (usable as <file>):
   geared-latch           Geared Compliant Latch
   servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
   actuator-pod           Forced-Air Robotic Actuator Pod (v2.0 Multi-Physics)
+  rover-actuator         Rover Joint Actuator v3 (v3.0 CAM + KiCad PCB + Harness + TPMS)
 
 CALIBRATE SUBCOMMANDS:
   parts calibrate generate [--printer <name>] [--material <mat>] [--nozzle <mm>]
@@ -129,6 +136,7 @@ RENDER OPTIONS:
   --thermal                          3D CHT temperature heatmap
   --flow | --cfd                     3D D3Q19 LBM airflow velocity heatmap
   --modal                            3D fundamental Lanczos vibration mode shape
+  --cam-sim [0.0..1.0]               3D CNC dexel stock removal & colored toolpaths (default: 0.65)
   --measure <face_a> <face_b>        Overlay live 3D amber caliper dimension line between faces
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --section none|x|y|z               Cross-section plane axis
@@ -147,6 +155,8 @@ SNAP OPTIONS (headless full-window Rune screenshot):
   --optimize | --topo                3D SIMP topology optimization load-path density mode
   --toolpath-fea                     Toolpath-exact seam-aware FEA heatmap mode
   --thermal | --flow | --modal       v2.0 multi-physics colormap overlay mode
+  --cam-sim [0.0..1.0]               3D CNC dexel stock removal & colored toolpath simulation
+  --solve                            Run autonomous multi-objective parametric solver & Pareto panel
   --measure <face_a> <face_b>        Overlay 3D caliper dimension line & readout pill
   --latch <deg>                      Articulation angle in degrees (cable-clip / geared-latch)
   --support-style grid|tree          Support style in Build It tab
@@ -180,6 +190,8 @@ pub struct SnapOpts {
     pub select_face: Option<String>,
     pub measure_faces: Option<(String, String)>,
     pub toolpath_fea: bool,
+    pub cam_sim: Option<f32>,
+    pub solve: bool,
     pub code_diff: bool,
     pub width: u32,
     pub height: u32,
@@ -205,6 +217,8 @@ impl Default for SnapOpts {
             select_face: None,
             measure_faces: None,
             toolpath_fea: false,
+            cam_sim: None,
+            solve: false,
             code_diff: false,
             width: 1280,
             height: 800,
@@ -247,6 +261,11 @@ where
         "notes" => cmd_notes(&tail[1..]),
         "render" => cmd_render(&tail[1..]),
         "build" => cmd_build(&tail[1..]),
+        "cam" => cmd_cam(&tail[1..]),
+        "solve" => cmd_solve(&tail[1..]),
+        "decompile" => cmd_decompile(&tail[1..]),
+        "board" => cmd_board(&tail[1..]),
+        "harness" => cmd_harness(&tail[1..]),
         "cnc" => cmd_cnc(&tail[1..]),
         "fit" => cmd_fit(&tail[1..]),
         "unfold" => cmd_unfold(&tail[1..]),
@@ -374,11 +393,22 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
             Some("samples/servo-bracket.parts")
         }
         "actuator-pod" | "actuator-pod.parts" | "pod" => Some("samples/actuator-pod.parts"),
+        "rover-actuator" | "rover-actuator.parts" | "rover" => {
+            Some("samples/rover-actuator/rover-actuator.parts")
+        }
         _ => None,
     };
-    sample_name
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
+    sample_name.and_then(|s| {
+        let p = PathBuf::from(s);
+        if p.is_file() {
+            Some(p)
+        } else {
+            let repo_p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(s);
+            repo_p.is_file().then_some(repo_p)
+        }
+    })
 }
 
 pub(crate) fn load_model_for_cli(
@@ -457,6 +487,19 @@ pub(crate) fn load_model_for_cli_at(
             (d, s)
         } else {
             let d = parts_lang::parse_parts(parts_lang::sample_actuator_pod_source(), None)?;
+            (d, SidecarView::default())
+        }
+    } else if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
+        let p = resolve_model_disk_path("rover-actuator")
+            .unwrap_or_else(|| PathBuf::from("samples/rover-actuator/rover-actuator.parts"));
+        if p.is_file() {
+            let (d, s, _) = load_doc_from_path(&p)?;
+            (d, s)
+        } else {
+            let d = parts_lang::parse_parts(
+                include_str!("../../../samples/rover-actuator/rover-actuator.parts"),
+                None,
+            )?;
             (d, SidecarView::default())
         }
     } else {
@@ -1414,6 +1457,7 @@ fn cmd_render(args: &[String]) -> i32 {
     let mut select_face: Option<String> = None;
     let mut measure_faces: Option<(String, String)> = None;
     let mut toolpath_fea = false;
+    let mut cam_sim_step: Option<f32> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut latch_deg: f32 = 0.0;
     let mut fea_load_n: f32 = 35.0;
@@ -1510,6 +1554,32 @@ fn cmd_render(args: &[String]) -> i32 {
             "--modal" => {
                 opts.mode = RenderMode::ModalMode;
                 i += 1;
+            }
+            "--cam-sim" => {
+                let step = if let Some(v) = inline_val {
+                    match v.parse::<f32>() {
+                        Ok(s) if s.is_finite() => {
+                            i += 1;
+                            s.clamp(0.0, 1.0)
+                        }
+                        _ => {
+                            eprintln!("error: invalid --cam-sim '{v}' (expected 0.0..1.0)");
+                            return 2;
+                        }
+                    }
+                } else if let Some(next) = args.get(i + 1)
+                    && !next.starts_with('-')
+                    && let Ok(s) = next.parse::<f32>()
+                    && s.is_finite()
+                {
+                    i += 2;
+                    s.clamp(0.0, 1.0)
+                } else {
+                    i += 1;
+                    0.65
+                };
+                cam_sim_step = Some(step);
+                opts.mode = RenderMode::CamStock;
             }
             "--latch" => match take_val("--latch", &mut i) {
                 Ok(v) => match v.parse::<f32>() {
@@ -1737,6 +1807,14 @@ fn cmd_render(args: &[String]) -> i32 {
             let modal = multiphysics::run_modal(&doc, &mesh);
             opts.stress_values = Some(Arc::new(modal.mode_field.vertex_stress_01));
         }
+        RenderMode::CamStock => {
+            let bundle = multiphysics::run_cam_suite(&doc, &mesh, None);
+            let overlay = multiphysics::build_cam_preview_overlay(
+                &bundle.program,
+                cam_sim_step.unwrap_or(0.65),
+            );
+            opts.cam_preview = Some(Arc::new(overlay));
+        }
         _ => {}
     }
 
@@ -1819,13 +1897,13 @@ fn cmd_build(args: &[String]) -> i32 {
         match raw_arg {
             "-h" | "--help" => {
                 println!(
-                    "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf [--param k=v ...] [-o <out>]"
+                    "usage: parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf|cam [--param k=v ...] [-o <out>]"
                 );
                 return 0;
             }
             "--format" | "-f" => {
                 let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: --format requires step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf");
+                    eprintln!("error: --format requires step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf|cam");
                     return 2;
                 };
                 format = Some(v.to_ascii_lowercase());
@@ -1979,6 +2057,39 @@ fn cmd_build(args: &[String]) -> i32 {
                 }
             }
         }
+        "cam" | "nc" | "cnc" => {
+            let bundle = multiphysics::run_cam_suite(&doc, &mesh, None);
+            let post_slug = multiphysics::cam_post_label(bundle.program.post);
+            let out_nc = out_path
+                .unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-{post_slug}.nc")));
+            if let Some(parent) = out_nc.parent()
+                && !parent.as_os_str().is_empty()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                eprintln!("error: failed to create {}: {e}", parent.display());
+                return 2;
+            }
+            if let Err(e) = parts_fab::write_cnc_gcode(&out_nc, &bundle.program) {
+                eprintln!("error: CAM G-code export failed: {e}");
+                return 2;
+            }
+            let setup_path = out_nc.with_extension("setup.md");
+            if let Err(e) = std::fs::write(&setup_path, bundle.program.setup_sheet_md.as_bytes()) {
+                eprintln!("error: failed to write setup sheet: {e}");
+                return 2;
+            }
+            println!(
+                "Built {} (CAM {} · {} ops · {:.2} min · {:.2} cm³) -> {} (+ {})",
+                doc.title,
+                multiphysics::cam_post_display(bundle.program.post),
+                bundle.program.operations.len(),
+                bundle.program.total_time_min,
+                bundle.program.total_removed_cm3,
+                out_nc.display(),
+                setup_path.display()
+            );
+            if bundle.passed { 0 } else { 1 }
+        }
         "urdf" => {
             let out_dir =
                 out_path.unwrap_or_else(|| PathBuf::from("exports").join(format!("{stem}-urdf")));
@@ -2088,6 +2199,36 @@ fn cmd_snap(args: &[String]) -> i32 {
             }
             "--modal" => {
                 opts.mode = RenderMode::ModalMode;
+                i += 1;
+            }
+            arg if arg == "--cam-sim" || arg.starts_with("--cam-sim=") => {
+                let step = if let Some(v) = arg.strip_prefix("--cam-sim=") {
+                    match v.parse::<f32>() {
+                        Ok(s) if s.is_finite() => {
+                            i += 1;
+                            s.clamp(0.0, 1.0)
+                        }
+                        _ => {
+                            eprintln!("error: invalid --cam-sim '{v}'");
+                            return 2;
+                        }
+                    }
+                } else if let Some(next) = args.get(i + 1)
+                    && !next.starts_with('-')
+                    && let Ok(s) = next.parse::<f32>()
+                    && s.is_finite()
+                {
+                    i += 2;
+                    s.clamp(0.0, 1.0)
+                } else {
+                    i += 1;
+                    0.65
+                };
+                opts.cam_sim = Some(step);
+                opts.mode = RenderMode::CamStock;
+            }
+            "--solve" => {
+                opts.solve = true;
                 i += 1;
             }
             "--latch" => {
@@ -2279,6 +2420,8 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     }
     if opts.toolpath_fea {
         state.run_toolpath_fea();
+    } else if opts.cam_sim.is_some() || opts.mode == RenderMode::CamStock {
+        state.enter_cam_stock_preview(opts.cam_sim);
     } else {
         state.set_render_mode(opts.mode);
         if opts.mode == RenderMode::FeaStress || opts.tab == Tab::TryIt {
@@ -2287,6 +2430,9 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     }
     if opts.tab == Tab::TryIt {
         state.refresh_try_it();
+    }
+    if opts.solve {
+        state.run_autonomous_solve();
     }
     if opts.tab == Tab::BuildIt {
         state.refresh_slicer_preview();
@@ -2565,6 +2711,7 @@ fn coupon_part_doc(printer: &str, material: &str, nozzle_mm: f32) -> PartDoc {
         motors: Vec::new(),
         sheet_decls: Vec::new(),
         joints: Vec::new(),
+        ..PartDoc::default()
     }
 }
 
@@ -7092,4 +7239,1003 @@ fn cmd_measure(args: &[String]) -> i32 {
     }
 
     0
+}
+
+
+// ============================================================================
+// v3.0.0 CLI Subcommands: cam, solve, decompile, board, harness
+// ============================================================================
+
+fn cam_op_kind_label(kind: parts_fab::CamOpKind) -> &'static str {
+    match kind {
+        parts_fab::CamOpKind::Facing => "Facing",
+        parts_fab::CamOpKind::AdaptivePocket => "AdaptivePocket",
+        parts_fab::CamOpKind::ContourFinish => "ContourFinish",
+        parts_fab::CamOpKind::HelicalBore => "HelicalBore",
+        parts_fab::CamOpKind::PeckDrill => "PeckDrill",
+        parts_fab::CamOpKind::EdgeChamfer => "EdgeChamfer",
+    }
+}
+
+fn cmd_cam(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut post_override: Option<parts_fab::CncPostProcessor> = None;
+    let mut step_frac: Option<f32> = None;
+    let mut out_nc: Option<PathBuf> = None;
+    let mut setup_sheet_path: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts cam <file> [--post grbl|linuxcnc|haas|fanuc] [--step 0.0..1.0] [--out <file.nc>] [--setup-sheet <file.md>] [--param k=v ...] [--json]"
+                );
+                return 0;
+            }
+            "--post" => match take_val("--post", &mut i).and_then(|v| multiphysics::parse_cnc_post(&v))
+            {
+                Ok(p) => post_override = Some(p),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--step" => match take_val("--step", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(s) if s.is_finite() => step_frac = Some(s.clamp(0.0, 1.0)),
+                    _ => {
+                        eprintln!("error: invalid --step '{v}' (expected 0.0..1.0)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "-o" | "--out" => match take_val("--out", &mut i) {
+                Ok(v) => out_nc = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--setup-sheet" => match take_val("--setup-sheet", &mut i) {
+                Ok(v) => setup_sheet_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for cam");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts cam <file> [--post grbl|linuxcnc|haas|fanuc] [--step 0.0..1.0] [--out <file.nc>] [--setup-sheet <file.md>] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let bundle = multiphysics::run_cam_suite(&doc, &mesh, post_override);
+    let prog = &bundle.program;
+    let ver = &prog.verification;
+    let phys = &bundle.milling_physics;
+
+    let step_snapshot = step_frac.map(|f| {
+        let g = parts_fab::simulate_dexel_stock(prog, f);
+        serde_json::json!({
+            "step": f,
+            "removed_cm3": g.removed_volume_cm3(),
+            "rest_material_cm3": g.rest_material_volume_cm3(),
+            "max_gouge_mm": g.max_gouge_mm(),
+            "clamp_collisions": g.clamp_collision_count,
+        })
+    });
+
+    if let Some(ref p) = out_nc {
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("error: failed to create {}: {e}", parent.display());
+            return 2;
+        }
+        if let Err(e) = parts_fab::write_cnc_gcode(p, prog) {
+            eprintln!("error: failed to write G-code: {e}");
+            return 2;
+        }
+    }
+    if let Some(ref sp) = setup_sheet_path
+        && let Err(e) = write_output_file(sp, prog.setup_sheet_md.as_bytes())
+    {
+        eprintln!("error: {e}");
+        return 2;
+    }
+
+    let passed = ver.gouge_free && ver.clamp_clear && !prog.operations.is_empty();
+
+    if json {
+        let ops_json: Vec<serde_json::Value> = prog
+            .operations
+            .iter()
+            .map(|op| {
+                serde_json::json!({
+                    "index": op.index,
+                    "name": op.name,
+                    "kind": cam_op_kind_label(op.kind),
+                    "tool_number": op.tool.number,
+                    "tool_name": op.tool.name,
+                    "tool_diameter_mm": op.tool.diameter_mm,
+                    "rpm": op.rpm,
+                    "feed_mm_min": op.feed_mm_min,
+                    "mrr_cm3_min": op.mrr_cm3_min,
+                    "spindle_power_kw": op.spindle_power_kw,
+                    "tool_deflection_um": op.tool_deflection_um,
+                    "est_time_sec": op.est_time_sec,
+                    "move_count": op.moves.len(),
+                })
+            })
+            .collect();
+
+        let payload = serde_json::json!({
+            "file": file,
+            "title": prog.part_title,
+            "post": multiphysics::cam_post_label(prog.post),
+            "passed": passed,
+            "gouge_free": ver.gouge_free,
+            "max_gouge_mm": ver.max_gouge_mm,
+            "clamp_clear": ver.clamp_clear,
+            "clamp_collisions": ver.clamp_collisions,
+            "max_deflection_um": ver.max_deflection_um,
+            "peak_spindle_kw": ver.peak_spindle_kw,
+            "total_time_min": prog.total_time_min,
+            "total_removed_cm3": prog.total_removed_cm3,
+            "rest_material_cm3": prog.dexel.rest_material_volume_cm3(),
+            "stock_bounds_min": prog.stock_bounds_min,
+            "stock_bounds_max": prog.stock_bounds_max,
+            "operations": ops_json,
+            "diagnostics": ver.diagnostics,
+            "milling_physics": {
+                "analyzed_operation": bundle.analyzed_operation,
+                "chipload_mm": phys.chipload_mm,
+                "effective_chipload_mm": phys.effective_chipload_mm,
+                "mrr_cm3_min": phys.mrr_cm3_min,
+                "tangential_force_n": phys.tangential_force_n,
+                "radial_force_n": phys.radial_force_n,
+                "spindle_power_kw": phys.spindle_power_kw,
+                "spindle_torque_nm": phys.spindle_torque_nm,
+                "endmill_deflection_um": phys.endmill_deflection_um,
+                "thin_wall_deflection_um": phys.thin_wall_deflection_um,
+                "critical_ap_lim_mm": phys.critical_ap_lim_mm,
+                "chatter_margin": phys.chatter_margin,
+                "chatter_risk": phys.chatter_risk,
+                "recommended_rpm": phys.recommended_rpm,
+                "diagnostic": phys.diagnostic,
+            },
+            "step_snapshot": step_snapshot,
+            "gcode_lines": prog.gcode.lines().count(),
+            "out": out_nc.as_ref().map(|p| p.display().to_string()),
+            "setup_sheet": setup_sheet_path.as_ref().map(|p| p.display().to_string()),
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize CAM report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "CNC CAM: {} [post: {}]",
+            prog.part_title,
+            multiphysics::cam_post_display(prog.post)
+        );
+        println!(
+            "{:<4} {:<15} {:<24} {:>6} {:>7} {:>7} {:>8} {:>7}",
+            "OP", "KIND", "TOOL", "RPM", "FEED", "MRR", "DEFLECT", "TIME"
+        );
+        println!("{}", "-".repeat(86));
+        for op in &prog.operations {
+            println!(
+                "{:<4} {:<15} {:<24} {:>6} {:>7.0} {:>7.2} {:>6.1}µm {:>6.1}s",
+                op.index + 1,
+                cam_op_kind_label(op.kind),
+                truncate_str(&format!("T{} {}", op.tool.number, op.tool.name), 24),
+                op.rpm,
+                op.feed_mm_min,
+                op.mrr_cm3_min,
+                op.tool_deflection_um,
+                op.est_time_sec,
+            );
+        }
+        println!(
+            "\nTotal: {:.2} min · Removed: {:.2} cm³ · Max deflection: {:.1} µm · Peak power: {:.3} kW",
+            prog.total_time_min,
+            prog.total_removed_cm3,
+            ver.max_deflection_um.max(phys.endmill_deflection_um),
+            ver.peak_spindle_kw
+        );
+        println!(
+            "Chatter ({}): margin {:.2}× (ap_lim {:.2} mm, endmill {:.1} µm, wall {:.1} µm) {}",
+            bundle.analyzed_operation,
+            phys.chatter_margin,
+            phys.critical_ap_lim_mm,
+            phys.endmill_deflection_um,
+            phys.thin_wall_deflection_um,
+            phys.diagnostic.as_deref().unwrap_or("STABLE")
+        );
+        let gouge_tag = if ver.gouge_free {
+            "PASS (0.000 mm)".to_string()
+        } else {
+            format!("#GOUGE! ({:.3} mm)", ver.max_gouge_mm)
+        };
+        let clamp_tag = if ver.clamp_clear {
+            "PASS (0 collisions)".to_string()
+        } else {
+            format!("#CLAMP! ({} collisions)", ver.clamp_collisions)
+        };
+        println!("Verification: Gouge {gouge_tag} · Clamp {clamp_tag}");
+        if let Some(ref p) = out_nc {
+            println!(
+                "G-code: {} ({} lines)",
+                p.display(),
+                prog.gcode.lines().count()
+            );
+        }
+        if let Some(ref sp) = setup_sheet_path {
+            println!("Setup sheet: {}", sp.display());
+        }
+    }
+
+    if passed { 0 } else { 1 }
+}
+
+fn cmd_solve(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut objective = parts_sim::SolveObjective::MinimizeMass;
+    let mut max_evals: usize = 80;
+    let mut write_back = false;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts solve <file> [--objective mass|cost|sf|balanced] [--max-evals N] [--write] [--json]"
+                );
+                return 0;
+            }
+            "--objective" => match take_val("--objective", &mut i)
+                .and_then(|v| multiphysics::parse_solve_objective(&v))
+            {
+                Ok(o) => objective = o,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--max-evals" => match take_val("--max-evals", &mut i) {
+                Ok(v) => match v.parse::<usize>() {
+                    Ok(n) if n >= 4 => max_evals = n.clamp(4, 250),
+                    _ => {
+                        eprintln!("error: invalid --max-evals '{v}' (expected integer >= 4)");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--write" => {
+                write_back = true;
+                i += 1;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for solve");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts solve <file> [--objective mass|cost|sf|balanced] [--max-evals N] [--write] [--json]"
+        );
+        return 2;
+    };
+
+    let (doc, _, _) = match load_model_for_cli(&file, &BTreeMap::new()) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let report = match multiphysics::run_parametric_solve(&doc, objective, max_evals) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let mut written_path: Option<String> = None;
+    if write_back && report.converged {
+        let Some(disk_path) = doc
+            .source_path
+            .clone()
+            .or_else(|| resolve_model_disk_path(&file))
+        else {
+            eprintln!("error: --write requires a writable `.parts` file on disk");
+            return 2;
+        };
+        let raw_src = match std::fs::read_to_string(&disk_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read {}: {e}", disk_path.display());
+                return 2;
+            }
+        };
+        let updated = match multiphysics::apply_solve_params_to_source(
+            &raw_src,
+            &report.best_param_map,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to update parameters: {e}");
+                return 2;
+            }
+        };
+        if let Err(e) = std::fs::write(&disk_path, updated.as_bytes()) {
+            eprintln!("error: failed to write {}: {e}", disk_path.display());
+            return 2;
+        }
+        written_path = Some(disk_path.display().to_string());
+    }
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "objective": multiphysics::solve_objective_label(objective),
+            "written": written_path,
+            "converged": report.converged,
+            "mass_delta_pct": report.mass_delta_pct,
+            "sf_delta_pct": report.sf_delta_pct,
+            "constraints_fixed": report.constraints_fixed,
+            "evaluations_used": report.evaluations_used,
+            "best_param_map": report.best_param_map,
+            "initial": report.initial,
+            "best": report.best,
+            "pareto_frontier": report.pareto_frontier,
+            "summary": report.summary,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize solve report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Autonomous Solve: {} [objective: {}, evals: {}]",
+            doc.title,
+            multiphysics::solve_objective_label(objective),
+            report.evaluations_used
+        );
+        println!(
+            "  Initial -> Best: mass {:.2} g -> {:.2} g ({:+.1}%) · SF {:.2}× -> {:.2}× ({:+.1}%) · {} constraint(s) fixed",
+            report.initial.mass_g,
+            report.best.mass_g,
+            report.mass_delta_pct,
+            report.initial.min_sf,
+            report.best.min_sf,
+            report.sf_delta_pct,
+            report.constraints_fixed
+        );
+        println!("  Winning parameters:");
+        for (k, v) in &report.best_param_map {
+            println!("    {k} = {v:.4}");
+        }
+        println!("\nPareto Frontier:\n{}", parts_sim::format_pareto_ascii(&report));
+        if let Some(ref wp) = written_path {
+            println!("Wrote winning parameters to {wp}");
+        }
+    }
+
+    if report.converged { 0 } else { 1 }
+}
+
+fn cmd_decompile(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut opts = parts_lang::DecompileOptions::default();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts decompile <file.step> [-o <out.parts>] [--title \"...\"] [--material \"...\"] [--printer \"...\"] [--json]"
+                );
+                return 0;
+            }
+            "-o" | "--out" => match take_val("-o", &mut i) {
+                Ok(v) => out_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--title" => match take_val("--title", &mut i) {
+                Ok(v) => opts.title = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--material" => match take_val("--material", &mut i) {
+                Ok(v) => opts.material = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--printer" => match take_val("--printer", &mut i) {
+                Ok(v) => opts.printer = Some(v),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for decompile");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!(
+            "usage: parts decompile <file.step> [-o <out.parts>] [--title \"...\"] [--material \"...\"] [--json]"
+        );
+        return 2;
+    };
+    let step_path = Path::new(&file);
+    if !step_path.is_file() {
+        eprintln!("error: STEP file not found: {file}");
+        return 2;
+    }
+
+    let report = match parts_lang::decompile_step_file(step_path, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: decompile failed: {e}");
+            return if e.starts_with('#') { 1 } else { 2 };
+        }
+    };
+
+    // Re-parse generated `.parts` source to extract exact recognized parameter & feature counts
+    let parsed = parts_lang::parse_parts(&report.source, None);
+    let verified_compile = parsed.is_ok();
+    let param_count = parsed.as_ref().map_or(0, |d| d.params.len());
+    let sz = report.bounds.size();
+
+    let step_features = parts_geom::load_external_cad(step_path)
+        .ok()
+        .map(|m| parts_geom::inspect_step_features(&m));
+    let bores = step_features.as_ref().map_or(0, |f| f.bores);
+    let bosses = step_features.as_ref().map_or(0, |f| f.bosses);
+    let pockets = step_features.as_ref().map_or(0, |f| f.pockets);
+
+    if let Some(ref p) = out_path
+        && let Err(e) = write_output_file(p, report.source.as_bytes())
+    {
+        eprintln!("error: {e}");
+        return 2;
+    }
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "out": out_path.as_ref().map(|p| p.display().to_string()),
+            "verified_compile": verified_compile,
+            "envelope_mm": [sz.x, sz.y, sz.z],
+            "recognized_features": report.recognized_features,
+            "bores": bores,
+            "bosses": bosses,
+            "pockets": pockets,
+            "param_count": param_count,
+            "warnings": report.warnings,
+            "source": report.source,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize decompile report: {e}");
+                return 2;
+            }
+        }
+    } else if let Some(ref p) = out_path {
+        println!(
+            "Decompiled {} -> {} ({:.1}×{:.1}×{:.1} mm · {} features: {} bores, {} bosses, {} pockets · {} params · verified={})",
+            file,
+            p.display(),
+            sz.x,
+            sz.y,
+            sz.z,
+            report.recognized_features,
+            bores,
+            bosses,
+            pockets,
+            param_count,
+            verified_compile
+        );
+    } else {
+        print!("{}", report.source);
+    }
+
+    if verified_compile { 0 } else { 1 }
+}
+
+fn cmd_board(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut min_creepage_mm: f32 = 2.5;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!("usage: parts board <file> [--min-creepage 2.5] [--json]");
+                return 0;
+            }
+            "--min-creepage" => match take_val("--min-creepage", &mut i) {
+                Ok(v) => match v.parse::<f32>() {
+                    Ok(mm) if mm.is_finite() && mm > 0.0 => min_creepage_mm = mm,
+                    _ => {
+                        eprintln!("error: invalid --min-creepage '{v}'");
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for board");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!("usage: parts board <file> [--min-creepage 2.5] [--json]");
+        return 2;
+    };
+
+    let is_raw_pcb = Path::new(&file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb"));
+
+    let report = if is_raw_pcb {
+        match multiphysics::inspect_boards_from_doc_or_pcb(&file, None, min_creepage_mm) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        }
+    } else {
+        let (doc, _, _) = match load_model_for_cli(&file, &BTreeMap::new()) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        };
+        let base_dir = doc.source_path.as_deref().and_then(Path::parent);
+        match multiphysics::inspect_boards_from_doc_or_pcb(&file, Some((&doc, base_dir)), min_creepage_mm)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        }
+    };
+
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize board report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        for b in &report.boards {
+            println!(
+                "ECAD Board: {} ({}) — {:.1}×{:.1}×{:.2} mm (KiCad {})",
+                b.alias, b.source, b.width_mm, b.height_mm, b.thickness_mm, b.version
+            );
+            println!(
+                "  Mounting holes: {} · Components: {} · Pads: {}",
+                b.mounting_hole_count, b.component_count, b.pad_count
+            );
+            if !b.ports.is_empty() {
+                println!("  External ports ({}):", b.ports.len());
+                for port in &b.ports {
+                    println!(
+                        "    {} ({:?}) — cutout {:.1}×{:.1} mm, plug depth {:.1} mm",
+                        port.refdes,
+                        port.port_kind,
+                        port.cutout_width_mm,
+                        port.cutout_height_mm,
+                        port.plug_clearance_depth_mm
+                    );
+                }
+            }
+            if !b.thermal_sources.is_empty() {
+                println!("  Thermal ICs ({}):", b.thermal_sources.len());
+                for ts in &b.thermal_sources {
+                    println!(
+                        "    {} ({}) — {:.2} W ({:.1} mm²)",
+                        ts.refdes, ts.value, ts.power_watts, ts.footprint_area_mm2
+                    );
+                }
+            }
+            let creep_status = if b.creepage.passed {
+                format!(
+                    "PASS (min {:.2} mm >= {:.2} mm, {} pairs)",
+                    b.creepage.min_measured_mm,
+                    b.creepage.min_required_mm,
+                    b.creepage.checked_pairs
+                )
+            } else {
+                format!(
+                    "#CREEPAGE! FAIL (min {:.2} mm < {:.2} mm, {} violation(s))",
+                    b.creepage.min_measured_mm,
+                    b.creepage.min_required_mm,
+                    b.creepage.violations.len()
+                )
+            };
+            println!("  Creepage: {creep_status}");
+        }
+    }
+
+    if report.passed { 0 } else { 1 }
+}
+
+fn cmd_harness(args: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut cut_list_path: Option<PathBuf> = None;
+    let mut overrides = BTreeMap::new();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (raw_arg, None),
+        };
+        let take_val = |flag_name: &str, idx: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline_val {
+                *idx += 1;
+                Ok(v.to_string())
+            } else {
+                let Some(v) = args.get(*idx + 1) else {
+                    return Err(format!("{flag_name} requires a value"));
+                };
+                *idx += 2;
+                Ok(v.clone())
+            }
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                println!(
+                    "usage: parts harness <file> [--cut-list <file.csv>] [--param k=v ...] [--json]"
+                );
+                return 0;
+            }
+            "--cut-list" => match take_val("--cut-list", &mut i) {
+                Ok(v) => cut_list_path = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--param" => match take_val("--param", &mut i).and_then(|kv| parse_param_kv(&kv)) {
+                Ok((k, v)) => {
+                    overrides.insert(k, v);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 2;
+                }
+            },
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                eprintln!("error: unknown option '{a}' for harness");
+                return 2;
+            }
+            pos => {
+                if file.is_none() {
+                    file = Some(pos.to_string());
+                } else {
+                    eprintln!("error: unexpected argument '{pos}'");
+                    return 2;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(file) = file else {
+        eprintln!("usage: parts harness <file> [--cut-list <file.csv>] [--param k=v ...] [--json]");
+        return 2;
+    };
+
+    let (doc, mesh, _) = match load_model_for_cli(&file, &overrides) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    let Some(report) = parts_lang::evaluate_doc_harness(&doc, &mesh) else {
+        eprintln!("error: no `route wire` declarations found in '{file}'");
+        return 2;
+    };
+
+    if let Some(ref csv_path) = cut_list_path {
+        let csv = multiphysics::harness_cut_list_csv(&report);
+        if let Err(e) = write_output_file(csv_path, csv.as_bytes()) {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    }
+
+    if json {
+        let payload = serde_json::json!({
+            "file": file,
+            "title": doc.title,
+            "all_ok": report.all_ok,
+            "wire_count": report.wires.len(),
+            "total_length_mm": report.total_length_mm,
+            "total_mass_g": report.total_mass_g,
+            "total_cost_eur": report.total_cost_eur,
+            "cut_list": cut_list_path.as_ref().map(|p| p.display().to_string()),
+            "wires": report.wires.iter().map(|w| serde_json::json!({
+                "name": w.spec.name,
+                "from": w.spec.from_label,
+                "to": w.spec.to_label,
+                "awg": w.spec.awg,
+                "waypoint_count": w.waypoints.len(),
+                "cut_length_mm": w.cut_length_mm,
+                "min_bend_limit_mm": w.spec.min_bend_radius_mm,
+                "min_achieved_bend_radius_mm": w.min_achieved_bend_radius_mm,
+                "bend_ok": w.bend_ok,
+                "clearance_ok": w.clearance_ok,
+                "min_obstacle_clearance_mm": w.min_obstacle_clearance_mm,
+                "mass_g": w.mass_g,
+                "est_cost_eur": w.est_cost_eur,
+                "diagnostic": w.diagnostic,
+            })).collect::<Vec<_>>(),
+            "bom": report.bom,
+        });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: failed to serialize harness report: {e}");
+                return 2;
+            }
+        }
+    } else {
+        println!(
+            "Wire Harness: {} ({} wire(s))",
+            doc.title,
+            report.wires.len()
+        );
+        println!(
+            "{:<14} {:<6} {:>4} {:>9} {:>14} {:>10} {:>7} STATUS",
+            "WIRE", "AWG", "PTS", "CUT LEN", "BEND (MIN/LIM)", "CLEARANCE", "MASS"
+        );
+        println!("{}", "-".repeat(84));
+        for w in &report.wires {
+            let status = if w.bend_ok && w.clearance_ok {
+                "PASS"
+            } else if !w.bend_ok {
+                "#BEND!"
+            } else {
+                "#CLASH!"
+            };
+            println!(
+                "{:<14} {:<6} {:>4} {:>7.1}mm {:>6.1}/{:<5.1}mm {:>8.2}mm {:>5.2}g {}",
+                truncate_str(&w.spec.name, 14),
+                format!("{} AWG", w.spec.awg),
+                w.waypoints.len(),
+                w.cut_length_mm,
+                w.min_achieved_bend_radius_mm,
+                w.spec.min_bend_radius_mm,
+                w.min_obstacle_clearance_mm,
+                w.mass_g,
+                status
+            );
+        }
+        println!(
+            "\nTotal: {:.1} mm · {:.2} g · €{:.2} · {}",
+            report.total_length_mm,
+            report.total_mass_g,
+            report.total_cost_eur,
+            if report.all_ok { "PASS" } else { "FAIL" }
+        );
+        if let Some(ref csv_path) = cut_list_path {
+            println!("Cut-list CSV: {}", csv_path.display());
+        }
+    }
+
+    if report.all_ok { 0 } else { 1 }
 }

@@ -117,6 +117,7 @@ fn declarative_doc(
         motors: Vec::new(),
         sheet_decls: Vec::new(),
         joints: Vec::new(),
+        ..PartDoc::default()
     }
 }
 

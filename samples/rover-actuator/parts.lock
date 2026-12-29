@@ -1,0 +1,4 @@
+schema = "parts.lock/v1"
+
+[packs]
+"diymapper/core@1.0" = "eaa14f6f59671643"

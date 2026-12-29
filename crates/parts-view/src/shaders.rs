@@ -154,7 +154,10 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 6.5) {
+    if (mode >= 7.5) {
+        // CamStock mode: preserve direct per-vertex CNC dexel stock RGB colors
+        // (virgin aluminum, satin machined, amber rest material, red gouge).
+    } else if (mode >= 6.5) {
         // Topology Optimization Load-Path Density mode:
         // - Bought hardware: calm neutral brushed titanium so structural load paths stand out.
         // - Printed parts: 4-stop load-path density colormap:
@@ -340,16 +343,28 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
 
     let is_section_interior = section_active && !front_facing;
     let shaded_mode = mode < 0.5;
-    if (is_section_interior && !shaded_mode) {
+    let cam_stock_mode = mode >= 7.5;
+    if (is_section_interior && !shaded_mode && !cam_stock_mode) {
         // A cut face is no printed surface, so it must not inherit a verdict from whatever lies
         // behind it.
         albedo_srgb = select(vec3<f32>(0.52, 0.53, 0.54), vec3<f32>(0.70, 0.71, 0.73), is_light);
     }
-    // Bright bought hardware is metal; dark bought hardware is rubber seals and black oxide.
-    let metal = select(
+    // Bright bought hardware is metal; in CamStock mode low-chroma aluminum is brushed metal
+    // while high-chroma amber rest material and red gouges stay crisp satin colors.
+    let chroma = max(albedo_srgb.r, max(albedo_srgb.g, albedo_srgb.b))
+        - min(albedo_srgb.r, min(albedo_srgb.g, albedo_srgb.b));
+    let cam_metal = select(
         0.0,
-        smoothstep(0.34, 0.58, luma(albedo_srgb)),
-        is_bought && (shaded_mode || (mode >= 2.5 && mode < 3.5) || mode >= 6.5),
+        smoothstep(0.30, 0.58, luma(albedo_srgb)),
+        cam_stock_mode && chroma < 0.22,
+    );
+    let metal = max(
+        cam_metal,
+        select(
+            0.0,
+            smoothstep(0.34, 0.58, luma(albedo_srgb)),
+            is_bought && (shaded_mode || (mode >= 2.5 && mode < 3.5) || (mode >= 6.5 && mode < 7.5)),
+        ),
     );
     if (shaded_mode && !is_bought) {
         // Real PETG is a little chalkier than its swatch colour.
@@ -413,7 +428,8 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
         || (mode >= 1.5 && mode < 2.5 && abs(diff_tag) > 0.5)
         || (mode >= 2.5 && mode < 3.5 && !is_bought)
         || (mode >= 3.5 && mode < 6.5)
-        || (mode >= 6.5 && !is_bought);
+        || (mode >= 6.5 && mode < 7.5 && !is_bought)
+        || (cam_stock_mode && chroma >= 0.22);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));
     }

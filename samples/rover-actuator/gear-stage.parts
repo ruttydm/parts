@@ -1,0 +1,50 @@
+parts 3
+part "Planet carrier and output flange"
+material = "6061-T6 Aluminum"
+
+# Local Z = 0 at the lower bearing face. The sun runs on the motor shaft.
+param plate_t = 5.0 mm in 4.0..6.0 step 0.5 "Carrier plate thickness"
+buy pins = "din6325/d3x12-steel" x 3 @ 0.22 "Planet dowel, 3 x 12 mm"
+use "std/608-2rs" as bearing, at: (0, 0, 0)
+
+# The hollow journal rides in the 8 mm inner race and clears the 5 mm shaft.
+part journal {
+    process: cnc
+    color "#8797ac"
+    extrude(circle(7.99 mm) - circle(5.2 mm), 7.6 mm)
+}
+
+part output_flange {
+    process: cnc
+    color "#e49741"
+    explode (0 mm, 0 mm, 14 mm)
+    extrude(circle(38 mm), plate_t) |> translate(0 mm, 0 mm, 7.6 mm)
+    shaft = bore(5.2 mm, at: (0 mm, 0 mm), depth: through)
+    pin_a = bore(3 mm, at: (0 mm, 12.6 mm), depth: through)
+    pin_b = bore(3 mm, at: (-10.912 mm, -6.3 mm), depth: through)
+    pin_c = bore(3 mm, at: (10.912 mm, -6.3 mm), depth: through)
+    drive_a = bore(4.5 mm, at: (0 mm, -12.6 mm), depth: through)
+    drive_b = bore(4.5 mm, at: (-10.912 mm, 6.3 mm), depth: through)
+    drive_c = bore(4.5 mm, at: (10.912 mm, 6.3 mm), depth: through)
+}
+
+# Three equally spaced planet axes on a 25.2 mm pitch circle.
+part sun {
+    process: cnc
+    color "#f8b457"
+    extrude(gear(18, 0.70 mm, 5.12 mm), 6 mm)
+    |> translate(0 mm, 0 mm, 8 mm + plate_t)
+}
+
+part planet {
+    process: cnc
+    color "#859bad"
+    extrude(gear(18, 0.70 mm, 3.1 mm), 6 mm)
+    # Index the planets half a tooth relative to the sun.
+    |> rotate(0 deg, 0 deg, 10 deg)
+    |> pattern_radial(3, 12.6 mm)
+    |> translate(0 mm, 0 mm, 8 mm + plate_t)
+}
+
+must watertight(output_flange, journal, sun)
+must wall_around(output_flange.drive_a) >= 2 mm

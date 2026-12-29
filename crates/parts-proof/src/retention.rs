@@ -76,10 +76,46 @@ pub fn evaluate_retention(_doc: &PartDoc, mesh: &SceneMesh) -> RetentionReport {
         .iter()
         .filter(|p| matches!(p.kind, PartKind::Printed))
         .collect();
+    let pcb_substrates: Vec<&PartInstance> = mesh
+        .parts
+        .iter()
+        .filter(|p| {
+            p.material.eq_ignore_ascii_case("FR4")
+                || bought_sku(p).is_some_and(|s| s.starts_with("pcb-"))
+        })
+        .collect();
+    let is_flexible_wire = |p: &PartInstance| -> bool {
+        p.name.starts_with("wire_") || bought_sku(p).is_some_and(|s| s.starts_with("wire-awg"))
+    };
+    let is_pcb_soldered_component = |p: &PartInstance| -> bool {
+        if pcb_substrates.is_empty()
+            || p.material.eq_ignore_ascii_case("FR4")
+            || bought_sku(p).is_some_and(|s| s.starts_with("pcb-"))
+        {
+            return false;
+        }
+        pcb_substrates.iter().any(|sub| {
+            let gap_x = (p.bounds.min.x - sub.bounds.max.x)
+                .max(sub.bounds.min.x - p.bounds.max.x)
+                .max(0.0);
+            let gap_y = (p.bounds.min.y - sub.bounds.max.y)
+                .max(sub.bounds.min.y - p.bounds.max.y)
+                .max(0.0);
+            let gap_z = (p.bounds.min.z - sub.bounds.max.z)
+                .max(sub.bounds.min.z - p.bounds.max.z)
+                .max(0.0);
+            (gap_x * gap_x + gap_y * gap_y + gap_z * gap_z).sqrt() <= 1.0
+        })
+    };
+
     let bought_parts: Vec<&PartInstance> = mesh
         .parts
         .iter()
-        .filter(|p| matches!(p.kind, PartKind::Bought { .. }))
+        .filter(|p| {
+            matches!(p.kind, PartKind::Bought { .. })
+                && !is_flexible_wire(p)
+                && !is_pcb_soldered_component(p)
+        })
         .collect();
 
     let mut findings = Vec::new();

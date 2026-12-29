@@ -659,12 +659,12 @@ fn p4_mcp_exposes_8_tools_and_skill_under_2000_tokens() {
         .collect();
     assert_eq!(responses.len(), 4);
 
-    // Check exact 12 tools
+    // Check exact 16 tools
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     for expected in [
         "parts_check",
         "parts_diff",
@@ -678,6 +678,10 @@ fn p4_mcp_exposes_8_tools_and_skill_under_2000_tokens() {
         "parts_multiphysics",
         "parts_measure",
         "parts_drawing",
+        "parts_cam",
+        "parts_solve",
+        "parts_decompile",
+        "parts_board",
     ] {
         assert!(names.contains(expected), "missing MCP tool `{expected}`");
     }

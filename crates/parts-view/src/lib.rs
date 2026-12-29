@@ -32,6 +32,7 @@ pub enum RenderMode {
     FlowVelocity,
     ModalMode,
     TopoDensity,
+    CamStock,
 }
 
 impl RenderMode {
@@ -203,6 +204,53 @@ impl OrbitCamera {
     }
 }
 
+/// Decoupled 3D CNC dexel stock-removal mesh and colored toolpath overlay for [`RenderMode::CamStock`].
+///
+/// Uses plain slice/vec geometry so `parts-view` stays cleanly decoupled from `parts-fab`:
+/// - `stock_positions` / `stock_colors` / `stock_indices`: per-vertex RGB colored dexel stock
+///   (virgin aluminum, satin machined, amber rest material, red gouge).
+/// - `toolpath_segments`: 3D CNC toolpath line segments `(start_xyz, end_xyz, rgb_color)`
+///   (teal rapids, cyan/blue roughing, gold helical bores, red gouges).
+#[derive(Debug, Clone, Default)]
+pub struct CamPreviewOverlay {
+    pub stock_positions: Vec<[f32; 3]>,
+    pub stock_colors: Vec<[f32; 3]>,
+    pub stock_indices: Vec<u32>,
+    pub toolpath_segments: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+}
+
+impl CamPreviewOverlay {
+    pub fn from_slices(
+        stock_positions: &[[f32; 3]],
+        stock_colors: &[[f32; 3]],
+        stock_indices: &[u32],
+        toolpath_segments: &[([f32; 3], [f32; 3], [f32; 3])],
+    ) -> Self {
+        Self {
+            stock_positions: stock_positions.to_vec(),
+            stock_colors: stock_colors.to_vec(),
+            stock_indices: stock_indices.to_vec(),
+            toolpath_segments: toolpath_segments.to_vec(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stock_indices.is_empty() && self.toolpath_segments.is_empty()
+    }
+
+    pub fn bounds(&self) -> Option<Aabb> {
+        let mut b = Aabb::EMPTY;
+        for &p in &self.stock_positions {
+            b.include_point(Vec3::from_array(p));
+        }
+        for &(a, c, _) in &self.toolpath_segments {
+            b.include_point(Vec3::from_array(a));
+            b.include_point(Vec3::from_array(c));
+        }
+        b.is_valid().then_some(b)
+    }
+}
+
 pub struct ViewportState {
     pub mesh: Arc<SceneMesh>,
     pub mesh_rev: u64,
@@ -223,6 +271,8 @@ pub struct ViewportState {
     pub stress_values: Option<Arc<Vec<f32>>>,
     pub stress_rev: u64,
     pub caliper: Option<CaliperMeasurement>,
+    pub cam_preview: Option<Arc<CamPreviewOverlay>>,
+    pub cam_preview_rev: u64,
     pub dirty: bool,
     pub last_viewport_rect: [f32; 4],
 }
@@ -251,6 +301,8 @@ impl ViewportState {
             stress_values: None,
             stress_rev: 0,
             caliper: None,
+            cam_preview: None,
+            cam_preview_rev: 0,
             dirty: true,
             last_viewport_rect: [0.0; 4],
         }
@@ -264,6 +316,39 @@ impl ViewportState {
     pub fn set_caliper(&mut self, m: Option<CaliperMeasurement>) {
         self.caliper = m;
         self.dirty = true;
+    }
+
+    /// Sets live 3D CNC stock-removal mesh & colored toolpath segments for [`RenderMode::CamStock`].
+    pub fn set_cam_stock_preview(
+        &mut self,
+        stock_positions: &[[f32; 3]],
+        stock_colors: &[[f32; 3]],
+        stock_indices: &[u32],
+        toolpath_segments: &[([f32; 3], [f32; 3], [f32; 3])],
+    ) {
+        let overlay = CamPreviewOverlay::from_slices(
+            stock_positions,
+            stock_colors,
+            stock_indices,
+            toolpath_segments,
+        );
+        self.set_cam_preview(if overlay.is_empty() {
+            None
+        } else {
+            Some(Arc::new(overlay))
+        });
+    }
+
+    /// Sets or clears a pre-built [`CamPreviewOverlay`] and marks the viewport dirty.
+    pub fn set_cam_preview(&mut self, overlay: Option<Arc<CamPreviewOverlay>>) {
+        self.cam_preview = overlay;
+        self.cam_preview_rev = self.cam_preview_rev.wrapping_add(1).max(1);
+        self.dirty = true;
+    }
+
+    /// Clears any active 3D CNC stock/toolpath preview overlay.
+    pub fn clear_cam_stock_preview(&mut self) {
+        self.set_cam_preview(None);
     }
 
     /// Sets normalized `[0.0, 1.0]` per-vertex FEA stress values and marks the viewport dirty.
@@ -295,6 +380,23 @@ impl<S> CadCompositor<S> {
             engine: None,
             _marker: PhantomData,
         }
+    }
+
+    /// Convenience proxy forwarding [`ViewportState::set_cam_stock_preview`] into the shared viewport.
+    pub fn set_cam_stock_preview(
+        &mut self,
+        stock_positions: &[[f32; 3]],
+        stock_colors: &[[f32; 3]],
+        stock_indices: &[u32],
+        toolpath_segments: &[([f32; 3], [f32; 3], [f32; 3])],
+    ) {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        state.set_cam_stock_preview(
+            stock_positions,
+            stock_colors,
+            stock_indices,
+            toolpath_segments,
+        );
     }
 }
 
@@ -353,6 +455,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                     state.stress_values.clone(),
                     state.stress_rev,
                     state.caliper.clone(),
+                    state.cam_preview.clone(),
+                    state.cam_preview_rev,
                 )
             };
 
@@ -375,6 +479,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 stress_values,
                 stress_rev,
                 caliper,
+                cam_preview,
+                cam_preview_rev,
             ) = snapshot;
 
             let params = engine::DrawParams {
@@ -401,6 +507,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 },
                 stress_rev,
                 caliper: caliper.as_ref(),
+                cam_preview: cam_preview.as_deref(),
+                cam_preview_rev,
             };
 
             let (device, queue, ui) = (f.device, f.queue, &mut *f.ui);
@@ -481,6 +589,7 @@ pub struct HeadlessRenderOpts {
     pub hidden_parts: Vec<bool>,
     pub stress_values: Option<Arc<Vec<f32>>>,
     pub caliper: Option<CaliperMeasurement>,
+    pub cam_preview: Option<Arc<CamPreviewOverlay>>,
 }
 
 impl Default for HeadlessRenderOpts {
@@ -502,6 +611,7 @@ impl Default for HeadlessRenderOpts {
             hidden_parts: Vec::new(),
             stress_values: None,
             caliper: None,
+            cam_preview: None,
         }
     }
 }
@@ -534,6 +644,51 @@ impl HeadlessRenderOpts {
     /// Builder-style helper attaching a 3D digital caliper dimension-line overlay.
     pub fn with_caliper(mut self, m: CaliperMeasurement) -> Self {
         self.caliper = Some(m);
+        self
+    }
+
+    /// Sets live 3D CNC stock-removal mesh & colored toolpath segments for headless [`RenderMode::CamStock`].
+    pub fn set_cam_stock_preview(
+        &mut self,
+        stock_positions: &[[f32; 3]],
+        stock_colors: &[[f32; 3]],
+        stock_indices: &[u32],
+        toolpath_segments: &[([f32; 3], [f32; 3], [f32; 3])],
+    ) -> &mut Self {
+        let overlay = CamPreviewOverlay::from_slices(
+            stock_positions,
+            stock_colors,
+            stock_indices,
+            toolpath_segments,
+        );
+        self.cam_preview = if overlay.is_empty() {
+            None
+        } else {
+            Some(Arc::new(overlay))
+        };
+        self
+    }
+
+    /// Builder-style helper attaching 3D CNC stock-removal mesh & colored toolpath segments.
+    pub fn with_cam_stock_preview(
+        mut self,
+        stock_positions: &[[f32; 3]],
+        stock_colors: &[[f32; 3]],
+        stock_indices: &[u32],
+        toolpath_segments: &[([f32; 3], [f32; 3], [f32; 3])],
+    ) -> Self {
+        self.set_cam_stock_preview(
+            stock_positions,
+            stock_colors,
+            stock_indices,
+            toolpath_segments,
+        );
+        self
+    }
+
+    /// Builder-style helper attaching a pre-built [`CamPreviewOverlay`].
+    pub fn with_cam_preview(mut self, overlay: Arc<CamPreviewOverlay>) -> Self {
+        self.cam_preview = Some(overlay);
         self
     }
 }
@@ -1311,5 +1466,163 @@ mod tests {
             none_crimson, 0,
             "FeaStress with stress_values=None must not leak overhang_deg as crimson, got {none_crimson}"
         );
+    }
+
+    #[test]
+    fn headless_cam_stock_renders_colored_dexel_stock_and_toolpath_overlay() {
+        let mut stock_positions: Vec<[f32; 3]> = Vec::new();
+        let mut stock_colors: Vec<[f32; 3]> = Vec::new();
+        let mut stock_indices: Vec<u32> = Vec::new();
+
+        let mut push_stock_box = |x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, rgb: [f32; 3]| {
+            let faces = [
+                // Top (+Z)
+                [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                // Front (-Y)
+                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                // Right (+X)
+                [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                // Back (+Y)
+                [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+                // Left (-X)
+                [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+                // Bottom (-Z)
+                [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+            ];
+            for quad in faces {
+                let base = stock_positions.len() as u32;
+                stock_positions.extend_from_slice(&quad);
+                stock_colors.extend_from_slice(&[rgb; 4]);
+                stock_indices.extend_from_slice(&[
+                    base,
+                    base + 1,
+                    base + 2,
+                    base,
+                    base + 2,
+                    base + 3,
+                ]);
+            }
+        };
+
+        // Four stepped CNC dexel stock regions:
+        // Virgin aluminum, satin machined, amber rest material, and vivid red gouge.
+        push_stock_box(-36.0, -18.0, -22.0, 22.0, 0.0, 24.0, [0.47, 0.52, 0.57]); // virgin billet
+        push_stock_box(-18.0, 0.0, -22.0, 22.0, 0.0, 18.0, [0.75, 0.83, 0.87]); // satin machined
+        push_stock_box(0.0, 18.0, -22.0, 22.0, 0.0, 22.0, [0.96, 0.61, 0.17]); // amber rest
+        push_stock_box(18.0, 36.0, -22.0, 22.0, 0.0, 14.0, [0.94, 0.12, 0.08]); // red gouge
+
+        // Colored 3D CNC toolpath lines: teal rapid, cyan roughing, gold helical bore, red gouge.
+        let mut toolpath_segments: Vec<([f32; 3], [f32; 3], [f32; 3])> = vec![
+            ([-32.0, -14.0, 28.0], [32.0, -14.0, 28.0], [0.08, 0.86, 0.82]), // teal rapid
+            ([-32.0, 0.0, 24.0], [14.0, 0.0, 24.0], [0.10, 0.58, 0.98]),     // cyan roughing
+            ([18.0, 4.0, 16.0], [34.0, 4.0, 16.0], [0.98, 0.16, 0.16]),      // red gouge move
+        ];
+        // Gold helical bore descending into machined region
+        let helix_steps = 16usize;
+        for i in 0..helix_steps {
+            let a0 = (i as f32 / helix_steps as f32) * std::f32::consts::TAU * 2.0;
+            let a1 = ((i + 1) as f32 / helix_steps as f32) * std::f32::consts::TAU * 2.0;
+            let z0 = 25.0 - (i as f32 / helix_steps as f32) * 10.0;
+            let z1 = 25.0 - ((i + 1) as f32 / helix_steps as f32) * 10.0;
+            let p0 = [-9.0 + 6.0 * a0.cos(), 6.0 * a0.sin(), z0];
+            let p1 = [-9.0 + 6.0 * a1.cos(), 6.0 * a1.sin(), z1];
+            toolpath_segments.push((p0, p1, [0.98, 0.82, 0.14]));
+        }
+
+        let dummy_mesh = SceneMesh::default();
+        let stock_only_opts = HeadlessRenderOpts {
+            width: 400,
+            height: 280,
+            preset: ViewPreset::Iso,
+            mode: RenderMode::CamStock,
+            ..Default::default()
+        }
+        .with_cam_stock_preview(&stock_positions, &stock_colors, &stock_indices, &[]);
+
+        let full_opts = HeadlessRenderOpts {
+            width: 400,
+            height: 280,
+            preset: ViewPreset::Iso,
+            mode: RenderMode::CamStock,
+            ..Default::default()
+        }
+        .with_cam_stock_preview(
+            &stock_positions,
+            &stock_colors,
+            &stock_indices,
+            &toolpath_segments,
+        );
+
+        let (w, h, stock_rgba) =
+            render_mesh_rgba(&dummy_mesh, &stock_only_opts).expect("CamStock stock render");
+        let (_, _, full_rgba) =
+            render_mesh_rgba(&dummy_mesh, &full_opts).expect("CamStock stock+toolpath render");
+        assert_eq!((w, h), (400, 280));
+        assert!(
+            distinct_luma_count(&full_rgba) > 20,
+            "CamStock render must exhibit rich 3D lighting"
+        );
+
+        let mut amber_stock_px = 0usize;
+        let mut red_gouge_px = 0usize;
+        let mut teal_toolpath_px = 0usize;
+        let mut diff_px = 0usize;
+
+        for (p_stock, p_full) in stock_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full_rgba.as_chunks::<4>().0)
+        {
+            if (p_stock[0] as i32 - p_full[0] as i32).abs()
+                + (p_stock[1] as i32 - p_full[1] as i32).abs()
+                + (p_stock[2] as i32 - p_full[2] as i32).abs()
+                > 30
+            {
+                diff_px += 1;
+            }
+            let (r, g, b) = (p_full[0], p_full[1], p_full[2]);
+            if r > 140 && g > 85 && r > g.saturating_add(20) && g > b.saturating_add(40) {
+                amber_stock_px += 1;
+            } else if r > 145 && r > g.saturating_add(75) && r > b.saturating_add(75) {
+                red_gouge_px += 1;
+            } else if g > 130 && b > 130 && g > r.saturating_add(50) && b > r.saturating_add(50) {
+                teal_toolpath_px += 1;
+            }
+        }
+
+        assert!(
+            amber_stock_px > 400,
+            "expected >400 amber rest-material stock pixels, got {amber_stock_px}"
+        );
+        assert!(
+            red_gouge_px > 400,
+            "expected >400 red gouge stock pixels, got {red_gouge_px}"
+        );
+        assert!(
+            teal_toolpath_px > 60,
+            "expected >60 teal/cyan CNC toolpath overlay pixels, got {teal_toolpath_px}"
+        );
+        assert!(
+            diff_px > 200,
+            "expected toolpath overlay to visibly paint >200 pixels over stock, got {diff_px}"
+        );
+
+        let png = render_mesh_png(&dummy_mesh, &full_opts).expect("CamStock PNG encode");
+        assert!(png.len() > 256);
+        assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+        // Also verify ViewportState::set_cam_stock_preview updates rev & dirty flag cleanly
+        let mut vp = ViewportState::new(Arc::new(make_shaded_box_and_occluder_scene()));
+        vp.dirty = false;
+        vp.set_cam_stock_preview(
+            &stock_positions,
+            &stock_colors,
+            &stock_indices,
+            &toolpath_segments,
+        );
+        assert!(vp.dirty);
+        assert!(vp.cam_preview_rev >= 1);
+        assert!(vp.cam_preview.is_some());
     }
 }

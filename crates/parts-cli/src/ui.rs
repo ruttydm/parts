@@ -9,14 +9,16 @@
 //! - measurements are never cut off with an ellipsis: they shorten to their leading quantity or
 //!   wrap.
 
+use crate::multiphysics;
 use crate::state::{AppState, CodeDiffBase, CodeDiffLine, DiffLineKind, PhysicsRule, Tab};
 use crate::theme::{Palette, ToolpathInks, blend};
 use parts_fab::{
-    BedExclusionZone, BomRow, InfillPattern, LayerToolpath, OrientationRecommendation,
-    PlatePlacement, SeamStyle, SliceSegment, SupportStyle, ToolpathKind, ToolpathMove,
+    BedExclusionZone, BomRow, CncPostProcessor, InfillPattern, LayerToolpath,
+    OrientationRecommendation, PlatePlacement, SeamStyle, SliceSegment, SupportStyle,
+    ToolpathKind, ToolpathMove,
 };
 use parts_geom::{Aabb, DiffTag, FaceMeta, PartInstance, PartKind, SurfaceKind};
-use parts_lang::ModelKind;
+use parts_lang::{ModelKind, PartDoc, UseTarget};
 use parts_proof::{CheckItem, DiagnosticCode, Severity};
 use parts_sim::PrintOrientation;
 use parts_view::{RenderMode, SectionAxis, VIEWPORT_SLOT, ViewPreset};
@@ -496,7 +498,7 @@ fn sidebar(s: &AppState, p: &Palette, frame: Frame) -> El {
         .pb(4.0)
         .gap(4.0)
         .child(models_section(s, p))
-        .child(parts_section(s, p))
+        .child(parts_section(s, p, frame))
         .child(checks_section(s, p, frame))
         .child(pins_section(s, p));
 
@@ -536,6 +538,10 @@ fn models_section(s: &AppState, p: &Palette) -> El {
             "Forced-Air Robotic Actuator Pod".to_string(),
             "actuator-pod.parts".to_string(),
         ),
+        (
+            "Rover Joint Actuator v3".to_string(),
+            "rover-actuator.parts".to_string(),
+        ),
     ];
     if let Some(ext) = &s.external_path {
         let name = ext
@@ -570,7 +576,7 @@ fn models_section(s: &AppState, p: &Palette) -> El {
     sec
 }
 
-fn parts_section(s: &AppState, p: &Palette) -> El {
+fn parts_section(s: &AppState, p: &Palette, frame: Frame) -> El {
     let mut sec = col().gap(1.0).child(
         section_label("Parts", Some(format!("{:.1} g", s.mesh.total_mass_g)), p)
             .help("Solid mass, before infill"),
@@ -578,36 +584,54 @@ fn parts_section(s: &AppState, p: &Palette) -> El {
     if s.mesh.parts.is_empty() {
         return sec.child(empty_note("No solid loaded", p));
     }
-    for members in part_rows(s) {
+    let rows = part_rows(s);
+    // A long list closes up to the step of the models above it, so the checks stay in view.
+    let row_h = if rows.len() > 14 { 18.0 } else { 22.0 };
+    for members in rows {
         let first = &s.mesh.parts[members[0]];
         let hidden = members.iter().all(|&i| s.is_part_hidden(i));
         let kind = if hidden {
             "Hidden"
         } else {
-            Process::of_part(first).label()
+            Process::of_part_in_doc(first, &s.doc).label()
         };
         let ink = if hidden { p.text_dim } else { p.text };
         let count = members.len();
         let mass: f32 = members.iter().map(|&i| s.mesh.parts[i].mass_g).sum();
         let verb = if hidden { "Show" } else { "Hide" };
 
+        let full = part_row_name(s, &members);
+        // A narrow sidebar leaves out which subassembly a part came with; the tooltip has it.
+        let shown = match full.rsplit_once('.') {
+            Some((_, leaf)) if frame.compact => leaf.to_string(),
+            _ => full.clone(),
+        };
         let mut name = row().grow(1.0).min_w(0.0).gap(6.0).items_baseline().child(
-            text(part_row_name(s, &members))
+            text(shown)
                 .font(BODY)
                 .color(ink)
                 .truncate_middle()
                 .shrink(),
         );
+        let board = is_board_row(s, &members);
         if count > 1 {
-            name = name.child(text(format!("×{count}")).font(META_NUM).color(p.text_dim));
+            // `×` promises copies of one thing; a board carries different ones.
+            let tally = if board {
+                format!("{count} parts")
+            } else {
+                format!("×{count}")
+            };
+            name = name.child(text(tally).font(META_NUM).color(p.text_dim));
         }
         sec = sec.child(
             list_row(format!("part_row_{}", members[0]), false, p)
-                .h(22.0)
-                .help(if count > 1 {
+                .h(row_h)
+                .help(if board {
+                    format!("{verb} the board and everything on it")
+                } else if count > 1 {
                     format!("{verb} all {count}: {}", first.label)
                 } else {
-                    format!("{verb} part")
+                    format!("{verb} {full}")
                 })
                 .child(part_dot(first.color, hidden, p))
                 .child(
@@ -639,15 +663,63 @@ enum Process {
     Sheet,
     Print,
     Pcb,
+    Wire,
+    Tpms,
+    Std,
     Buy,
 }
 
 impl Process {
     fn of_part(part: &PartInstance) -> Self {
-        match part.kind {
-            PartKind::Bought { .. } => Self::Buy,
+        let lower_name = part.name.to_ascii_lowercase();
+        if lower_name.starts_with("wire_") {
+            return Self::Wire;
+        }
+        if lower_name.contains("tpms") || lower_name.contains("gyroid") || lower_name.contains("lattice") {
+            return Self::Tpms;
+        }
+        match &part.kind {
+            PartKind::Bought { sku } => {
+                if sku.starts_with("WIRE-AWG") {
+                    Self::Wire
+                } else {
+                    Self::Buy
+                }
+            }
             PartKind::Printed => Self::of_made(&part.material, &[&part.name, &part.label]),
         }
+    }
+
+    fn of_part_in_doc(part: &PartInstance, doc: &PartDoc) -> Self {
+        let lower_name = part.name.to_ascii_lowercase();
+        if lower_name.starts_with("wire_")
+            || matches!(&part.kind, PartKind::Bought { sku } if sku.starts_with("WIRE-AWG"))
+        {
+            return Self::Wire;
+        }
+        if doc
+            .lattices
+            .iter()
+            .any(|l| part.name == l.target || part.name.starts_with(&format!("{}.", l.target)))
+            || lower_name.contains("tpms")
+        {
+            return Self::Tpms;
+        }
+        if doc
+            .boards
+            .iter()
+            .any(|b| part.name == b.alias || part.name.starts_with(&format!("{}_", b.alias)))
+            || part.material.eq_ignore_ascii_case("FR4")
+        {
+            return Self::Pcb;
+        }
+        if doc.uses.iter().any(|u| {
+            matches!(u.target, UseTarget::Std(_) | UseTarget::PackItem(_))
+                && (part.name == u.alias || part.name.starts_with(&format!("{}.", u.alias)))
+        }) {
+            return Self::Std;
+        }
+        Self::of_part(part)
     }
 
     /// The engine calls everything it does not buy "printed"; the material says how it is made.
@@ -694,38 +766,96 @@ impl Process {
             Self::Sheet => "Sheet",
             Self::Print => "Print",
             Self::Pcb => "PCB",
+            Self::Wire => "Wire",
+            Self::Tpms => "TPMS",
+            Self::Std => "Std",
             Self::Buy => "Buy",
         }
     }
 }
 
 /// Part indices, one entry per sidebar row: identical bought hardware shares a row, because four
-/// of the same screw are one line on the bill of materials and one decision in the viewport.
+/// of the same screw are one line on the bill of materials and one decision in the viewport. The
+/// copies a pattern makes (`fin_0` to `fin_11`) share one for the same reason, and a circuit board
+/// arrives with its components on it.
 fn part_rows(s: &AppState) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut by_sku: HashMap<&str, usize> = HashMap::new();
+    // Copies come from one `part` block, so they agree on process, material and colour. Parts that
+    // merely number alike do not, and keep their own rows.
+    let mut by_stem: HashMap<(&str, &'static str, &str, [u32; 3]), usize> = HashMap::new();
+    let mut by_board: HashMap<&str, usize> = HashMap::new();
     for (idx, part) in s.mesh.parts.iter().enumerate() {
-        if let PartKind::Bought { sku } = &part.kind {
-            if let Some(&at) = by_sku.get(sku.as_str()) {
-                rows[at].push(idx);
-                continue;
+        let shared = match &part.kind {
+            PartKind::Bought { .. } if board_of(s, part).is_some() => {
+                board_of(s, part).map(|board| by_board.entry(board).or_insert(rows.len()))
             }
-            by_sku.insert(sku, rows.len());
+            PartKind::Bought { sku } => Some(by_sku.entry(sku.as_str()).or_insert(rows.len())),
+            PartKind::Printed => pattern_stem(&part.name).map(|stem| {
+                let process = Process::of_part_in_doc(part, &s.doc).label();
+                let color = part.color.map(f32::to_bits);
+                by_stem
+                    .entry((stem, process, part.material.as_str(), color))
+                    .or_insert(rows.len())
+            }),
+        };
+        match shared {
+            Some(&mut at) if at < rows.len() => rows[at].push(idx),
+            _ => rows.push(vec![idx]),
         }
-        rows.push(vec![idx]);
     }
     rows
 }
 
-/// A lone part keeps its own name; a group takes the name its `buy` line declares.
+/// The `board` a bought part belongs to: the bare board itself, or a component soldered to it.
+fn board_of<'a>(s: &'a AppState, part: &PartInstance) -> Option<&'a str> {
+    let mut boards = s.doc.boards.iter().map(|b| b.alias.as_str());
+    boards.find(|alias| {
+        part.name
+            .strip_prefix(alias)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    })
+}
+
+fn is_board_row(s: &AppState, members: &[usize]) -> bool {
+    let first = &s.mesh.parts[members[0]];
+    members.len() > 1
+        && matches!(first.kind, PartKind::Bought { .. })
+        && board_of(s, first).is_some()
+}
+
+/// The name a pattern numbered its copies from: `fin` for `fin_3`, `spacer` for `spacer_0_1`.
+fn pattern_stem(name: &str) -> Option<&str> {
+    let cut = |name| match str::rsplit_once(name, '_') {
+        Some((stem, copy))
+            if !stem.is_empty()
+                && !copy.is_empty()
+                && copy.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some(stem)
+        }
+        _ => None,
+    };
+    let stem = cut(name)?;
+    Some(cut(stem).unwrap_or(stem))
+}
+
+/// A lone part keeps its own name; a group takes the one its source line declares.
 fn part_row_name(s: &AppState, members: &[usize]) -> String {
     let first = &s.mesh.parts[members[0]];
-    let PartKind::Bought { sku } = &first.kind else {
-        return first.name.clone();
-    };
     if members.len() == 1 {
-        return first.name.clone();
+        // The engine files wires under `wire_`; the row already says `Wire` beside the name.
+        return match first.name.strip_prefix("wire_") {
+            Some(net) if Process::of_part(first) == Process::Wire => net.to_string(),
+            _ => first.name.clone(),
+        };
     }
+    if let Some(board) = board_of(s, first).filter(|_| is_board_row(s, members)) {
+        return board.to_string();
+    }
+    let PartKind::Bought { sku } = &first.kind else {
+        return pattern_stem(&first.name).unwrap_or(&first.name).to_string();
+    };
     let mut declared = s.doc.bought.iter().filter(|b| b.sku == *sku);
     match (declared.next(), declared.next()) {
         (Some(only), None) => only.name.clone(),
@@ -946,8 +1076,9 @@ fn calibration_footer(s: &AppState, p: &Palette) -> El {
 /// The last thing that happened, unless a readout over the model is saying it already.
 fn footer_toast(s: &AppState) -> Option<&str> {
     let toast = s.status_toast.as_deref()?;
-    let told =
-        s.tab == Tab::TryIt && field_readout(s).is_some_and(|readout| readout.figures == toast);
+    let told = s.tab == Tab::TryIt
+        && (field_readout(s).is_some_and(|readout| readout.figures == toast)
+            || s.solve_summary().is_some_and(|summary| summary == toast));
     (!told).then_some(toast)
 }
 
@@ -1044,11 +1175,12 @@ fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
         .min_w(0.0)
         .child(
             viewport_stage(s, p, frame, true)
-                .child(tool_stack().child(tool_dock(s, p)).children(caliper_pill(
-                    s,
-                    p,
-                    frame.content_w() - 28.0,
-                )))
+                .child(
+                    tool_stack()
+                        .child(tool_dock(s, p))
+                        .children(cam_stock_pill(s, p))
+                        .children(caliper_pill(s, p, frame.content_w() - 28.0)),
+                )
                 .child(camera_dock(p)),
         )
         .child(params_rail(s, p, frame))
@@ -1130,6 +1262,20 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
                 })),
         );
     }
+    if s.has_cam_or_cnc() || mode == RenderMode::CamStock {
+        let active = mode == RenderMode::CamStock;
+        dock = dock.child(
+            hud_button("mode_cam", active, p)
+                .px(8.0)
+                .help("3D CNC dexel stock removal & colored toolpaths")
+                .on_press(|st: &mut AppState| st.set_render_mode(RenderMode::CamStock))
+                .child(text("CAM").font(META_STRONG).color(if active {
+                    p.text
+                } else {
+                    p.text_muted
+                })),
+        );
+    }
     dock = dock.child(el().w(1.0).h(14.0).mx(4.0).fill(p.border_strong));
 
     let section_note = match axis {
@@ -1188,6 +1334,74 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
         p,
         AppState::toggle_caliper_mode,
     ))
+}
+
+/// Compact floating CAM simulation progress scrubber + post readout while `RenderMode::CamStock`
+/// is active in the View tab.
+fn cam_stock_pill(s: &AppState, p: &Palette) -> Option<El> {
+    if s.render_mode() != RenderMode::CamStock {
+        return None;
+    }
+    let post = multiphysics::cam_post_display(s.cam_post);
+    let pct = (s.cam_sim_progress * 100.0).round() as u32;
+    let (sev, summary) = match &s.cam_bundle {
+        Some(b) => {
+            let ver = &b.program.verification;
+            let s_ver = if ver.gouge_free && ver.clamp_clear {
+                Severity::Pass
+            } else {
+                Severity::Fail
+            };
+            let tag = if ver.gouge_free && ver.clamp_clear {
+                "0 gouges".to_string()
+            } else if !ver.gouge_free {
+                format!("#GOUGE! {:.2} mm", ver.max_gouge_mm)
+            } else {
+                format!("#CLAMP! {} hits", ver.clamp_collisions)
+            };
+            (
+                s_ver,
+                format!(
+                    "{post} · {} ops · {:.1} min · {tag}",
+                    b.program.operations.len(),
+                    b.program.total_time_min
+                ),
+            )
+        }
+        None => (Severity::Warn, format!("{post} · not simulated yet")),
+    };
+
+    let pill = row()
+        .key("cam_sim_pill")
+        .h(34.0)
+        .px(11.0)
+        .gap(10.0)
+        .items_center()
+        .radius(p.rounded(1.6))
+        .child(severity_glyph(sev, 12.0, p))
+        .child(text(summary).font(META_STRONG.features("'tnum' 1")).color(p.text))
+        .child(el().w(1.0).h(14.0).fill(p.border_strong))
+        .child(text("Stock sim").font(META).color(p.text_muted))
+        .child(
+            row().w(116.0).child(slider(
+                "cam_sim_scrubber".to_string(),
+                SliderLook {
+                    frac: s.cam_sim_progress,
+                    origin: None,
+                    fill: p.accent,
+                },
+                p,
+                AppState::set_cam_sim_progress,
+            )),
+        )
+        .child(
+            text(format!("{pct}%"))
+                .w(32.0)
+                .align(Align::End)
+                .font(MONO_SMALL)
+                .color(p.text),
+        );
+    Some(floating_solid(pill, p))
 }
 
 fn hud_toggle(
@@ -1298,8 +1512,12 @@ fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> El 
         return stage;
     }
 
-    for marker in pin_markers(s, p) {
-        stage = stage.child(marker);
+    // Pins mark faces of the finished part. The stock simulation shows a billet in its place, and
+    // they would hang in the air above it.
+    if s.render_mode() != RenderMode::CamStock {
+        for marker in pin_markers(s, p) {
+            stage = stage.child(marker);
+        }
     }
     // While measuring, a click picks an end of the measurement and the pill has the answer.
     if let Some(face) = selected_face(s).filter(|_| !s.caliper_mode) {
@@ -1422,7 +1640,15 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             ("Load path", Color::srgb_u8(240, 180, 41)),
             ("Spine", Color::srgb_u8(255, 244, 194)),
         ],
+        RenderMode::CamStock => &[
+            ("Billet", Color::srgb_u8(120, 133, 145)),
+            ("Machined", Color::srgb_u8(191, 212, 222)),
+            ("Rest", Color::srgb_u8(245, 156, 43)),
+            ("Gouge", red),
+        ],
     };
+    // Orange stock and bright toolpaths fill the stage right behind this key.
+    let busy = mode == RenderMode::CamStock;
     let mut keys = row().gap(14.0).items_center();
     for (label, color) in entries {
         keys = keys.child(
@@ -1436,7 +1662,11 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
                         // The lowest step of a scale can be as dark as the panel under it.
                         .border(1.0, p.text.alpha(0.22)),
                 )
-                .child(text(*label).font(META_STRONG).color(p.text_muted)),
+                .child(
+                    text(*label)
+                        .font(META_STRONG)
+                        .color(if busy { p.text } else { p.text_muted }),
+                ),
         );
     }
 
@@ -1475,7 +1705,11 @@ fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> Option
             .justify_center()
             .hover_passes_below()
             .wheel_passes_below()
-            .child(floating(legend, p)),
+            .child(if busy {
+                floating_solid(legend, p)
+            } else {
+                floating(legend, p)
+            }),
     )
 }
 
@@ -2862,6 +3096,7 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         viewport_stage(s, p, frame, false).child(
                             tool_stack()
                                 .child(try_actions_dock(s, p))
+                                .children(solve_pareto_card(s, p))
                                 .children(field_readout(s).map(|r| readout_pill(s, r, stage_w, p)))
                                 .children(caliper_pill(s, p, stage_w)),
                         ),
@@ -2872,13 +3107,35 @@ fn try_it_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(proof_audit(s, p, frame))
 }
 
-/// Compact viewport action dock in Try It for SIMP topology optimization, toolpath-exact FEA,
-/// and live joint playback.
+/// Compact viewport action dock in Try It for Autonomous Parametric Solve, SIMP topology
+/// optimization, toolpath-exact FEA, and live joint playback.
 fn try_actions_dock(s: &AppState, p: &Palette) -> El {
+    let solve_active = s.solve_report.is_some();
     let topo_active = s.render_mode() == RenderMode::TopoDensity;
     let tp_active = s.shows_toolpath_fea();
     let mut dock = hud(p)
         .key("try_actions_dock")
+        .child(
+            hud_button("btn_try_solve", solve_active, p)
+                .px(8.0)
+                .help(if solve_active {
+                    "Hide the Autonomous Solve & Pareto panel"
+                } else {
+                    "Optimize bounded parameters against every proof rule and plot the Pareto front"
+                })
+                .on_press(|st: &mut AppState| {
+                    if st.solve_report.is_some() {
+                        st.solve_report = None;
+                    } else {
+                        st.run_autonomous_solve();
+                    }
+                })
+                .child(text("Solve").font(META_STRONG).color(if solve_active {
+                    p.text
+                } else {
+                    p.text_muted
+                })),
+        )
         .child(
             hud_button("btn_try_optimize", topo_active, p)
                 .px(8.0)
@@ -2950,6 +3207,250 @@ fn try_actions_dock(s: &AppState, p: &Palette) -> El {
             );
     }
     dock
+}
+
+/// What the solver found, under the button that started it. Narrow and low, because the model it
+/// is about stands right behind it.
+fn solve_pareto_card(s: &AppState, p: &Palette) -> Option<El> {
+    const W: f32 = 265.0;
+    const PAD: f32 = 11.0;
+    const PLOT_H: f32 = 72.0;
+    let rep = s.solve_report.as_ref()?;
+    let sev = if rep.converged {
+        Severity::Pass
+    } else {
+        Severity::Warn
+    };
+    let inner = W - PAD * 2.0;
+
+    let rules = &rep.best.constraints;
+    let passed = rules.iter().filter(|c| c.passed).count();
+    let mut tally = format!("{passed}/{} rules", rules.len());
+    if rep.constraints_fixed > 0 {
+        tally += &format!(" · {} fixed", rep.constraints_fixed);
+    }
+    let outcome = format!(
+        "{} · Mass {}",
+        if rep.converged { "Converged" } else { "Best effort" },
+        signed_percent(rep.mass_delta_pct)
+    );
+
+    let header = row()
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(severity_glyph(sev, 12.0, p))
+        .child(text("Autonomous Solve").font(LABEL).color(p.text).grow(1.0))
+        .child(
+            text(format!("{} evals", rep.evaluations_used))
+                .font(META_NUM)
+                .color(p.text_muted),
+        )
+        .child(
+            quiet_button("btn_solve_dismiss", p)
+                .size(20.0, 20.0)
+                .center()
+                .label("Close solve")
+                .help("Close, and leave the parameters as they are")
+                .on_press(|st: &mut AppState| st.solve_report = None)
+                .child(glyph(Glyph::Close, 11.0, p.text_dim)),
+        );
+    let result = row()
+        .w_full()
+        .flex_wrap()
+        .gaps(2.0, 8.0)
+        .items_baseline()
+        .justify_between()
+        .child(
+            text(outcome)
+                .font(META_STRONG.features("'tnum' 1"))
+                .color(p.text),
+        )
+        .child(text(tally).font(META_NUM).color(p.text_muted));
+    let keep = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            text(format!(
+                "{:.1} g · SF {:.2}×",
+                rep.best.mass_g, rep.best.min_sf
+            ))
+            .font(MONO_SMALL)
+            .color(p.text),
+        )
+        .child(
+            soft_button("btn_solve_keep_best", p)
+                .h(24.0)
+                .px(11.0)
+                .fill(p.accent)
+                .hover_brightness(1.08)
+                .help("Write the winning parameter values into the .parts file")
+                .on_press(AppState::keep_best_solve)
+                .child(text("Keep best").font(META_STRONG).color(p.on_accent)),
+        );
+
+    let card = col()
+        .key("solve_pareto_card")
+        .w(W)
+        .px(PAD)
+        .pt(7.0)
+        .pb(9.0)
+        .gap(7.0)
+        .radius(p.rounded(1.6))
+        .child(col().w_full().gap(3.0).child(header).child(result))
+        .child(pareto_plot(rep, inner, PLOT_H, p))
+        .child(winning_params(rep, inner, p))
+        .child(keep);
+    Some(floating_solid(card, p))
+}
+
+/// `−22.3%`, with a real minus sign.
+fn signed_percent(value: f32) -> String {
+    format!("{value:+.1}%").replace('-', "−")
+}
+
+/// The winning values as small tags that wrap, so every name stays whole. What the solver moved
+/// comes first; a long model keeps its tail in the tooltip.
+fn winning_params(rep: &parts_sim::SolveReport, room: f32, p: &Palette) -> El {
+    const SHOWN: usize = 6;
+    let mut won: Vec<(&str, f32, bool)> = rep
+        .best_param_map
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, value))| {
+            let before = rep.initial.params.get(idx);
+            let moved = before.is_none_or(|was| (was - value).abs() > 5e-3);
+            (name.as_str(), *value, moved)
+        })
+        .collect();
+    won.sort_by_key(|&(_, _, moved)| !moved);
+
+    let tag = || {
+        row()
+            .h(18.0)
+            .px(6.0)
+            .gap(5.0)
+            .items_center()
+            .max_w(room)
+            .radius(p.rounded(0.7))
+            .border(1.0, p.border_strong)
+    };
+    let mut tags = row()
+        .key("solve_params")
+        .w_full()
+        .flex_wrap()
+        .gaps(4.0, 4.0);
+    for &(name, value, moved) in won.iter().take(SHOWN) {
+        tags = tags.child(
+            tag()
+                .help(if moved { "Changed by the solver" } else { "Unchanged" })
+                .child(text(name).font(MONO_SMALL).color(p.text_muted))
+                .child(text(short_figure(value)).font(MONO_SMALL).color(if moved {
+                    p.text
+                } else {
+                    p.text_muted
+                })),
+        );
+    }
+    if won.len() > SHOWN {
+        let rest: Vec<String> = won[SHOWN..]
+            .iter()
+            .map(|(name, value, _)| format!("{name} {}", short_figure(*value)))
+            .collect();
+        tags = tags.child(
+            tag().help(rest.join(", ")).child(
+                text(format!("+{} more", rest.len()))
+                    .font(META)
+                    .color(p.text_muted),
+            ),
+        );
+    }
+    tags
+}
+
+/// Two decimals at most, and none that say nothing: `22.32`, `6.4`, `55`.
+fn short_figure(value: f32) -> String {
+    let figure = format!("{value:.2}");
+    figure
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
+}
+
+/// Mass against the lowest safety factor: the file as it stands, the front, and the winner.
+fn pareto_plot(rep: &parts_sim::SolveReport, w: f32, h: f32, p: &Palette) -> El {
+    const PAD_X: f32 = 10.0;
+    const PAD_T: f32 = 9.0;
+    // The strip under the axis holds its caption.
+    const PAD_B: f32 = 18.0;
+    const CAPTION: TextStyle = TextStyle::new(10.0, 400.0).features("'tnum' 1");
+
+    let front = &rep.pareto_frontier;
+    let ends = [&rep.initial, &rep.best].map(|e| (e.mass_g, e.min_sf));
+    let points = || {
+        let front = front.iter().map(|pt| (pt.mass_g, pt.min_sf));
+        front.chain(ends)
+    };
+    let span = |values: &mut dyn Iterator<Item = f32>| {
+        values.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+    };
+    let (light, heavy) = span(&mut points().map(|(mass, _)| mass));
+    let (weak, strong) = span(&mut points().map(|(_, sf)| sf));
+    let (left, right, base) = (PAD_X, w - PAD_X, h - PAD_B);
+    // Marks keep clear of the axes they are read against.
+    let (x0, x1, y0, y1) = (left + 7.0, right - 5.0, base - 7.0, PAD_T + 1.0);
+    let at = |(mass, sf): (f32, f32)| {
+        let across = ((mass - light) / (heavy - light).max(0.5)).clamp(0.0, 1.0);
+        let up = ((sf - weak) / (strong - weak).max(0.2)).clamp(0.0, 1.0);
+        [x0 + across * (x1 - x0), y0 - up * (y0 - y1)]
+    };
+    let dot = |shape: Shape, [x, y]: [f32; 2], r: f32, ink: Color| {
+        shape.rounded_rect([x - r, y - r, r * 2.0, r * 2.0], r, ink)
+    };
+
+    let ground = blend(p.bg, p.panel, 0.55);
+    let mut shape = Shape::new().stroke(
+        vec![[left, PAD_T], [left, base], [right, base]],
+        1.0,
+        p.border_strong,
+    );
+    let line: Vec<[f32; 2]> = front.iter().map(|pt| at((pt.mass_g, pt.min_sf))).collect();
+    if line.len() >= 2 {
+        shape = shape.stroke(line.clone(), 1.5, p.pass);
+    }
+    let [x, y] = at(ends[0]);
+    shape = shape.rounded_rect([x - 3.0, y - 3.0, 6.0, 6.0], 1.5, p.text_dim);
+    for point in line {
+        shape = dot(shape, point, 2.5, p.pass);
+    }
+    // A ring of the ground lifts the winner off the line it sits on.
+    let winner = at(ends[1]);
+    shape = dot(dot(shape, winner, 5.5, ground), winner, 4.0, p.accent);
+
+    let caption = |words: String| text(words).font(CAPTION).color(p.text_dim);
+    el().key("solve_plot")
+        .w(w)
+        .h(h)
+        .radius(p.rounded(0.8))
+        .fill(ground)
+        .border(1.0, p.border)
+        .help(format!(
+            "{} trade-offs no other design beats. Large dot: the winner. Square: the file as it was",
+            front.len()
+        ))
+        .child(canvas(shape.view_box(w, h)).size(w, h))
+        // Light and strong at once is the corner no design reaches, so the caption is safe there.
+        .child(caption("Min SF".to_string()).absolute(left + 5.0, 3.0))
+        .child(
+            row()
+                .absolute(left, h - 15.0)
+                .w(right - left)
+                .justify_between()
+                .child(caption(format!("{light:.1}")))
+                .child(caption("Mass (g)".to_string()))
+                .child(caption(format!("{heavy:.1}"))),
+        )
 }
 
 /// What the field on the model came to, for the two solves that have no place on the bench.
@@ -5340,8 +5841,284 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(primary.mt(12.0))
         .child(models.mt(EXPORT_GAP))
         .child(sheets.mt(EXPORT_GAP))
+        .children(
+            s.doc
+                .cam_setup
+                .is_some()
+                .then(|| cam_build_section(s, p))
+                .flatten()
+                .map(|cam| cam.mt(14.0)),
+        )
+        .children(harness_build_section(s, p).map(|h| h.mt(12.0)))
         .children(shop_summary(s, p).map(|facts| facts.mt(12.0)))
         .child(bill_of_materials(s, p, frame).mt(18.0))
+        .children(
+            s.doc
+                .cam_setup
+                .is_none()
+                .then(|| cam_build_section(s, p))
+                .flatten()
+                .map(|cam| cam.mt(14.0)),
+        )
+}
+
+/// Interactive CNC CAM bar in Build It for models with machined metal parts or `cam { ... }`.
+fn cam_build_section(s: &AppState, p: &Palette) -> Option<El> {
+    if !s.has_cam_or_cnc() {
+        return None;
+    }
+    let post_btn = |key: &'static str, label: &'static str, post: CncPostProcessor| {
+        choice(key, label, s.cam_post == post, p, move |st| {
+            st.set_cam_post(post)
+        })
+        .px(8.0)
+    };
+    let post_bar = segmented("cam_post_toggle", p)
+        .child(post_btn("cam_post_grbl", "GRBL", CncPostProcessor::Grbl))
+        .child(post_btn(
+            "cam_post_linuxcnc",
+            "LinuxCNC",
+            CncPostProcessor::LinuxCnc,
+        ))
+        .child(post_btn("cam_post_haas", "Haas", CncPostProcessor::HaasNgc))
+        .child(post_btn("cam_post_fanuc", "Fanuc", CncPostProcessor::Fanuc));
+
+    let (sev, badge, metrics_line) = match &s.cam_bundle {
+        Some(b) => {
+            let ver = &b.program.verification;
+            let phys = &b.milling_physics;
+            let ok = ver.gouge_free && ver.clamp_clear;
+            let badge = if ok {
+                "0 gouges".to_string()
+            } else if !ver.gouge_free {
+                format!("#GOUGE! {:.2} mm", ver.max_gouge_mm)
+            } else {
+                format!("#CLAMP! {} hits", ver.clamp_collisions)
+            };
+            let line = format!(
+                "{:.1} min · MRR {:.1} cm³/min",
+                b.program.total_time_min, phys.mrr_cm3_min
+            );
+            (if ok { Severity::Pass } else { Severity::Fail }, badge, line)
+        }
+        None => (
+            Severity::Warn,
+            "Not planned".to_string(),
+            "Export or preview to plan the cuts".to_string(),
+        ),
+    };
+
+    Some(
+        col()
+            .key("build_cam_section")
+            .w_full()
+            .px(11.0)
+            .py(10.0)
+            .gap(8.0)
+            .radius(p.rounded(1.2))
+            .fill(p.panel)
+            .border(1.0, p.border)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(text("CNC CAM").font(TITLE_SMALL).color(p.text))
+                    .child(
+                        row()
+                            .gap(5.0)
+                            .items_center()
+                            .child(severity_glyph(sev, 12.0, p))
+                            .child(text(badge).font(MONO_SMALL).color(p.text)),
+                    ),
+            )
+            .child(post_bar)
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gaps(6.0, 8.0)
+                    .items_center()
+                    .justify_between()
+                    .child(text(metrics_line).font(MONO_SMALL).color(p.text_muted))
+                    .children(s.cam_bundle.as_ref().map(|b| chatter_badge(b, p))),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        soft_button("btn_export_cnc_nc", p)
+                            .fill(p.on_panel())
+                            .grow(1.0)
+                            .w(0.0)
+                            .h(28.0)
+                            .help("Export CNC .nc G-code and Markdown setup sheet")
+                            .on_press(|st: &mut AppState| {
+                                if let Err(err) = st.export_cam_gcode() {
+                                    st.status_toast = Some(format!("CAM export failed: {err}"));
+                                }
+                            })
+                            .child(text("Export CNC .nc").font(LABEL).color(p.text)),
+                    )
+                    .child(
+                        soft_button("btn_preview_cam_3d", p)
+                            .fill(p.on_panel())
+                            .grow(1.0)
+                            .w(0.0)
+                            .h(28.0)
+                            .help("Inspect 3D dexel stock removal and colored toolpaths")
+                            .on_press(AppState::preview_cam_in_3d)
+                            .child(text("Preview Stock 3D").font(LABEL).color(p.text)),
+                    ),
+            ),
+    )
+}
+
+/// Whether the heaviest cut runs quietly, and what to change when it does not.
+fn chatter_words(phys: &parts_sim::MillingPhysicsReport) -> (Severity, String) {
+    // Cut down, never up: 0.97 is not a margin of 1.0, and a depth limit is a limit.
+    let floor = |value: f32, steps: f32| (value * steps).floor() / steps;
+    let margin = floor(phys.chatter_margin, 10.0);
+    if phys.diagnostic.as_deref() == Some("#APPROX!") {
+        return (Severity::Warn, "#APPROX! chatter unknown".to_string());
+    }
+    if phys.chatter_margin >= 1.0 {
+        return (Severity::Pass, format!("Stable {margin:.1}×"));
+    }
+    let fix = match phys.recommended_rpm {
+        // No spindle speed clears it, so the cut has to get shallower.
+        0 => format!("cut ≤ {:.2} mm", floor(phys.critical_ap_lim_mm, 100.0)),
+        rpm if rpm % 1000 == 0 => format!("try {}k RPM", rpm / 1000),
+        rpm => format!("try {rpm} RPM"),
+    };
+    (Severity::Warn, format!("#CHATTER! {margin:.1}× · {fix}"))
+}
+
+fn chatter_badge(bundle: &multiphysics::CamSuiteBundle, p: &Palette) -> El {
+    let phys = &bundle.milling_physics;
+    let (severity, words) = chatter_words(phys);
+    let help = if severity == Severity::Pass {
+        format!("{} stays below its chatter limit", bundle.analyzed_operation)
+    } else if phys.recommended_rpm > 0 {
+        format!(
+            "{} will chatter at this depth; the suggested speed is stable",
+            bundle.analyzed_operation
+        )
+    } else {
+        format!(
+            "{} will chatter, and no stable spindle speed was found for this depth",
+            bundle.analyzed_operation
+        )
+    };
+    let badge = row()
+        .key("cam_chatter_badge")
+        .h(20.0)
+        .gap(5.0)
+        .items_center()
+        .help(help)
+        .child(severity_glyph(severity, 12.0, p))
+        .child(
+            text(words)
+                .font(MONO_SMALL)
+                .color(if severity == Severity::Pass {
+                    p.text
+                } else {
+                    p.warn
+                }),
+        );
+    if severity == Severity::Pass {
+        badge
+    } else {
+        badge.px(7.0).radius(p.rounded(0.8)).fill(p.warn_soft)
+    }
+}
+
+/// Wire harness cut-list summary in Build It for models declaring `route wire ...`.
+fn harness_build_section(s: &AppState, p: &Palette) -> Option<El> {
+    let rep = s.harness_report.as_ref()?;
+    if rep.wires.is_empty() {
+        return None;
+    }
+    let sev = if rep.all_ok {
+        Severity::Pass
+    } else {
+        Severity::Fail
+    };
+    let status = if rep.all_ok {
+        "bends OK".to_string()
+    } else {
+        let bent = rep.wires.iter().filter(|w| !w.bend_ok).count();
+        let close = rep.wires.iter().filter(|w| !w.clearance_ok).count();
+        match (bent, close) {
+            (0, 0) => "not cleared".to_string(),
+            (0, n) => format!("{n} too close"),
+            (n, _) => format!("#BEND! {n} tight"),
+        }
+    };
+    let mut card = col()
+        .key("build_harness_section")
+        .w_full()
+        .px(11.0)
+        .py(10.0)
+        .gap(5.0)
+        .radius(p.rounded(1.2))
+        .fill(p.panel)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(text("Wire harness").font(TITLE_SMALL).color(p.text))
+                .child(
+                    row()
+                        .gap(5.0)
+                        .items_center()
+                        .child(severity_glyph(sev, 12.0, p))
+                        .child(
+                            text(format!(
+                                "{} {} · {:.0} mm · {status}",
+                                rep.wires.len(),
+                                plural(rep.wires.len(), "wire", "wires"),
+                                rep.total_length_mm
+                            ))
+                            .font(MONO_SMALL)
+                            .color(p.text),
+                        ),
+                ),
+        );
+    for w in &rep.wires {
+        let bend_txt = if w.min_achieved_bend_radius_mm >= 500.0 {
+            "Straight".to_string()
+        } else {
+            format!("R{:.1}", w.min_achieved_bend_radius_mm)
+        };
+        card = card.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_baseline()
+                .justify_between()
+                .child(
+                    text(format!("{} ({} AWG)", w.spec.name, w.spec.awg))
+                        .font(META)
+                        .color(p.text_muted)
+                        .truncate_middle()
+                        .shrink(),
+                )
+                .child(
+                    text(format!("{:.1} mm · {bend_txt}", w.cut_length_mm))
+                        .font(MONO_SMALL)
+                        .color(if w.bend_ok && w.clearance_ok {
+                            p.text
+                        } else {
+                            p.fail
+                        }),
+                ),
+        );
+    }
+    Some(card)
 }
 
 /// What the machine shop needs to know, for models with something to machine or to bend. A model
@@ -5656,7 +6433,9 @@ fn bom_spec(item: &BomRow) -> String {
         // "Sheet · 5052-H32 Aluminum Sheet" would say it twice, and so would "PCB · FR4 PCB".
         Process::Sheet => material.trim_end_matches(" Sheet").to_string(),
         Process::Pcb => material.replace(" PCB", ""),
-        Process::Print | Process::Buy => item.spec.clone(),
+        Process::Print | Process::Buy | Process::Wire | Process::Tpms | Process::Std => {
+            item.spec.clone()
+        }
     };
     format!("{} · {spec}", process.label())
 }
@@ -5908,6 +6687,13 @@ fn floating(content: El, p: &Palette) -> El {
         .on_drag(|_: &mut AppState, _: &mut Drag, _: &mut Tx| {})
         .on_wheel(|_: &mut AppState, _: WheelEvent, _: &mut Tx| true)
 }
+
+/// The same sheet with hardly any glass left in it, for small print over a saturated model.
+fn floating_solid(content: El, p: &Palette) -> El {
+    floating(content, p).fill(p.panel.alpha(SOLID_ALPHA))
+}
+
+const SOLID_ALPHA: f32 = 0.96;
 
 fn hud(p: &Palette) -> El {
     floating(
@@ -6246,6 +7032,12 @@ fn check_name(code: DiagnosticCode) -> &'static str {
         DiagnosticCode::Retain => "Retention",
         DiagnosticCode::Stale => "Freshness",
         DiagnosticCode::Approx => "Approximation",
+        DiagnosticCode::Bend => "Bend radius",
+        DiagnosticCode::Creepage => "Creepage",
+        DiagnosticCode::SketchDof => "Sketch DOF",
+        DiagnosticCode::Gouge => "CAM gouge",
+        DiagnosticCode::Clamp => "Vise clearance",
+        DiagnosticCode::Chatter => "Chatter",
     }
 }
 
@@ -7650,6 +8442,8 @@ mod tests {
     }
 
     const POD: usize = 5;
+    const ROVER: usize = 6;
+
 
     /// Every sample in every theme at the three window sizes, one sample to a test so they run
     /// side by side.
@@ -8294,5 +9088,267 @@ mod tests {
         }
         state.toggle_mouse_ears();
         assert_eq!(ops(&state), bare);
+    }
+
+    /// The rover, once for every theme and window size, on the tab under test.
+    fn every_desk(mut state: AppState, look: impl Fn(&Runtime<AppState>, (f32, f32), &str)) {
+        for theme in THEMES {
+            state.apply_theme(theme);
+            for size in BRACKET_DESKS {
+                let rt = window(state, size);
+                look(&rt, size, &format!("{}, {size:?}", theme.label()));
+                state = rt.state;
+            }
+        }
+    }
+
+    #[test]
+    fn a_pattern_is_named_by_its_stem() {
+        for (name, stem) in [
+            ("fin_0", Some("fin")),
+            ("fin_11", Some("fin")),
+            ("spacer_0_1", Some("spacer")),
+            ("stage.planet_2", Some("stage.planet")),
+            ("cover_rim", None),
+            ("pcb_u1", None),
+            ("_3", None),
+            ("fin_", None),
+        ] {
+            assert_eq!(pattern_stem(name), stem, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_rover_lists_patterns_and_boards_as_one_row() {
+        let state = AppState::new_with_sample(ROVER, ThemePreset::Graphite);
+        let rows = part_rows(&state);
+        let mut listed: Vec<usize> = rows.iter().flatten().copied().collect();
+        listed.sort_unstable();
+        let all: Vec<usize> = (0..state.mesh.parts.len()).collect();
+        assert_eq!(listed, all, "every part is in exactly one row");
+
+        let names: Vec<String> = rows.iter().map(|row| part_row_name(&state, row)).collect();
+        let named = |name: &str| {
+            let at = names.iter().position(|n| n == name);
+            rows[at.unwrap_or_else(|| panic!("{name} has a row"))].clone()
+        };
+        for (name, count) in [
+            ("fin", 12),
+            ("spacer", 4),
+            ("pillar", 4),
+            ("stage.planet", 3),
+            ("cnc_housing", 1),
+        ] {
+            assert_eq!(named(name).len(), count, "{name}");
+        }
+        let (fins, board) = (named("fin"), named("pcb"));
+        let on_board = state.mesh.parts.iter().filter(|p| p.name.starts_with("pcb"));
+        assert_eq!(board.len(), on_board.count());
+
+        every_desk(state, |rt, size, context| {
+            assert_no_overlap(rt, "sidebar_scroll", context);
+            let words = |row: &[usize]| -> Vec<String> {
+                let shown = ink(rt, &format!("part_row_{}", row[0]));
+                shown.into_iter().map(|(word, _)| word).collect()
+            };
+            assert_eq!(words(&fins)[..3], ["fin", "×12", "CNC"], "{context}");
+            let mass: f32 = fins.iter().map(|&i| rt.state.mesh.parts[i].mass_g).sum();
+            assert_eq!(words(&fins)[3], format!("{mass:.1} g"), "{context}");
+            for (name, kind) in [
+                ("cnc_housing", "CNC"),
+                ("tpms_cover", "TPMS"),
+                ("pcb", "PCB"),
+                ("power_bus", "Wire"),
+                ("can_bus", "Wire"),
+                ("stepper", "Std"),
+                ("rail", "Std"),
+            ] {
+                let row = named(name);
+                let said = words(&row);
+                assert!(said[0] == name && said.iter().any(|w| w == kind), "{said:?}");
+                if size.1 >= 720.0 {
+                    let key = format!("part_row_{}", row[0]);
+                    assert!(inside(rt, &key, "sidebar_scroll"), "{name}: {context}");
+                }
+            }
+            if size.1 >= 800.0 {
+                for idx in 0..3 {
+                    let key = format!("check_row_{idx}");
+                    assert!(inside(rt, &key, "sidebar_scroll"), "{key}: {context}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn one_press_hides_a_whole_pattern() {
+        let state = AppState::new_with_sample(ROVER, ThemePreset::Graphite);
+        let mut rt = window(state, (1280.0, 800.0));
+        let rows = part_rows(&rt.state);
+        let fins = rows.iter().find(|r| r.len() == 12 && rt.state.mesh.parts[r[0]].name == "fin_0");
+        let fins = fins.expect("the fins share a row");
+        for hidden in [true, false] {
+            let at = center(&rt, &format!("part_row_{}", fins[0]));
+            drag(&mut rt, at, at);
+            for idx in 0..rt.state.mesh.parts.len() {
+                assert_eq!(rt.state.is_part_hidden(idx), hidden && fins.contains(&idx));
+            }
+        }
+    }
+
+    #[test]
+    fn the_stock_simulation_keeps_its_controls_apart_and_its_pins_away() {
+        for sample in [4, ROVER] {
+            let mut state = AppState::new_with_sample(sample, ThemePreset::Graphite);
+            state.set_tab(Tab::View);
+            let rt = window(state, (1280.0, 800.0));
+            let pinned = |rt: &Runtime<AppState>| !gone(rt, "vp_pin_");
+            assert!(pinned(&rt), "sample {sample} has pins to hide");
+            let mut state = rt.state;
+            state.enter_cam_stock_preview(Some(0.85));
+            every_desk(state, |rt, _, context| {
+                let docks = ["viewport_toolbar", "cam_sim_pill", "mode_legend", "camera_dock"];
+                assert_floats_apart(rt, &docks, context);
+                assert_legend_clears_gizmo(rt, context);
+                assert!(says(rt, "cam_sim_pill", "85%"), "{context}");
+                for word in ["Billet", "Machined", "Rest", "Gouge"] {
+                    assert!(says(rt, "mode_legend", word), "{word}: {context}");
+                }
+                assert!(!pinned(rt), "a pin floats over the billet: {context}");
+            });
+        }
+    }
+
+    #[test]
+    fn small_print_over_the_model_stays_readable() {
+        // What the stock simulation and the bearing block put behind these sheets.
+        let behind = [
+            Color::srgb_u8(245, 156, 43),
+            Color::srgb_u8(41, 214, 235),
+            Color::srgb_u8(191, 212, 222),
+            Color::srgb_u8(224, 112, 58),
+            Color::srgb_u8(20, 20, 22),
+        ];
+        for theme in THEMES {
+            let p = theme.resolve();
+            for ground in behind {
+                let sheet = blend(ground, p.panel, SOLID_ALPHA);
+                for (what, ink) in [("text", p.text), ("muted text", p.text_muted)] {
+                    let ratio = crate::theme::contrast_ratio(ink, sheet);
+                    assert!(ratio >= 4.5, "{}: {what} is {ratio:.2}:1", theme.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_solve_card_shows_every_name_and_the_footer_stays_quiet() {
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.set_tab(Tab::TryIt);
+        state.run_autonomous_solve();
+        let summary = state.solve_summary().expect("a result");
+        assert_eq!(state.status_toast.as_ref(), Some(&summary));
+        every_desk(state, |rt, _, context| {
+            // `ink` fails on any text that is cut.
+            assert_floats_apart(rt, &["try_actions_dock", "solve_pareto_card"], context);
+            let ([_, _, w, h], _) = rt.presented("solve_pareto_card").expect("the card");
+            assert!(w <= 265.5 && h <= 215.0, "{w} × {h}: {context}");
+            for spec in &rt.state.doc.params {
+                assert!(says(rt, "solve_params", &spec.name), "{}: {context}", spec.name);
+            }
+            for words in ["Min SF", "Mass (g)"] {
+                assert!(says(rt, "solve_plot", words), "{words}: {context}");
+            }
+            for (shown, _) in ink(rt, "status_bar") {
+                assert!(!shown.contains("Converged"), "{shown:?}: {context}");
+            }
+        });
+
+        // Elsewhere the footer is the only place that says it.
+        let mut state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        state.run_autonomous_solve();
+        let mut rt = window(state, (1280.0, 800.0));
+        assert!(says(&rt, "status_bar", &summary));
+        rt.update(|st, _| st.set_tab(Tab::TryIt));
+        rt.frame(0.016);
+        let at = center(&rt, "btn_solve_dismiss");
+        drag(&mut rt, at, at);
+        assert!(rt.state.solve_report.is_none() && gone(&rt, "solve_pareto_card"));
+    }
+
+    #[test]
+    fn a_long_model_keeps_its_solve_card_short() {
+        let state = AppState::new_with_sample(0, ThemePreset::Graphite);
+        let mut rep = multiphysics::run_parametric_solve(&state.doc, state.solve_objective, 4)
+            .expect("a report");
+        rep.best_param_map = (0..11).map(|i| (format!("rib_fillet_start_{i}"), 1.5)).collect();
+        rep.initial.params = vec![1.5; 11];
+        rep.initial.params[9] = 2.0;
+        let mut state = state;
+        state.solve_report = Some(rep);
+        state.set_tab(Tab::TryIt);
+        let rt = window(state, (960.0, 640.0));
+        let shown = ink(&rt, "solve_params");
+        assert_eq!(shown[0].0, "rib_fillet_start_9", "what moved comes first");
+        assert!(shown.iter().any(|(word, _)| word == "+5 more"));
+        assert_floats_apart(&rt, &["try_actions_dock", "solve_pareto_card"], "eleven");
+    }
+
+    #[test]
+    fn chatter_is_a_warning_with_a_way_out() {
+        let state = AppState::new_with_sample(4, ThemePreset::Graphite);
+        let bundle = multiphysics::run_cam_suite(&state.doc, &state.mesh, None);
+        let mut phys = bundle.milling_physics;
+        let mut read = |margin: f32, rpm: u32, code: Option<&str>| {
+            phys.chatter_margin = margin;
+            phys.recommended_rpm = rpm;
+            phys.critical_ap_lim_mm = 0.3759;
+            phys.diagnostic = code.map(str::to_string);
+            chatter_words(&phys)
+        };
+        let warn = |words: &str| (Severity::Warn, words.to_string());
+        let code = Some("#CHATTER!");
+        assert_eq!(read(0.125, 18_000, code), warn("#CHATTER! 0.1× · try 18k RPM"));
+        assert_eq!(read(0.97, 17_950, code), warn("#CHATTER! 0.9× · try 17950 RPM"));
+        // The solver found no stable speed, so none is made up.
+        assert_eq!(read(0.125, 0, code), warn("#CHATTER! 0.1× · cut ≤ 0.37 mm"));
+        assert_eq!(read(0.0, 0, Some("#APPROX!")), warn("#APPROX! chatter unknown"));
+        assert_eq!(read(1.0, 12_000, None), (Severity::Pass, "Stable 1.0×".to_string()));
+    }
+
+    #[test]
+    fn the_rover_build_summary_is_never_clipped() {
+        let mut state = AppState::new_with_sample(ROVER, ThemePreset::Graphite);
+        state.set_tab(Tab::BuildIt);
+        every_desk(state, |rt, size, context| {
+            assert_no_overlap(rt, "build_summary_pane", context);
+            let ([x, _, w, _], _) = rt.presented("build_summary_pane").expect("summary");
+            for (word, [at, _, wide, _]) in ink(rt, "build_summary_pane") {
+                assert!(
+                    at >= x && at + wide <= x + w - 17.5,
+                    "{word:?} leaves its column: {context}"
+                );
+            }
+            for card in ["build_cam_section", "build_harness_section"] {
+                let ([x, _, w, _], _) = rt.presented(card).expect(card);
+                for (word, [at, _, wide, _]) in ink(rt, card) {
+                    assert!(
+                        at >= x + 10.5 && at + wide <= x + w - 10.5,
+                        "{word:?} leaves {card}: {context}"
+                    );
+                }
+                if size.1 >= 800.0 {
+                    assert!(inside(rt, card, "build_summary_pane"), "{card}: {context}");
+                }
+            }
+            let badge = ink(rt, "cam_chatter_badge");
+            assert!(badge[0].0.starts_with("#CHATTER! 0.1×"), "{badge:?}");
+            for words in ["Export CNC .nc", "Preview Stock 3D"] {
+                assert!(says(rt, "build_cam_section", words), "{words}: {context}");
+            }
+            for wire in ["power_bus (16 AWG)", "can_bus (22 AWG)"] {
+                assert!(says(rt, "build_harness_section", wire), "{wire}: {context}");
+            }
+        });
     }
 }

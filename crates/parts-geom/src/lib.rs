@@ -5,14 +5,18 @@ pub mod boolean3d;
 pub mod brep;
 mod builder;
 pub mod bvh;
+pub mod harness;
 mod io;
+pub mod kicad;
 mod models;
 pub mod nurbs;
 pub mod ops;
 pub mod profile2d;
+pub mod sketch2d;
 pub mod step_ap214;
 pub mod step_ap242;
 pub mod step_import;
+pub mod tpms;
 
 pub use advanced_ops::{
     LoftSection, ThreadSpec, draft_extrude, fillet_edges, fillet_top_bottom_edges, helical_thread,
@@ -20,6 +24,24 @@ pub use advanced_ops::{
 };
 pub use boolean3d::{
     BooleanOp, boolean_intersect, boolean_op, boolean_scene_meshes, boolean_subtract, boolean_union,
+};
+pub use harness::{
+    HarnessBomRow, HarnessReport, RoutedWire, WireGauge, WireSpec, harness_to_scene_mesh,
+    min_menger_bend_radius, route_single_wire, route_wire_harness, wire_to_scene_mesh,
+};
+pub use kicad::{
+    BoardEdge, BoardSide, ComponentKind, CreepageReport, CreepageViolation, KicadBoard,
+    KicadComponent, KicadMountingHole, KicadPad, PortCutoutEnvelope, PortKind, SExpr,
+    ThermalSourceSite, build_kicad_board_scene, check_pcb_creepage, parse_kicad_pcb, parse_sexpr,
+    sample_foc_controller_kicad_pcb,
+};
+pub use sketch2d::{
+    Arc2D, Circle2D, Line2D, NamedConstraint, Point2D, Sketch2D, SketchConstraint,
+    SketchSolveReport, SketchStatus, sketch_to_profile2d,
+};
+pub use tpms::{
+    StressFieldSample, TpmsKind, TpmsLatticeReport, TpmsSpec, eval_local_density, eval_tpms,
+    eval_tpms_field, generate_tpms_lattice_mesh,
 };
 
 pub use brep::{

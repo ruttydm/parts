@@ -44,9 +44,13 @@ pub use strength_cal::{
 };
 
 use parts_geom::{
-    MeshBvh, PartKind, SceneMesh, SurfaceKind, Vec3, check_part_interference, measure_part_min_wall,
+    MeshBvh, PartKind, SceneMesh, SketchStatus, SurfaceKind, Vec3, check_part_interference,
+    check_pcb_creepage, measure_part_min_wall,
 };
-use parts_lang::{ModelKind, PartDoc, hardware::lookup_sku};
+use parts_lang::{
+    ModelKind, PartDoc, evaluate_doc_harness, evaluate_doc_sketches, hardware::lookup_sku,
+    load_doc_boards,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -63,6 +67,12 @@ pub enum DiagnosticCode {
     Retain,
     Stale,
     Approx,
+    Bend,
+    Creepage,
+    SketchDof,
+    Gouge,
+    Clamp,
+    Chatter,
 }
 
 impl DiagnosticCode {
@@ -79,6 +89,12 @@ impl DiagnosticCode {
             Self::Retain => "#RETAIN!",
             Self::Stale => "#STALE!",
             Self::Approx => "#APPROX!",
+            Self::Bend => "#BEND!",
+            Self::Creepage => "#CREEPAGE!",
+            Self::SketchDof => "#SKETCH!",
+            Self::Gouge => "#GOUGE!",
+            Self::Clamp => "#CLAMP!",
+            Self::Chatter => "#CHATTER!",
         }
     }
 }
@@ -1114,6 +1130,7 @@ pub fn evaluate_with_options(
             .filter(|f| {
                 !f.is_bought
                     && matches!(f.kind, SurfaceKind::Freeform)
+                    && !f.path.ends_with(".tpms")
                     && !(matches!(doc.model_kind, ModelKind::ServoBracket)
                         && f.path.starts_with("nurbs_shroud."))
             })
@@ -2027,6 +2044,215 @@ pub fn evaluate_with_options(
                 limit: format!("≤ {:.0} mm", MAX_UNSUPPORTED_BRIDGE_MM),
                 evidence: EvidenceKind::Calculated,
                 calibration: cal_label.clone(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. #CREEPAGE! — Native KiCad PCB high-voltage creepage & clearance proof
+    // ------------------------------------------------------------------------
+    if !doc.boards.is_empty() {
+        let req_creepage_mm = extract_must_keep_above_mm(doc, "creepage").unwrap_or(2.5);
+        let base_dir = doc.source_path.as_deref().and_then(std::path::Path::parent);
+        let boards = load_doc_boards(doc, base_dir);
+        for (alias, board, _origin) in &boards {
+            let rep = check_pcb_creepage(board, req_creepage_mm);
+            let detail = if rep.passed {
+                format!(
+                    "PCB `{alias}` passes HV-to-GND/LV pad creepage across {} pair(s): min spacing {:.2} mm ≥ {:.2} mm required.",
+                    rep.checked_pairs, rep.min_measured_mm, rep.min_required_mm
+                )
+            } else {
+                rep.diagnostic.unwrap_or_else(|| {
+                    format!(
+                        "#CREEPAGE! PCB `{alias}` HV pad spacing {:.2} mm < {:.2} mm required ({} violation(s)).",
+                        rep.min_measured_mm,
+                        rep.min_required_mm,
+                        rep.violations.len()
+                    )
+                })
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::Creepage,
+                severity: if rep.passed {
+                    Severity::Pass
+                } else {
+                    Severity::Fail
+                },
+                title: format!("PCB HV creepage & clearance ({alias})"),
+                face: Some(format!("{alias}.top")),
+                detail,
+                measured: if rep.checked_pairs > 0 {
+                    format!("{:.2} mm min ({} pairs)", rep.min_measured_mm, rep.checked_pairs)
+                } else {
+                    "no HV pads".into()
+                },
+                limit: format!("≥ {:.2} mm", rep.min_required_mm),
+                evidence: EvidenceKind::Exact,
+                calibration: "KiCad pad geometry".into(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. #BEND! / #CLASH! — 3D obstacle-avoiding wire harness routing proof
+    // ------------------------------------------------------------------------
+    if !doc.wires.is_empty()
+        && let Some(harness) = evaluate_doc_harness(doc, mesh)
+    {
+        let rule_min_bend = extract_must_keep_above_mm(doc, "bend_radius").unwrap_or(0.0);
+        let wire_count = harness.wires.len();
+        let min_bend = harness
+            .wires
+            .iter()
+            .map(|w| w.min_achieved_bend_radius_mm)
+            .fold(f32::INFINITY, f32::min);
+        let req_bend = harness
+            .wires
+            .iter()
+            .map(|w| w.spec.min_bend_radius_mm.max(rule_min_bend))
+            .fold(0.0f32, f32::max);
+
+        let mut bend_failures = Vec::new();
+        let mut clash_failures = Vec::new();
+        for w in &harness.wires {
+            let eff_req = w.spec.min_bend_radius_mm.max(rule_min_bend);
+            if !w.bend_ok || w.min_achieved_bend_radius_mm + 0.05 < eff_req {
+                bend_failures.push(format!(
+                    "#BEND! wire '{}' min bend R {:.2} mm < {:.2} mm",
+                    w.spec.name, w.min_achieved_bend_radius_mm, eff_req
+                ));
+            }
+            if !w.clearance_ok {
+                clash_failures.push(format!(
+                    "#CLASH! wire '{}' obstacle clearance {:.2} mm < 0.00 mm",
+                    w.spec.name, w.min_obstacle_clearance_mm
+                ));
+            }
+        }
+
+        let bend_ok = bend_failures.is_empty();
+        let min_bend_disp = if min_bend.is_finite() {
+            if min_bend >= 9000.0 {
+                "straight".to_string()
+            } else {
+                format!("R{min_bend:.2} mm")
+            }
+        } else {
+            "n/a".to_string()
+        };
+
+        checks.push(CheckItem {
+            code: DiagnosticCode::Bend,
+            severity: if bend_ok {
+                Severity::Pass
+            } else {
+                Severity::Fail
+            },
+            title: "Wire harness routing & bend radius".into(),
+            face: harness
+                .wires
+                .first()
+                .map(|w| format!("wire.{}.sheath", w.spec.name)),
+            detail: if bend_ok {
+                format!(
+                    "Routed {wire_count} wire(s), total cut length {:.1} mm ({:.1} g), min achieved bend radius {min_bend_disp} ≥ R{req_bend:.2} mm.",
+                    harness.total_length_mm, harness.total_mass_g
+                )
+            } else {
+                format!(
+                    "Routed {wire_count} wire(s), total cut length {:.1} mm; {}",
+                    harness.total_length_mm,
+                    bend_failures.join("; ")
+                )
+            },
+            measured: format!(
+                "{wire_count} wire(s) · {:.1} mm · {min_bend_disp}",
+                harness.total_length_mm
+            ),
+            limit: format!("≥ R{req_bend:.2} mm"),
+            evidence: EvidenceKind::Exact,
+            calibration: "Menger curvature + BVH A*".into(),
+        });
+
+        if !clash_failures.is_empty() {
+            clash_count += clash_failures.len();
+            checks.push(CheckItem {
+                code: DiagnosticCode::Clash,
+                severity: Severity::Fail,
+                title: "Wire harness obstacle clearance".into(),
+                face: harness
+                    .wires
+                    .iter()
+                    .find(|w| !w.clearance_ok)
+                    .map(|w| format!("wire.{}.sheath", w.spec.name)),
+                detail: clash_failures.join("; "),
+                measured: format!("{} clashing wire(s)", clash_failures.len()),
+                limit: "≥ 0.00 mm clearance".into(),
+                evidence: EvidenceKind::Exact,
+                calibration: "exact BVH harness sweep".into(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 9. #SKETCH! — 2D parametric constraint sketch solver DOF verification
+    // ------------------------------------------------------------------------
+    if !doc.sketches.is_empty() {
+        for (name, rep, profile_opt) in evaluate_doc_sketches(doc) {
+            let (sev, detail, measured) = match &rep.status {
+                SketchStatus::FullyConstrained => (
+                    Severity::Pass,
+                    format!(
+                        "Sketch `{name}` is fully constrained (rank {}/{}, {} iters, rms {:.2e}{}).",
+                        rep.jacobian_rank,
+                        rep.variables,
+                        rep.iterations,
+                        rep.rms_residual,
+                        if profile_opt.is_some() {
+                            ", closed Profile2D extracted"
+                        } else {
+                            ""
+                        }
+                    ),
+                    format!("0 free DOF (rank {}/{})", rep.jacobian_rank, rep.variables),
+                ),
+                SketchStatus::UnderConstrained { free_dof } => (
+                    Severity::Fail,
+                    format!(
+                        "#SKETCH! Sketch `{name}` is under-constrained with {free_dof} free DOF (rank {}/{}).",
+                        rep.jacobian_rank, rep.variables
+                    ),
+                    format!("{free_dof} free DOF"),
+                ),
+                SketchStatus::OverConstrained { conflicting } => (
+                    Severity::Fail,
+                    format!(
+                        "#SKETCH! Sketch `{name}` is over-constrained (eqs {} > rank {}): [{}].",
+                        rep.equations,
+                        rep.jacobian_rank,
+                        conflicting.join(", ")
+                    ),
+                    format!("{} conflicting/redundant", rep.equations.saturating_sub(rep.jacobian_rank)),
+                ),
+                SketchStatus::Unsolvable { residual } => (
+                    Severity::Fail,
+                    format!(
+                        "#SKETCH! Sketch `{name}` is unsolvable (max residual {residual:.3e})."
+                    ),
+                    format!("residual {residual:.2e}"),
+                ),
+            };
+            checks.push(CheckItem {
+                code: DiagnosticCode::SketchDof,
+                severity: sev,
+                title: format!("2D sketch constraint DOF ({name})"),
+                face: Some(name),
+                detail,
+                measured,
+                limit: "0 free DOF (fully constrained)".into(),
+                evidence: EvidenceKind::Exact,
+                calibration: "LM + Jacobi SVD".into(),
             });
         }
     }
@@ -3210,6 +3436,22 @@ fn evaluate_declarative_montecarlo(
     checks.push(chk);
 }
 
+fn extract_must_keep_above_mm(doc: &PartDoc, metric: &str) -> Option<f32> {
+    let prefix = format!("must keep {metric} above ");
+    let mut best: Option<f32> = None;
+    for rule in &doc.must_rules {
+        let low = rule.raw.trim().to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix(&prefix)
+            && let Some(mm) = parse_mm_value(rest.trim())
+            && mm.is_finite()
+            && mm > 0.0
+        {
+            best = Some(best.map_or(mm, |prev| prev.max(mm)));
+        }
+    }
+    best
+}
+
 fn extract_must_wall_min(doc: &PartDoc) -> Option<f32> {
     let mut max_req: Option<f32> = None;
     for rule in &doc.must_rules {
@@ -4063,6 +4305,7 @@ horizontal_repeatability_mm = 0.06
             motors: Vec::new(),
             sheet_decls: Vec::new(),
             joints: Vec::new(),
+            ..PartDoc::default()
         };
         let rep = evaluate(&doc, &coupon, &BTreeMap::new(), &cal);
         assert!(rep.passed, "calibration coupon should pass proof: {:?}", rep.checks);
@@ -4356,5 +4599,119 @@ must assemble 99.5% across 15..55 C
             bad_rep.checks.iter().any(|c| c.calibration.contains("magnetostatics") && c.severity == Severity::Fail),
             "4.0 mm air gap must fail `>= 2.0 N` pull limit"
         );
+    }
+
+    #[test]
+    fn v30_diagnostic_codes_and_creepage_harness_sketch_proofs() {
+        // 1. Exact v3.0 diagnostic code strings
+        assert_eq!(DiagnosticCode::Bend.as_str(), "#BEND!");
+        assert_eq!(DiagnosticCode::Creepage.as_str(), "#CREEPAGE!");
+        assert_eq!(DiagnosticCode::SketchDof.as_str(), "#SKETCH!");
+        assert_eq!(DiagnosticCode::Gouge.as_str(), "#GOUGE!");
+        assert_eq!(DiagnosticCode::Clamp.as_str(), "#CLAMP!");
+        assert_eq!(DiagnosticCode::Chatter.as_str(), "#CHATTER!");
+
+        let cal = default_calibration();
+
+        // 2. Passing v3.0 mechatronic design: FOC PCB (>= 2.0 mm creepage), routed wire,
+        //    fully-constrained 2D sketch, and TPMS lattice
+        let pass_src = r##"parts 3
+part "V3 Proof Pass"
+part core {
+    box(36 mm, 28 mm, 14 mm) |> translate(0 mm, -48 mm, 0 mm)
+}
+use "std/nema17" as motor, at: (48 mm, 0 mm, 0 mm)
+board "foc-controller.kicad_pcb" as ctrl, at: (-24 mm, 0 mm, 4 mm), heat: 6.2 W
+route wire "can_bus" from ctrl.jst to motor.rear, gauge: 22 AWG, min_bend: 6 mm, color: "#3b82f6"
+lattice gyroid in core, cell: 8 mm, density: 0.20..0.50, stress_graded: true, skin: 1.2 mm
+sketch "bracket_2d" {
+    point p0 = (0 mm, 0 mm)
+    point p1 = (32 mm, 1 mm)
+    point p2 = (30 mm, 22 mm)
+    point p3 = (-1 mm, 20 mm)
+    line l0 = (p0, p1)
+    line l1 = (p1, p2)
+    line l2 = (p2, p3)
+    line l3 = (p3, p0)
+    fixed(p0, 0 mm, 0 mm)
+    horizontal(p0, p1)
+    vertical(p1, p2)
+    horizontal(p2, p3)
+    vertical(p3, p0)
+    distance(p0, p1, 30 mm)
+    distance(p1, p2, 20 mm)
+}
+must keep creepage above 2.0 mm
+must keep bend_radius above 6.0 mm
+"##;
+        let doc = parse_parts(pass_src, None).expect("parse v3 pass doc");
+        let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build v3 pass mesh");
+        let rep = evaluate(&doc, &mesh, &BTreeMap::new(), &cal);
+
+        let creep_chk = rep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Creepage)
+            .expect("expected #CREEPAGE! check");
+        assert_eq!(creep_chk.severity, Severity::Pass, "creepage: {creep_chk:?}");
+
+        let bend_chk = rep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Bend)
+            .expect("expected #BEND! check");
+        assert_eq!(bend_chk.severity, Severity::Pass, "bend: {bend_chk:?}");
+
+        let sketch_chk = rep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::SketchDof)
+            .expect("expected #SKETCH! check");
+        assert_eq!(sketch_chk.severity, Severity::Pass, "sketch: {sketch_chk:?}");
+
+        // 3. Failing v3.0 checks: tight creepage (3.0 mm > 2.4 mm C1 spacing -> #CREEPAGE!),
+        //    under-constrained sketch (-> #SKETCH!), and impossible bend radius (-> #BEND!)
+        let fail_src = r##"parts 3
+part "V3 Proof Fail"
+board "foc-controller.kicad_pcb" as ctrl, at: (-24 mm, 0 mm, 4 mm), heat: 6.2 W
+use "std/nema17" as motor, at: (48 mm, 24 mm, 0 mm)
+route wire "stiff" from ctrl.jst to motor.top, gauge: 16 AWG, min_bend: 120 mm, color: "#e03131"
+sketch "loose_2d" {
+    point a = (0 mm, 0 mm)
+    point b = (10 mm, 0 mm)
+    line ab = (a, b)
+    distance(a, b, 10 mm)
+}
+must keep creepage above 3.0 mm
+must keep bend_radius above 120 mm
+"##;
+        let fdoc = parse_parts(fail_src, None).expect("parse v3 fail doc");
+        let fmesh = build_scene_for_doc(&fdoc, &BTreeMap::new(), 0.0).expect("build v3 fail mesh");
+        let frep = evaluate(&fdoc, &fmesh, &BTreeMap::new(), &cal);
+        assert!(!frep.passed);
+
+        let f_creep = frep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Creepage)
+            .expect("missing creepage check");
+        assert_eq!(f_creep.severity, Severity::Fail);
+        assert!(f_creep.detail.contains("#CREEPAGE!"), "{}", f_creep.detail);
+
+        let f_bend = frep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::Bend)
+            .expect("missing bend check");
+        assert_eq!(f_bend.severity, Severity::Fail);
+        assert!(f_bend.detail.contains("#BEND!"), "{}", f_bend.detail);
+
+        let f_sketch = frep
+            .checks
+            .iter()
+            .find(|c| c.code == DiagnosticCode::SketchDof)
+            .expect("missing sketch check");
+        assert_eq!(f_sketch.severity, Severity::Fail);
+        assert!(f_sketch.detail.contains("#SKETCH!"), "{}", f_sketch.detail);
     }
 }

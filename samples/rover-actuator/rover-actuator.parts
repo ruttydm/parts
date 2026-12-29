@@ -1,0 +1,158 @@
+parts 3
+part "Rover Joint Actuator v3"
+material = "6061-T6 Aluminum"
+printer  = "Bambu P1S"
+layer    = 0.20 mm
+nozzle   = 0.40 mm
+
+# Z = 0 is the motor mounting face. The spindle and controller share X = 0.
+param housing_wall = 4.0 mm    in 3.0..6.0       step 0.5   "Floor below controller pocket"
+param flange_t     = 5.0 mm    in 4.0..6.0       step 0.5   "Planet carrier plate"
+param bore_d       = 22.015 mm in 22.005..22.030 step 0.005 "608 bearing seat diameter"
+param fin_h        = 8.0 mm    in 5.0..12.0      step 0.5   "Cooling fin height"
+param cover_wall   = 2.4 mm    in 2.0..3.2       step 0.2   "Cover skin thickness"
+
+use pack "diymapper/core@1.0"
+use "std/nema17" as stepper, length: 40 mm, at: (0, 26 mm, -40 mm)
+use "std/mgn12h" as rail, rail_length: 150 mm, at: (0, -23 mm, -13 mm), rotate: (0, 0, 90 deg)
+use "std/xt30" as power_in, at: (-74 mm, -23 mm, 15.85 mm), rotate: (0, 90 deg, 0)
+use "./gear-stage.parts" as stage, plate_t: flange_t, at: (0, 26 mm, 3 mm)
+
+# Four 12 mm cap screws seat 3 mm below the top face, on the 31 mm motor grid.
+use "diymapper/core/din912-m3" as bolt_sw, size: M3, length: 12 mm, at: (-15.5 mm, 10.5 mm, -5 mm)
+use "diymapper/core/din912-m3" as bolt_se, size: M3, length: 12 mm, at: (15.5 mm, 10.5 mm, -5 mm)
+use "diymapper/core/din912-m3" as bolt_ne, size: M3, length: 12 mm, at: (15.5 mm, 41.5 mm, -5 mm)
+use "diymapper/core/din912-m3" as bolt_nw, size: M3, length: 12 mm, at: (-15.5 mm, 41.5 mm, -5 mm)
+
+part cnc_housing {
+    process: cnc
+    material "6061-T6 Aluminum"
+    color "#a6b8c5"
+    box(68 mm, 110 mm, 10 mm) |> fillet(6 mm)
+    bearing_bore = bore(bore_d, at: (0 mm, 26 mm), depth: through)
+    motor_sw = bore(3.4 mm, at: (-15.5 mm, 10.5 mm), depth: through, counterbore: (6.4 mm, 3 mm))
+    motor_se = bore(3.4 mm, at: (15.5 mm, 10.5 mm), depth: through, counterbore: (6.4 mm, 3 mm))
+    motor_ne = bore(3.4 mm, at: (15.5 mm, 41.5 mm), depth: through, counterbore: (6.4 mm, 3 mm))
+    motor_nw = bore(3.4 mm, at: (-15.5 mm, 41.5 mm), depth: through, counterbore: (6.4 mm, 3 mm))
+
+    # The MGN12H carriage bolts straddle the central relief.
+    relief = pocket(rounded_rect(32 mm, 12 mm, 3 mm) |> translate(0 mm, -23 mm), 10 mm - housing_wall)
+    rail_sw = bore(3.4 mm, at: (-10 mm, -33 mm), depth: through)
+    rail_se = bore(3.4 mm, at: (10 mm, -33 mm), depth: through)
+    rail_ne = bore(3.4 mm, at: (10 mm, -13 mm), depth: through)
+    rail_nw = bore(3.4 mm, at: (-10 mm, -13 mm), depth: through)
+
+    # 45 x 31 mm hole grid from H1..H4 on the controller.
+    h1 = bore(3.2 mm, at: (-22.5 mm, -7.5 mm), depth: through)
+    h2 = bore(3.2 mm, at: (22.5 mm, -7.5 mm), depth: through)
+    h3 = bore(3.2 mm, at: (22.5 mm, -38.5 mm), depth: through)
+    h4 = bore(3.2 mm, at: (-22.5 mm, -38.5 mm), depth: through)
+}
+
+part fin {
+    process: cnc
+    color "#577585"
+    box(2 mm, 7 mm, fin_h)
+    |> pattern_linear(12, 5 mm, 0 mm, 0 mm)
+    |> translate(-27.5 mm, 0 mm, 10 mm)
+}
+
+# Board origin is the centre of its bottom face. Leads use the two side ports.
+board "foc-controller.kicad_pcb" as pcb, at: (0, -23 mm, 14 mm), heat: 8 W, auto_cutouts: true
+part can_out {
+    material "PA12"
+    color "#ede7d6"
+    box(10 mm, 8 mm, 6 mm) |> translate(66 mm, -23 mm, 15.5 mm)
+}
+route wire "power_bus" from power_in.positive_pin.top to pcb.vin, gauge: 16 AWG, min_bend: 12 mm, color: "#e03131"
+route wire "can_bus" from pcb.jst to can_out.left, gauge: 22 AWG, min_bend: 8 mm, color: "#1971c2"
+
+# A removable ventilated guard. The two spacer rows leave all three plug paths open.
+part spacer {
+    process: print
+    material "PA12-CF"
+    color "#394752"
+    extrude(circle(6.6 mm) - circle(3.2 mm), 4 mm)
+    |> pattern_linear(2, 45 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 31 mm, 0 mm)
+    |> translate(-22.5 mm, -38.5 mm, 10 mm)
+}
+
+part pillar {
+    process: print
+    material "PA12-CF"
+    color "#394752"
+    extrude(circle(6.6 mm) - circle(3.2 mm), 12.4 mm)
+    |> pattern_linear(2, 45 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 31 mm, 0 mm)
+    |> translate(-22.5 mm, -38.5 mm, 15.6 mm)
+}
+
+# Keep fastener bores and vents in the solid rim, outside the lattice volume.
+part cover_rim {
+    process: print
+    material "PA12-CF"
+    color "#364658"
+    explode (0 mm, 0 mm, 30 mm)
+    box(58 mm, 44 mm, 6 mm + cover_wall) |> fillet(5 mm)
+    h1 = bore(3.4 mm, at: (-22.5 mm, 15.5 mm), depth: through)
+    h2 = bore(3.4 mm, at: (22.5 mm, 15.5 mm), depth: through)
+    h3 = bore(3.4 mm, at: (22.5 mm, -15.5 mm), depth: through)
+    h4 = bore(3.4 mm, at: (-22.5 mm, -15.5 mm), depth: through)
+    window = pocket(rect(24 mm, 20 mm), 6 mm + cover_wall)
+    vent_a = pocket(rounded_rect(32 mm, 4 mm, 1.8 mm) |> translate(0 mm, -15 mm), 6 mm + cover_wall)
+    vent_b = pocket(rounded_rect(32 mm, 4 mm, 1.8 mm) |> translate(0 mm, 15 mm), 6 mm + cover_wall)
+    bed on cover_rim.bottom
+}
+
+part tpms_cover {
+    process: print
+    material "PA12-CF"
+    color "#318b8a"
+    explode (0 mm, 0 mm, 30 mm)
+    box(24 mm, 20 mm, 6 mm + cover_wall)
+    bed on tpms_cover.bottom
+}
+
+assembly {
+    place cover_rim at (0 mm, -23 mm, 28 mm)
+    place tpms_cover at (0 mm, -23 mm, 28 mm)
+}
+lattice gyroid in tpms_cover, cell: 8 mm, density: 0.30..0.60, stress_graded: true, skin: cover_wall
+
+# Local ear outline and centred clearance around the M3 fixing.
+sketch "mount_ear" {
+    point a = (0 mm, 0 mm)
+    point b = (16 mm, 0 mm)
+    point c = (16 mm, 12 mm)
+    point d = (0 mm, 12 mm)
+    point hub = (8 mm, 6 mm)
+    line base = (a, b)
+    line right = (b, c)
+    line top = (c, d)
+    line left = (d, a)
+    circle hole = (hub, 1.7 mm)
+    fixed(a)
+    horizontal(base)
+    parallel(base, top)
+    parallel(left, right)
+    perpendicular(base, right)
+    distance(a, b, 16 mm)
+    distance(b, c, 12 mm)
+    distance(a, hub, 10 mm)
+    distance(b, hub, 10 mm)
+    radius(hole, 1.7 mm)
+}
+
+cam { post: grbl, stock_margin: 2 mm, vise_jaw: 8 mm }
+
+must watertight(cnc_housing, cover_rim, tpms_cover)
+must fit(stage.bearing in cnc_housing.bearing_bore, gap: 0.00..0.04 mm)
+must hold 120 N radial on cnc_housing.bearing_bore, safety_factor: 2.5
+must wall >= 1.6 mm
+must keep pcb.soc below 75 C
+must keep pcb.u2 below 85 C
+must keep bend_radius above 8 mm
+must keep creepage above 3.0 mm
+must pass cam
+must avoid gouge

@@ -569,7 +569,7 @@ pub fn slice_layer_preview(
         }
     }
     let n_layers = (plate_max_h / layer_h).ceil().max(1.0) as usize;
-    let frac = layer_frac.clamp(0.01, 0.99);
+    let frac = layer_frac.clamp(0.0, 1.0);
     let layer_idx = ((frac * n_layers as f32).floor() as usize).min(n_layers - 1);
     let z_bed = (layer_idx as f32 + 0.5) * layer_h;
 

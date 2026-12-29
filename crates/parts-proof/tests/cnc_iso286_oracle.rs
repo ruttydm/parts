@@ -40,6 +40,7 @@ fn dummy_doc(name: &str) -> PartDoc {
         motors: Vec::new(),
         sheet_decls: Vec::new(),
         joints: Vec::new(),
+        ..PartDoc::default()
     }
 }
 

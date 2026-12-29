@@ -1,12 +1,13 @@
 use crate::multiphysics;
 use crate::theme::{Palette, ThemePreset, omarchy_colors_path};
 use parts_fab::{
-    AssemblyGuide, DrawingOptions, FabReport, GcodeOracleReport, InfillPattern, LayerToolpath,
-    MouseEarDisk, OrientationRecommendation, PlateLayout, SeamStyle, SheetUnfoldReport,
-    SliceOptions, SupportStyle,
+    AssemblyGuide, CncPostProcessor, DrawingOptions, FabReport, GcodeOracleReport, InfillPattern,
+    LayerToolpath, MouseEarDisk, OrientationRecommendation, PlateLayout, SeamStyle,
+    SheetUnfoldReport, SliceOptions, SupportStyle,
 };
 use parts_geom::{
-    BoreDrift, DiffTag, PmiKind, SceneMesh, StepPmiAnnotation, StepStyleColor, SurfaceKind, Vec3,
+    BoreDrift, DiffTag, HarnessReport, PmiKind, SceneMesh, StepPmiAnnotation, StepStyleColor,
+    SurfaceKind, Vec3,
 };
 use parts_lang::{DagCache, DagStats, ModelKind, PartDoc, ReviewPin, SidecarView};
 use parts_proof::{
@@ -16,8 +17,8 @@ use parts_proof::{
 use parts_sim::{
     ChtReport, DeclaredLoadVerdict, DropTestReport, FeaConfig, FeaResult, FilamentKind,
     LbmDuctReport, MagnetPullReport, MfgFilter, ModalVibrationReport, ModelGradientReport,
-    PrintOrientation, SimInputs, SimReport, ToolpathFeaResult, TopoOptReport, TryItSuiteReport,
-    WarpReport,
+    PrintOrientation, SimInputs, SimReport, SolveObjective, SolveReport, ToolpathFeaResult,
+    TopoOptReport, TryItSuiteReport, WarpReport,
 };
 
 /// Alias for [`parts_sim::ModalVibrationReport`] exposed on [`AppState`].
@@ -254,6 +255,12 @@ pub struct AppState {
     pub toolpath_fea_report: Option<ToolpathFeaResult>,
     /// The stress colours on the model come from `toolpath_fea_report`, not from `fea_result`.
     toolpath_field_shown: bool,
+    pub cam_bundle: Option<multiphysics::CamSuiteBundle>,
+    pub cam_post: CncPostProcessor,
+    pub cam_sim_progress: f32,
+    pub solve_report: Option<SolveReport>,
+    pub solve_objective: SolveObjective,
+    pub harness_report: Option<HarnessReport>,
     pub pre_warp_enabled: bool,
     pub mouse_ears_enabled: bool,
     pub mouse_ear_disks: Vec<MouseEarDisk>,
@@ -300,9 +307,10 @@ impl AppState {
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
         let fea_material = FilamentKind::from_material_str(&doc.material);
+        let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
-            active_sample: sample_idx.min(5),
+            active_sample: sample_idx.min(6),
             external_path: None,
             doc: doc.clone(),
             source_error,
@@ -357,6 +365,12 @@ impl AppState {
             topo_applied: false,
             toolpath_fea_report: None,
             toolpath_field_shown: false,
+            cam_bundle: None,
+            cam_post,
+            cam_sim_progress: 0.65,
+            solve_report: None,
+            solve_objective: SolveObjective::MinimizeMass,
+            harness_report: None,
             pre_warp_enabled: false,
             mouse_ears_enabled: false,
             mouse_ear_disks: Vec::new(),
@@ -415,6 +429,9 @@ impl AppState {
             if lower == "actuator-pod" || lower == "actuator-pod.parts" || lower == "pod" {
                 return Ok(Self::new_with_sample(5, theme_preset));
             }
+            if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
+                return Ok(Self::new_with_sample(6, theme_preset));
+            }
         }
         let path = resolve_existing_path(target)?;
         let (mut doc, sidecar, file_mtime) = load_doc_from_path(&path)?;
@@ -455,7 +472,8 @@ impl AppState {
                 (4, None)
             }
             (ModelKind::ActuatorPod, "actuator-pod.parts") | (_, "actuator-pod.parts") => (5, None),
-            _ => (6, Some(path)),
+            (_, "rover-actuator.parts") => (6, None),
+            _ => (7, Some(path)),
         };
         let mut slice_options = SliceOptions::for_doc(&doc);
         slice_options.vertical_bore_undersize_mm = cal
@@ -463,6 +481,7 @@ impl AppState {
             .map(|b| b.undersize_mm)
             .unwrap_or(cal.xy_hole_shrink_mm);
         let fea_material = FilamentKind::from_material_str(&doc.material);
+        let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
             active_sample,
@@ -520,6 +539,12 @@ impl AppState {
             topo_applied: false,
             toolpath_fea_report: None,
             toolpath_field_shown: false,
+            cam_bundle: None,
+            cam_post,
+            cam_sim_progress: 0.65,
+            solve_report: None,
+            solve_objective: SolveObjective::MinimizeMass,
+            harness_report: None,
             pre_warp_enabled: false,
             mouse_ears_enabled: false,
             mouse_ear_disks: Vec::new(),
@@ -633,11 +658,14 @@ impl AppState {
                 );
                 self.sim = parts_sim::simulate(&self.doc, &mesh, &effective, &self.sim_inputs);
                 self.fab = parts_fab::plan_build(&self.doc, &mesh, self.layer_frac);
+                self.harness_report = parts_lang::evaluate_doc_harness(&self.doc, &mesh);
                 self.mesh = mesh.clone();
                 self.build_oracle = None;
                 self.fea_result = None;
                 self.try_it_suite = None;
                 self.clear_physics_reports();
+                self.cam_bundle = None;
+                self.solve_report = None;
                 self.xpbd_frame_idx = 0;
                 self.orient_rec = None;
                 self.assembly_guide = None;
@@ -711,6 +739,7 @@ impl AppState {
                     RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
                     RenderMode::ModalMode => self.refresh_modal(),
                     RenderMode::TopoDensity => self.run_topo_optimize(),
+                    RenderMode::CamStock => self.refresh_cam(),
                     _ => {}
                 }
                 if self.tab == Tab::TryIt {
@@ -720,6 +749,9 @@ impl AppState {
                     self.solve_declared_rules();
                 }
                 if self.tab == Tab::BuildIt {
+                    if self.has_cam_or_cnc() {
+                        self.refresh_cam();
+                    }
                     self.refresh_slicer_preview();
                     self.refresh_guide();
                 }
@@ -1525,11 +1557,11 @@ impl AppState {
         if idx == self.active_sample {
             return;
         }
-        if idx == 6 {
+        if idx == 7 {
             if let Some(path) = self.external_path.clone()
                 && let Ok((doc, sidecar, mtime)) = load_doc_from_path(&path)
             {
-                self.active_sample = 6;
+                self.active_sample = 7;
                 self.doc = doc;
                 self.sidecar = sidecar;
                 self.file_mtime = mtime;
@@ -1545,6 +1577,10 @@ impl AppState {
                 self.sim_inputs.latch_angle_deg = 0.0;
                 self.sim_inputs.load_n = working_load_n(&self.doc);
                 self.fea_material = FilamentKind::from_material_str(&self.doc.material);
+                self.cam_post = multiphysics::cam_options_for_doc(&self.doc, None).post;
+                self.cam_bundle = None;
+                self.solve_report = None;
+                self.harness_report = None;
                 self.fea_result = None;
                 self.try_it_suite = None;
                 self.clear_physics_reports();
@@ -1563,15 +1599,17 @@ impl AppState {
                     vp.hidden_parts.clear();
                     vp.explode = 0.0;
                     vp.section_axis = SectionAxis::None;
+                    vp.mode = RenderMode::Shaded;
                     vp.stress_values = None;
                     vp.stress_rev = vp.stress_rev.wrapping_add(1);
+                    vp.clear_cam_stock_preview();
                 }
                 self.rebuild_geometry_and_frame_camera(true);
                 self.refresh_code_diff();
             }
             return;
         }
-        let sample_idx = idx.min(5);
+        let sample_idx = idx.min(6);
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -1589,6 +1627,10 @@ impl AppState {
         self.sim_inputs.latch_angle_deg = 0.0;
         self.sim_inputs.load_n = working_load_n(&self.doc);
         self.fea_material = FilamentKind::from_material_str(&self.doc.material);
+        self.cam_post = multiphysics::cam_options_for_doc(&self.doc, None).post;
+        self.cam_bundle = None;
+        self.solve_report = None;
+        self.harness_report = None;
         self.fea_result = None;
         self.try_it_suite = None;
         self.clear_physics_reports();
@@ -1611,6 +1653,7 @@ impl AppState {
             vp.mode = RenderMode::Shaded;
             vp.stress_values = None;
             vp.stress_rev = vp.stress_rev.wrapping_add(1);
+            vp.clear_cam_stock_preview();
         }
         self.rebuild_geometry_and_frame_camera(true);
         self.ensure_demo_pins_if_in_memory();
@@ -1683,9 +1726,164 @@ impl AppState {
                     self.run_topo_optimize();
                 }
             }
-            _ => {}
+            RenderMode::CamStock => {
+                if self.cam_bundle.is_none() {
+                    self.refresh_cam();
+                } else {
+                    self.upload_cam_preview();
+                }
+            }
+            _ => {
+                if let Ok(mut vp) = self.viewport.lock() {
+                    vp.clear_cam_stock_preview();
+                }
+            }
         }
         self.measure_changes();
+    }
+
+    pub fn has_cam_or_cnc(&self) -> bool {
+        multiphysics::doc_has_cam_or_cnc(&self.doc, &self.mesh)
+    }
+
+    pub fn refresh_cam(&mut self) {
+        let bundle = multiphysics::run_cam_suite(&self.doc, &self.mesh, Some(self.cam_post));
+        self.cam_bundle = Some(bundle);
+        if self.render_mode() == RenderMode::CamStock {
+            self.upload_cam_preview();
+        }
+    }
+
+    fn upload_cam_preview(&mut self) {
+        let Some(ref bundle) = self.cam_bundle else {
+            return;
+        };
+        let overlay = multiphysics::build_cam_preview_overlay(&bundle.program, self.cam_sim_progress);
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.set_cam_preview(if overlay.is_empty() {
+                None
+            } else {
+                Some(Arc::new(overlay))
+            });
+        }
+    }
+
+    pub fn set_cam_post(&mut self, post: CncPostProcessor) {
+        if self.cam_post == post && self.cam_bundle.is_some() {
+            return;
+        }
+        self.cam_post = post;
+        self.refresh_cam();
+    }
+
+    pub fn set_cam_sim_progress(&mut self, progress: f32) {
+        let clamped = progress.clamp(0.0, 1.0);
+        if (self.cam_sim_progress - clamped).abs() < 1e-4 && self.cam_bundle.is_some() {
+            return;
+        }
+        self.cam_sim_progress = clamped;
+        if self.cam_bundle.is_none() {
+            self.refresh_cam();
+        } else {
+            self.upload_cam_preview();
+        }
+    }
+
+    pub fn enter_cam_stock_preview(&mut self, progress: Option<f32>) {
+        if let Some(p) = progress {
+            self.cam_sim_progress = p.clamp(0.0, 1.0);
+        }
+        if self.cam_bundle.is_none() {
+            self.refresh_cam();
+        }
+        self.set_render_mode(RenderMode::CamStock);
+        self.upload_cam_preview();
+    }
+
+    pub fn preview_cam_in_3d(&mut self) {
+        self.tab = Tab::View;
+        self.enter_cam_stock_preview(None);
+        self.status_toast = Some(format!(
+            "3D CNC stock simulation ({:.0}% · {})",
+            self.cam_sim_progress * 100.0,
+            multiphysics::cam_post_display(self.cam_post)
+        ));
+    }
+
+    pub fn export_cam_gcode(&mut self) -> Result<PathBuf, String> {
+        if self.cam_bundle.is_none() {
+            self.refresh_cam();
+        }
+        let bundle = self
+            .cam_bundle
+            .as_ref()
+            .ok_or_else(|| "CNC CAM program unavailable".to_string())?;
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let post_slug = multiphysics::cam_post_label(bundle.program.post);
+        let nc_path = out_dir.join(format!("{}-{post_slug}.nc", self.export_stem()));
+        let sheet_path = out_dir.join(format!("{}-{post_slug}-setup.md", self.export_stem()));
+        parts_fab::write_cnc_gcode(&nc_path, &bundle.program)?;
+        std::fs::write(&sheet_path, bundle.program.setup_sheet_md.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", sheet_path.display()))?;
+        self.status_toast = Some(format!(
+            "Exported {} ({} ops · {:.1} min)",
+            nc_path.display(),
+            bundle.program.operations.len(),
+            bundle.program.total_time_min
+        ));
+        Ok(nc_path)
+    }
+
+    pub fn run_autonomous_solve(&mut self) {
+        match multiphysics::run_parametric_solve(&self.doc, self.solve_objective, 64) {
+            Ok(rep) => {
+                self.solve_report = Some(rep);
+                self.status_toast = self.solve_summary();
+            }
+            Err(err) => {
+                self.status_toast = Some(format!("Solve unavailable: {err}"));
+            }
+        }
+    }
+
+    /// The solve in one line, for the footer of a tab that does not show its card.
+    pub fn solve_summary(&self) -> Option<String> {
+        let rep = self.solve_report.as_ref()?;
+        Some(if rep.converged {
+            let change = format!("{:+.1}%", rep.mass_delta_pct).replace('-', "−");
+            format!(
+                "Converged · Mass {change} · {} fixed",
+                rep.constraints_fixed
+            )
+        } else {
+            format!("Best effort · {} evals", rep.evaluations_used)
+        })
+    }
+
+    pub fn set_solve_objective(&mut self, obj: SolveObjective) {
+        self.solve_objective = obj;
+        if self.solve_report.is_some() {
+            self.run_autonomous_solve();
+        }
+    }
+
+    pub fn keep_best_solve(&mut self) {
+        let Some(best_params) = self
+            .solve_report
+            .as_ref()
+            .map(|r| r.best_param_map.clone())
+        else {
+            return;
+        };
+        if best_params.is_empty() {
+            return;
+        }
+        for (name, val) in best_params {
+            self.overrides.insert(name, val);
+        }
+        self.keep_edits();
     }
 
     fn upload_scalar_field(&mut self, values: Vec<f32>) {
@@ -1813,11 +2011,16 @@ impl AppState {
         }
     }
 
-    /// Slices with `parts-fab`, extracts toolpath roads & seams, runs toolpath-exact anisotropic
-    /// H8 FEA, and renders the seam-aware stress heatmap in the viewport.
+    /// Slices with `parts-fab` respecting active Build It slicer options (`seam_style`,
+    /// `infill_pattern`, `support_style`, `supports`), extracts toolpath roads & seams, runs
+    /// toolpath-exact anisotropic H8 FEA, and renders the seam-aware stress heatmap in the viewport.
     pub fn run_toolpath_fea(&mut self) {
-        let bundle =
-            multiphysics::run_toolpath_exact_fea(&self.doc, &self.mesh, self.sim_inputs.load_n);
+        let bundle = multiphysics::run_toolpath_exact_fea_with_options(
+            &self.doc,
+            &self.mesh,
+            self.sim_inputs.load_n,
+            &self.slice_options,
+        );
         let stress_01 = bundle.result.per_vertex_stress.vertex_stress_01.clone();
         self.toolpath_fea_report = Some(bundle.result);
         self.toolpath_field_shown = true;
@@ -1826,6 +2029,27 @@ impl AppState {
             vp.set_scalar_field(Some(Arc::new(stress_01)));
         }
         self.status_toast = self.toolpath_fea_summary();
+    }
+
+    /// Recomputes cached toolpath-exact FEA when slicer settings (such as `Scarf` seams,
+    /// infill pattern, or support style) change so live Seam SF stays synchronized.
+    fn refresh_toolpath_fea_if_active(&mut self) {
+        if self.toolpath_fea_report.is_none() {
+            return;
+        }
+        let bundle = multiphysics::run_toolpath_exact_fea_with_options(
+            &self.doc,
+            &self.mesh,
+            self.sim_inputs.load_n,
+            &self.slice_options,
+        );
+        let stress_01 = bundle.result.per_vertex_stress.vertex_stress_01.clone();
+        self.toolpath_fea_report = Some(bundle.result);
+        if self.shows_toolpath_fea()
+            && let Ok(mut vp) = self.viewport.lock()
+        {
+            vp.set_scalar_field(Some(Arc::new(stress_01)));
+        }
     }
 
     /// The toolpath solve in one line, its weakest suspect first:
@@ -2270,7 +2494,8 @@ impl AppState {
     }
 
     /// Smoothly advances `sim_inputs.latch_angle_deg` across the active model's joint range,
-    /// oscillating cleanly between `[range_min, range_max]`.
+    /// oscillating cleanly between `[range_min, range_max]` at smooth 60 fps without re-running
+    /// expensive FEA / SIMP solvers on every animation tick.
     pub fn step_joint_playback(&mut self, dt_sec: f32) {
         if !self.has_articulated_joint() {
             self.joint_playing = false;
@@ -2289,7 +2514,41 @@ impl AppState {
             self.joint_play_dir = 1.0;
         }
         self.sim_inputs.latch_angle_deg = next;
-        self.rebuild_geometry();
+        self.rebuild_geometry_only_for_playback();
+    }
+
+    /// Lightweight geometry-only mesh update used during continuous `Play` joint articulation
+    /// so cached FEA / SIMP readouts stay visible without stalling the 60 fps animation loop.
+    pub fn rebuild_geometry_only_for_playback(&mut self) {
+        let t0 = Instant::now();
+        let built = match &self.doc.model_kind {
+            ModelKind::External(path) => {
+                parts_geom::load_external_cad(path).map(|m| (m, DagStats::default()))
+            }
+            _ => parts_lang::build_scene_incremental(
+                &self.doc,
+                &self.overrides,
+                self.sim_inputs.latch_angle_deg,
+                &mut self.dag_cache,
+            ),
+        };
+        if let Ok((mesh, dag_stats)) = built {
+            let mesh = Arc::new(mesh);
+            let effective = self.effective_params();
+            self.dag_stats = dag_stats;
+            self.sim = parts_sim::simulate(&self.doc, &mesh, &effective, &self.sim_inputs);
+            self.mesh = mesh.clone();
+            if let Ok(mut vp) = self.viewport.lock() {
+                let part_count = mesh.parts.len();
+                if vp.hidden_parts.len() != part_count {
+                    vp.hidden_parts.resize(part_count, false);
+                }
+                vp.mesh = mesh;
+                vp.mesh_rev = vp.mesh_rev.wrapping_add(1);
+                vp.dirty = true;
+            }
+            self.rebuild_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        }
     }
 
     pub fn set_latch_angle(&mut self, deg: f32) {
@@ -2319,6 +2578,9 @@ impl AppState {
                     self.refresh_fea();
                 }
                 self.cnc_dfm = compute_cnc_dfm_for_doc(&self.doc, &self.mesh);
+                if self.has_cam_or_cnc() && self.cam_bundle.is_none() {
+                    self.refresh_cam();
+                }
                 self.refresh_slicer_preview();
                 self.refresh_guide();
             }
@@ -2472,6 +2734,7 @@ impl AppState {
         self.slice_options.support_style = style;
         self.build_oracle = None;
         self.refresh_slicer_preview();
+        self.refresh_toolpath_fea_if_active();
     }
 
     /// `None` prints without supports, and keeps the last style for when they come back.
@@ -2494,6 +2757,7 @@ impl AppState {
         ) = next;
         self.build_oracle = None;
         self.refresh_slicer_preview();
+        self.refresh_toolpath_fea_if_active();
     }
 
     pub fn set_seam_style(&mut self, style: SeamStyle) {
@@ -2503,6 +2767,7 @@ impl AppState {
         self.slice_options.seam_style = style;
         self.build_oracle = None;
         self.refresh_slicer_preview();
+        self.refresh_toolpath_fea_if_active();
     }
 
     pub fn toggle_fea_reinforce(&mut self) {
@@ -2676,12 +2941,14 @@ impl AppState {
         self.build_oracle = None;
         self.slice_options.infill_pattern = pattern;
         self.refresh_slicer_preview();
+        self.refresh_toolpath_fea_if_active();
     }
 
     pub fn toggle_supports(&mut self) {
         self.slice_options.supports = !self.slice_options.supports;
         self.build_oracle = None;
         self.refresh_slicer_preview();
+        self.refresh_toolpath_fea_if_active();
     }
 
     pub fn toggle_gcode_travel(&mut self) {
@@ -2694,7 +2961,7 @@ impl AppState {
     }
 
     pub fn set_layer_frac(&mut self, frac: f32) {
-        self.layer_frac = frac.clamp(0.02, 0.98);
+        self.layer_frac = frac.clamp(0.0, 1.0);
         self.fab = parts_fab::plan_build(&self.doc, &self.mesh, self.layer_frac);
         if self.tab == Tab::BuildIt {
             self.refresh_slicer_preview();
@@ -3462,6 +3729,7 @@ pub fn load_doc_from_path(
             motors: Vec::new(),
             sheet_decls: Vec::new(),
             joints: Vec::new(),
+            ..PartDoc::default()
         };
         return Ok((doc, sidecar, mtime));
     }
@@ -3510,6 +3778,12 @@ fn load_sample_doc(
             ModelKind::ActuatorPod,
             "Forced-Air Robotic Actuator Pod",
         ),
+        6 => (
+            "samples/rover-actuator/rover-actuator.parts",
+            include_str!("../../../samples/rover-actuator/rover-actuator.parts"),
+            ModelKind::Declarative,
+            "Rover Joint Actuator v3",
+        ),
         _ => (
             "samples/bearing-block.parts",
             parts_lang::sample_bearing_block_source(),
@@ -3518,7 +3792,16 @@ fn load_sample_doc(
         ),
     };
 
-    let sample_path = PathBuf::from(sample_file);
+    let sample_path = {
+        let rel = PathBuf::from(sample_file);
+        if rel.is_file() || sample_idx != 6 {
+            rel
+        } else {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(sample_file)
+        }
+    };
     if sample_path.is_file()
         && let Ok((mut doc, sidecar, mtime)) = load_doc_from_path(&sample_path)
     {
@@ -3599,6 +3882,7 @@ fn load_sample_doc(
                 motors: Vec::new(),
                 sheet_decls: Vec::new(),
                 joints: Vec::new(),
+                ..PartDoc::default()
             };
             (fallback, Some(err), SidecarView::default(), None)
         }
