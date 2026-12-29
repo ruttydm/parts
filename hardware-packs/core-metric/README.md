@@ -1,6 +1,6 @@
 # `core-metric` — Open Hardware Pack (`parts.hardware/v1`)
 
-Offline-first, version-controlled metric hardware library for `parts` (`MIT OR Apache-2.0`).
+Offline-first, version-controlled metric hardware library for `parts` (`Apache-2.0`).
 
 Each `.toml` file defines one standard off-the-shelf component using `schema = "parts.hardware/v1"`, carrying:
 

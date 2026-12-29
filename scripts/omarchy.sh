@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-room Omarchy / Linux installer for `parts` (MIT OR Apache-2.0).
+# Clean-room Omarchy / Linux installer for `parts` (Apache-2.0).
 # Builds `parts` from source with Cargo and installs binary, SVG icon,
 # freedesktop .desktop entry, and .parts MIME registration under ~/.local.
 set -euo pipefail

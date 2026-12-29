@@ -13,8 +13,8 @@ members = [
 [workspace.package]
 version = "2.2.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
-authors = ["Ginger Media"]
+license = "Apache-2.0"
+authors = ["Rutger De Maeyer"]
 repository = "https://github.com/ruttydm/parts"
 homepage = "https://github.com/ruttydm/parts#readme"
 readme = "README.md"

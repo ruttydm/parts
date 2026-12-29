@@ -1,12 +1,12 @@
 # AGENTS.md — `parts`
 
-`parts` is a clean-room, open-source (`MIT OR Apache-2.0`), vertically integrated pure-Rust + Rune CAD compiler, physical proof engine, simulator, B-rep slicer, and review studio.
+`parts` is a clean-room, open-source (`Apache-2.0`), vertically integrated pure-Rust + Rune CAD compiler, physical proof engine, simulator, B-rep slicer, and review studio.
 
 Read [docs/README.md](docs/README.md) before changing architecture or adding dependencies.
 
 ## Non-Negotiable Rules
 
-1. **Clean-room licensing (`MIT OR Apache-2.0`).**
+1. **Clean-room licensing (`Apache-2.0`).**
    - Never copy code from `tables` upstream (`taylorotwell/tables` has no open-source license). Only independently written code—or Rutger's own clean modules (`omarchy.rs`, `palette.rs`, `cli/render.rs`) if explicitly ported—may enter this repo.
    - Never link or vendor GPL or AGPL crates (e.g., `sculta`, `OpenSCAD`, `FreeCAD`, `Open Maker`, `Kiln`, `OrcaSlicer`) into the `parts` binary. External tools may be invoked **only in CI/dev test oracles** (`tests/oracles/`), never as runtime dependencies.
 2. **100% pure-Rust vertical runtime.**

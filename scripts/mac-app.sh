@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-room macOS `.app` bundle builder for `parts` (MIT OR Apache-2.0).
+# Clean-room macOS `.app` bundle builder for `parts` (Apache-2.0).
 # Creates `Parts.app/Contents/{MacOS/parts, Info.plist, Resources/parts.icns}`
 # with UTI document associations for .parts, .step, .3mf, and .stl, plus
 # optional universal binary (arm64 + x86_64) and ad-hoc or Developer ID signing.
@@ -147,8 +147,8 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 install -m 755 "${BINARY_PATH}" "${MACOS_DIR}/parts"
 install -m 644 "${REPO_ROOT}/packaging/parts.svg" "${RESOURCES_DIR}/parts.svg"
-install -m 644 "${REPO_ROOT}/LICENSE-MIT" "${RESOURCES_DIR}/LICENSE-MIT"
-install -m 644 "${REPO_ROOT}/LICENSE-APACHE" "${RESOURCES_DIR}/LICENSE-APACHE"
+install -m 644 "${REPO_ROOT}/LICENSE" "${RESOURCES_DIR}/LICENSE"
+install -m 644 "${REPO_ROOT}/NOTICE" "${RESOURCES_DIR}/NOTICE"
 
 build_icns() {
   local svg_path="${REPO_ROOT}/packaging/parts.svg"
@@ -222,7 +222,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
   <key>NSHumanReadableCopyright</key>
-  <string>Copyright (c) 2026 Parts Contributors. Dual-licensed MIT OR Apache-2.0.</string>
+  <string>Copyright (c) 2026 Rutger De Maeyer. Licensed under the Apache License, Version 2.0.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
