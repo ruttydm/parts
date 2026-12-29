@@ -39,6 +39,11 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy across workspace
