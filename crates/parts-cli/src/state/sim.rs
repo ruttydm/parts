@@ -199,6 +199,7 @@ impl AppState {
     /// Drops every multi-physics result; the solid they were solved on is gone.
     pub(super) fn clear_physics_reports(&mut self) {
         self.v4_scan_report = None;
+        self.v4_scan_source = None;
         self.v4_mold_report = None;
         self.v4_optics_reports.clear();
         self.v4_rf_reports.clear();
@@ -869,13 +870,33 @@ pub(crate) fn project(
         .iter()
         .map(|v| {
             let key = if by_face { v.face_id } else { v.part_id };
-            let mut best = (f32::INFINITY, if by_face { 0.5 } else { 0. });
             if let Some(samples) = groups.get(&key) {
-                nearest(samples, v.pos, 0, &mut best)
+                let mut best = (f32::INFINITY, if by_face { 0.5 } else { 0. });
+                nearest(samples, v.pos, 0, &mut best);
+                best.1.clamp(0., 1.)
+            } else if by_face {
+                0.5
+            } else {
+                // Sentinel for unsimulated assembly context parts (e.g. non-molded parts in MoldFill).
+                -1.0
             }
-            best.1.clamp(0., 1.)
         })
         .collect()
+}
+
+/// Discovers a sibling real scan file next to a `.parts` file (`<stem>.scan.ply`, `<stem>.ply`,
+/// `<stem>.scan.xyz`, `<stem>.scan.csv`, `<stem>.scan.stl`), if present.
+pub(crate) fn discover_sibling_scan(doc: &PartDoc) -> Option<std::path::PathBuf> {
+    let source = doc.source_path.as_ref()?;
+    let parent = source.parent()?;
+    let stem = source.file_stem()?.to_str()?;
+    for suffix in ["scan.ply", "ply", "scan.xyz", "scan.csv", "scan.stl"] {
+        let candidate = parent.join(format!("{stem}.{suffix}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -884,6 +905,7 @@ pub(crate) struct V4Preview {
     pub rays: Vec<parts_view::RaySegment>,
     pub cone: Option<parts_view::ClearanceCone>,
     pub scan: Option<parts_proof::ScanDiffReport>,
+    pub scan_source: Option<String>,
     pub mold: Option<parts_fab::MoldToolingResult>,
     pub optics: Vec<parts_view::OpticsReport>,
     pub rf: Vec<parts_view::RfKeepoutReport>,
@@ -894,7 +916,25 @@ impl V4Preview {
         let mut preview = Self::default();
         match mode {
             RenderMode::MetrologyDev => {
-                let r = lab_sim_v4::synthetic(mesh, 0.10);
+                let (r, scan_source) = if let Some(scan_path) = discover_sibling_scan(doc) {
+                    let cloud = parts_proof::load_point_cloud(&scan_path)?;
+                    let report = parts_proof::run_scan_diff(
+                        mesh,
+                        &cloud,
+                        &parts_proof::ScanDiffOptions {
+                            tolerance_mm: 0.10,
+                            ..Default::default()
+                        },
+                    );
+                    let label = scan_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| scan_path.display().to_string());
+                    (report, Some(label))
+                } else {
+                    (lab_sim_v4::synthetic(mesh, 0.10), None)
+                };
                 if r.points.is_empty() {
                     return Err(format!("#METROLOGY! {:?}", r.diagnostics));
                 }
@@ -907,6 +947,7 @@ impl V4Preview {
                 }
                 preview.values = project(mesh, groups, true);
                 preview.scan = Some(r);
+                preview.scan_source = scan_source;
             }
             RenderMode::MoldFill => return super::fab::mold_preview(doc, mesh),
             RenderMode::OpticsRf => {
@@ -971,6 +1012,7 @@ impl AppState {
             }
         }
         self.v4_scan_report = p.scan;
+        self.v4_scan_source = p.scan_source;
         self.v4_mold_report = p.mold;
         self.v4_optics_reports = p.optics;
         self.v4_rf_reports = p.rf;

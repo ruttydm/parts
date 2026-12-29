@@ -158,11 +158,17 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
         albedo_srgb = mix(vec3<f32>(0.26,0.53,0.62), vec3<f32>(0.18,0.97,0.74), overhang_deg);
     } else if (mode >= 9.5) {
         // Cold late fronts, hot early fronts. White gate and magenta terminal pockets.
-        let t = overhang_deg;
-        let wave = 0.8 + 0.2 * smoothstep(0.0,0.09,abs(fract(t*12.0)-0.5));
-        albedo_srgb = mix(vec3<f32>(1.0,0.33,0.04),vec3<f32>(0.1,0.38,1.),t)*wave;
-        if (t <= 0.025) { albedo_srgb = vec3<f32>(1.,0.98,0.62); }
-        if (t >= 0.975) { albedo_srgb = vec3<f32>(0.95,0.04,0.62); }
+        // Negative sentinel (< -0.5) marks non-molded assembly context parts: keep calm neutral slate.
+        if (overhang_deg < -0.5) {
+            let neutral = select(vec3<f32>(0.46, 0.48, 0.50), vec3<f32>(0.70, 0.72, 0.74), is_light);
+            albedo_srgb = mix(neutral, albedo_srgb, 0.25);
+        } else {
+            let t = clamp(overhang_deg, 0.0, 1.0);
+            let wave = 0.8 + 0.2 * smoothstep(0.0, 0.09, abs(fract(t * 12.0) - 0.5));
+            albedo_srgb = mix(vec3<f32>(1.0, 0.33, 0.04), vec3<f32>(0.1, 0.38, 1.0), t) * wave;
+            if (t <= 0.025) { albedo_srgb = vec3<f32>(1., 0.98, 0.62); }
+            if (t >= 0.975) { albedo_srgb = vec3<f32>(0.95, 0.04, 0.62); }
+        }
     } else if (mode >= 8.5) {
         let t = overhang_deg*2.0-1.0;
         let extreme = select(vec3<f32>(0.08,0.3,1.),vec3<f32>(0.96,0.05,0.19),t>0.0);
@@ -442,7 +448,7 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
         || (mode >= 2.5 && mode < 3.5 && !is_bought)
         || (mode >= 3.5 && mode < 6.5)
         || (mode >= 6.5 && mode < 7.5 && !is_bought)
-        || mode >= 8.5
+        || (mode >= 8.5 && overhang_deg >= -0.5)
         || (cam_stock_mode && chroma >= 0.22);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));

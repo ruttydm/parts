@@ -200,12 +200,18 @@ pub fn pack_solid_vertices(
                     .or_else(|| part_bought.get(&v.part_id).copied())
                     .unwrap_or(false);
                 let slot10 = match scalar_field {
-                    Some((vals, default_val)) => vals
-                        .get(orig_vert_idx)
-                        .copied()
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(default_val)
-                        .clamp(0.0, 1.0),
+                    Some((vals, default_val)) => {
+                        let raw = vals
+                            .get(orig_vert_idx)
+                            .copied()
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(default_val);
+                        if raw < -0.5 {
+                            -1.0
+                        } else {
+                            raw.clamp(0.0, 1.0)
+                        }
+                    }
                     None => v.overhang_deg,
                 };
                 solid_floats.extend_from_slice(&[

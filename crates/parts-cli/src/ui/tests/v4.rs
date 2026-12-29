@@ -92,6 +92,80 @@ fn a_mold_reads_out_its_fill_and_its_draft() {
     let read = lab_readout(&state).expect("a readout");
     assert!(read.figures.contains("Draft OK"), "{}", read.figures);
     assert_ne!(read.severity, Some(Severity::Fail));
+
+    // Non-molded parts in an assembly carry the negative sentinel (-1.0) so the shader keeps them
+    // neutral instead of painting them in the Gate color.
+    let mold_part = state
+        .v4_mold_report
+        .as_ref()
+        .expect("mold report")
+        .parting
+        .part_id;
+    let scalars = state
+        .viewport
+        .lock()
+        .unwrap()
+        .stress_values
+        .clone()
+        .expect("mold scalars");
+    let mut saw_molded = false;
+    let mut saw_context = false;
+    for (v, &s) in state.mesh.vertices.iter().zip(scalars.iter()) {
+        if v.part_id == mold_part {
+            assert!((0.0..=1.0).contains(&s), "molded scalar out of range: {s}");
+            saw_molded = true;
+        } else {
+            assert!(
+                s < -0.5,
+                "non-molded part {} should stay neutral (-1.0), got {s}",
+                v.part_id
+            );
+            saw_context = true;
+        }
+    }
+    assert!(saw_molded && saw_context);
+}
+
+#[test]
+fn a_sibling_scan_file_loads_as_a_measured_scan() {
+    let dir = std::env::temp_dir().join(format!("parts_v401_sibling_scan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let parts_path = dir.join("block.parts");
+    let scan_path = dir.join("block.scan.ply");
+    std::fs::write(&parts_path, parts_lang::sample_bearing_block_source()).unwrap();
+
+    let mut state =
+        AppState::from_target(parts_path.to_str(), ThemePreset::Graphite).expect("open");
+    // Write a clean ASCII PLY scan from the mesh vertices so ICP registers cleanly.
+    let cloud = parts_proof::sample_synthetic_scan(
+        &state.mesh,
+        parts_proof::RigidTransform::from_axis_angle(
+            parts_geom::Vec3::Z,
+            0.0,
+            parts_geom::Vec3::ZERO,
+        ),
+        [1.0; 3],
+        0.002,
+        401,
+    );
+    let mut ply = format!(
+        "ply\nformat ascii 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+        cloud.points.len()
+    );
+    for p in &cloud.points {
+        use std::fmt::Write;
+        let _ = writeln!(ply, "{:.4} {:.4} {:.4}", p.x, p.y, p.z);
+    }
+    std::fs::write(&scan_path, ply).unwrap();
+
+    state.run_v4_metrology_preview();
+    let read = lab_readout(&state).expect("measured scan readout");
+    assert_eq!(read.note.as_deref(), Some("Measured scan · block.scan.ply"));
+    assert_eq!(read.severity, Some(Severity::Pass));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

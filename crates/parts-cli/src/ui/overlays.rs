@@ -135,8 +135,8 @@ pub(super) fn lab_readout(s: &AppState) -> Option<LabReadout> {
     }
 }
 
-/// The studio has no scan of its own, so it says that this one is simulated and never calls it a
-/// pass.
+/// Shows a real sibling scan (`<stem>.scan.ply` / `.ply` / `.scan.xyz`) with its true verdict,
+/// or labels the fallback synthetic preview as simulated and never calls it a pass.
 fn scan_readout(s: &AppState) -> Option<LabReadout> {
     let scan = s.v4_scan_report.as_ref()?;
     let (over, under) = (scan.max_positive_mm, scan.max_negative_mm);
@@ -157,19 +157,38 @@ fn scan_readout(s: &AppState) -> Option<LabReadout> {
         "0 GD&T faults".to_string()
     };
     let sign = if worst < 0.0 { '−' } else { '+' };
+    let (severity, note, help) = if let Some(ref src) = s.v4_scan_source {
+        let sev = if missed > 0 || !scan.passed {
+            Severity::Fail
+        } else {
+            Severity::Pass
+        };
+        (
+            Some(sev),
+            Some(format!("Measured scan · {src}")),
+            "Loaded from a sibling scan file beside this model and aligned to the B-rep solid \
+             with point-to-plane ICP. Run `parts scan-diff --cal-out` to fit printer shrinkage"
+                .to_string(),
+        )
+    } else {
+        (
+            (missed > 0 || !scan.passed).then_some(Severity::Fail),
+            Some("Simulated scan".to_string()),
+            "A made-up scan with sensor noise, to show what a comparison looks like. Place a \
+             `<name>.scan.ply` file beside this model (or run `parts scan-diff`) to inspect a \
+             real part"
+                .to_string(),
+        )
+    };
     Some(LabReadout {
-        severity: (missed > 0 || !scan.passed).then_some(Severity::Fail),
+        severity,
         figures: format!(
             "ICP RMS {:.3} mm · Max dev {sign}{:.3} mm · {gdt}",
             scan.rms_mm,
             worst.abs()
         ),
-        note: Some("Simulated scan".to_string()),
-        help:
-            "A made-up scan with sensor noise, to show what a comparison looks like. GD&T judges \
-               whole features, so a single point may lie further out. Run `parts scan-diff` with \
-               a real scan to inspect a real part"
-                .to_string(),
+        note,
+        help,
     })
 }
 

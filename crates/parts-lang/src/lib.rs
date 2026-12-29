@@ -1899,15 +1899,17 @@ part part_b {
         assert_eq!(s1.cache_hits, 0);
         assert_eq!(s1.cache_misses, 3);
 
-        // Unchanged rebuild: 100% cache hit in < 1 ms!
+        // Unchanged rebuild: 100% cache hit!
         let (_m2, s2) =
             build_scene_incremental(&doc, &BTreeMap::new(), 0.0, &mut cache).expect("warm build");
         assert_eq!(s2.cache_hits, s2.total_nodes);
         assert_eq!(s2.cache_misses, 0);
+        let warm_limit_ms = if cfg!(debug_assertions) { 50.0 } else { 5.0 };
         assert!(
-            s2.rebuild_ms < 5.0,
-            "warm rebuild took {} ms",
-            s2.rebuild_ms
+            s2.rebuild_ms < warm_limit_ms,
+            "warm rebuild took {} ms (limit {} ms)",
+            s2.rebuild_ms,
+            warm_limit_ms
         );
 
         // Mutate ONLY width_a -> part_b MUST HIT cache while part_a rebuilds!
@@ -1920,9 +1922,11 @@ part part_b {
             s3.cache_hits >= 1 && s3.cache_misses >= 1,
             "expected partial incremental hit: {s3:?}"
         );
+        let incr_limit_ms = if cfg!(debug_assertions) { 150.0 } else { 20.0 };
         assert!(
-            s3.rebuild_ms < 20.0,
-            "incremental rebuild exceeded 20 ms: {} ms",
+            s3.rebuild_ms < incr_limit_ms,
+            "incremental rebuild exceeded {} ms: {} ms",
+            incr_limit_ms,
             s3.rebuild_ms
         );
 

@@ -383,7 +383,7 @@ fn cost_curve_manifest_manual_and_spatial_pr() {
 fn catalog_and_stdio_roundtrip() {
     let d = Temp::new("mcp");
     let schema = run(&["schema"], 0);
-    assert_eq!(schema["version"], "4.0.0");
+    assert_eq!(schema["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(schema["diagnostics"].as_array().unwrap().len(), 22);
     let commands = schema["commands"].as_array().unwrap();
     for name in [

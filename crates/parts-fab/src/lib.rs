@@ -158,6 +158,7 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
     let slice_all = printed_part_ids.is_empty();
 
     let mut printed_bounds = Aabb::EMPTY;
+    let mut slice_printed_ids: HashSet<u32> = HashSet::new();
     let mut printed_vol_mm3 = 0.0_f32;
     let mut print_mass_g = 0.0_f32;
     let mut fab_metal_cost_eur = 0.0_f32;
@@ -165,10 +166,9 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
 
     for p in &mesh.parts {
         if slice_all || printed_part_ids.contains(&p.part_id) {
-            printed_bounds.include_aabb(p.bounds);
             let mat_l = p.material.to_ascii_lowercase();
             let name_l = p.name.to_ascii_lowercase();
-            let is_pcb = name_l.contains("pcb") || mat_l.contains("fr4");
+            let is_pcb = name_l.contains("pcb") || mat_l.contains("fr4") || mat_l.contains("fr-4");
             let is_sheet = !is_pcb
                 && (name_l.starts_with("sheet_")
                     || mat_l.contains("sheet")
@@ -180,7 +180,10 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
                     || mat_l.contains("7075")
                     || mat_l.contains("aluminum")
                     || mat_l.contains("steel")
-                    || mat_l.contains("brass"));
+                    || mat_l.contains("brass")
+                    || mat_l.contains("titanium")
+                    || mat_l.contains("inconel")
+                    || mat_l.contains("copper"));
 
             if is_pcb {
                 let solid_mass = p.mass_g;
@@ -219,6 +222,8 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
                     est_cost_eur: part_cost,
                 });
             } else {
+                printed_bounds.include_aabb(p.bounds);
+                slice_printed_ids.insert(p.part_id);
                 printed_vol_mm3 += p.volume_mm3;
                 let eff_mass = p.mass_g * EFFECTIVE_INFILL_FACTOR;
                 print_mass_g += eff_mass;
@@ -234,6 +239,12 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
             }
         }
     }
+
+    let (active_slice_ids, slice_all_effective) = if !slice_printed_ids.is_empty() {
+        (&slice_printed_ids, false)
+    } else {
+        (&printed_part_ids, slice_all)
+    };
 
     if !printed_bounds.is_valid() {
         printed_bounds = mesh.bounds;
@@ -267,8 +278,8 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
 
     let active_layer = slice_mesh_at_z(
         mesh,
-        &printed_part_ids,
-        slice_all,
+        active_slice_ids,
+        slice_all_effective,
         z_mm,
         layer_index,
         total_layers,

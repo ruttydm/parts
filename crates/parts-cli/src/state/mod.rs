@@ -119,6 +119,7 @@ pub struct PlateLayer {
 
 pub struct AppState {
     pub v4_scan_report: Option<parts_proof::ScanDiffReport>,
+    pub v4_scan_source: Option<String>,
     pub v4_mold_report: Option<parts_fab::MoldToolingResult>,
     pub v4_optics_reports: Vec<parts_view::OpticsReport>,
     pub v4_rf_reports: Vec<parts_view::RfKeepoutReport>,
@@ -254,6 +255,7 @@ impl AppState {
         let empty_params = BTreeMap::new();
         let mut state = Self {
             v4_scan_report: None,
+            v4_scan_source: None,
             v4_mold_report: None,
             v4_optics_reports: vec![],
             v4_rf_reports: vec![],
@@ -448,6 +450,7 @@ impl AppState {
         let empty_params = BTreeMap::new();
         let mut state = Self {
             v4_scan_report: None,
+            v4_scan_source: None,
             v4_mold_report: None,
             v4_optics_reports: vec![],
             v4_rf_reports: vec![],

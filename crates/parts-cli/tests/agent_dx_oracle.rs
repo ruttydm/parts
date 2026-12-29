@@ -300,7 +300,7 @@ fn oracle_3_schema_catalog_and_command_zoom() {
     assert_eq!(out.status.code(), Some(0));
     let body = parse_stdout_json(&out);
     assert_eq!(body["ok"], true);
-    assert_eq!(body["version"], "4.0.0");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
     let commands = body["commands"].as_array().expect("commands array");
     let cmd_names: HashSet<&str> = commands.iter().filter_map(|c| c["name"].as_str()).collect();
@@ -645,7 +645,10 @@ fn oracle_7_mcp_18_tools_review_and_set_roundtrip() {
     assert_eq!(lines.len(), 5, "expected 5 JSON-RPC responses");
 
     // 7a. Server version 4.0.0 & 24 tools
-    assert_eq!(lines[0]["result"]["serverInfo"]["version"], "4.0.0");
+    assert_eq!(
+        lines[0]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 24, "expected exact 24 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();

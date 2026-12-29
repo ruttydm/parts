@@ -555,7 +555,10 @@ fn gate_5_render_cam_sim_and_16_tool_mcp_stdio() {
         .collect();
     assert_eq!(lines.len(), 6, "expected 6 JSON-RPC responses");
 
-    assert_eq!(lines[0]["result"]["serverInfo"]["version"], "4.0.0");
+    assert_eq!(
+        lines[0]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
 
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 24, "expected exact 24 MCP tools");

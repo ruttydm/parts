@@ -629,15 +629,30 @@ fn compute_declarative_model_gradients(
     let baseline_compliance_mj = (load as f64) * (base_sim.deflection_mm as f64);
     let baseline_mass_g = structural_mass_g(base_mesh);
 
+    let large_assembly = base_mesh.parts.len() > 8;
     let fea_cfg = FeaConfig {
         material: FilamentKind::from_material_str(&doc.material),
         load_n: load,
-        target_voxels_longest: 14,
+        target_voxels_longest: if large_assembly { 8 } else { 12 },
         ..FeaConfig::default()
     };
     let mut base_fea_cache: Option<(f64, f64)> = None;
 
-    let mut gradients = Vec::with_capacity(doc.params.len());
+    struct PendingGrad {
+        param_name: String,
+        unit: String,
+        cur: f64,
+        lo: f64,
+        hi: f64,
+        step: f64,
+        denom: f64,
+        d_mass_dp: f64,
+        d_sf_dp: f64,
+        d_compliance_dp: f64,
+        pert_mesh: Option<SceneMesh>,
+    }
+
+    let mut pending = Vec::with_capacity(doc.params.len());
 
     for p in &doc.params {
         let lo = p.min as f64;
@@ -675,43 +690,78 @@ fn compute_declarative_model_gradients(
         let pert_mass = structural_mass_g(&pert_mesh);
 
         let d_mass_dp = (pert_mass - baseline_mass_g) / denom;
-        let mut d_sf_dp = (pert_sf - baseline_sf) / denom;
-        let mut d_compliance_dp = (pert_comp - baseline_compliance_mj) / denom;
-
-        // If a geometric parameter alters solid mass (e.g. ribs, bosses, flanges, pockets) without
-        // moving global outer bounds or min-wall, run fast matrix-free H8 voxel FEA to capture real
-        // 3D stiffness and safety-factor sensitivity.
-        if d_sf_dp.abs() <= 1e-7 && d_mass_dp.abs() > 1e-6 {
-            let (base_fea_sf, base_fea_comp) = *base_fea_cache.get_or_insert_with(|| {
-                let r = solve_h8_mesh_fea(doc, base_mesh, &fea_cfg);
-                (
-                    (r.safety_factor_xy.min(r.safety_factor_z) as f64).max(0.0),
-                    (load as f64) * (r.max_deflection_mm as f64),
-                )
-            });
-            let pert_fea = solve_h8_mesh_fea(doc, &pert_mesh, &fea_cfg);
-            let pert_fea_sf =
-                (pert_fea.safety_factor_xy.min(pert_fea.safety_factor_z) as f64).max(0.0);
-            let pert_fea_comp = (load as f64) * (pert_fea.max_deflection_mm as f64);
-            d_sf_dp = (pert_fea_sf - base_fea_sf) / denom;
-            d_compliance_dp = (pert_fea_comp - base_fea_comp) / denom;
-        }
+        let d_sf_dp = (pert_sf - baseline_sf) / denom;
+        let d_compliance_dp = (pert_comp - baseline_compliance_mj) / denom;
 
         // Skip non-geometric params cleanly when neither mass nor structural SF changes
         if d_mass_dp.abs() <= 1e-7 && d_sf_dp.abs() <= 1e-7 {
             continue;
         }
 
+        let needs_fea = d_sf_dp.abs() <= 1e-7 && d_mass_dp.abs() > 1e-6;
+        pending.push(PendingGrad {
+            param_name: p.name.clone(),
+            unit: p.unit.clone(),
+            cur,
+            lo,
+            hi,
+            step,
+            denom,
+            d_mass_dp,
+            d_sf_dp,
+            d_compliance_dp,
+            pert_mesh: needs_fea.then_some(pert_mesh),
+        });
+    }
+
+    // For large multi-part assemblies, evaluate 3D H8 voxel FEA fallback on the top 4 parameters
+    // by mass sensitivity so Studio `Try It` and `parts review` stay interactive without losing
+    // the dominant structural levers.
+    let mut fea_indices: Vec<usize> = pending
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.pert_mesh.is_some())
+        .map(|(idx, _)| idx)
+        .collect();
+    if large_assembly && fea_indices.len() > 4 {
+        fea_indices.sort_by(|&a, &b| {
+            let ma = (pending[a].d_mass_dp * pending[a].step).abs();
+            let mb = (pending[b].d_mass_dp * pending[b].step).abs();
+            mb.total_cmp(&ma)
+        });
+        fea_indices.truncate(4);
+    }
+
+    for idx in fea_indices {
+        let Some(pert_mesh) = pending[idx].pert_mesh.take() else {
+            continue;
+        };
+        let (base_fea_sf, base_fea_comp) = *base_fea_cache.get_or_insert_with(|| {
+            let r = solve_h8_mesh_fea(doc, base_mesh, &fea_cfg);
+            (
+                (r.safety_factor_xy.min(r.safety_factor_z) as f64).max(0.0),
+                (load as f64) * (r.max_deflection_mm as f64),
+            )
+        });
+        let pert_fea = solve_h8_mesh_fea(doc, &pert_mesh, &fea_cfg);
+        let pert_fea_sf = (pert_fea.safety_factor_xy.min(pert_fea.safety_factor_z) as f64).max(0.0);
+        let pert_fea_comp = (load as f64) * (pert_fea.max_deflection_mm as f64);
+        pending[idx].d_sf_dp = (pert_fea_sf - base_fea_sf) / pending[idx].denom;
+        pending[idx].d_compliance_dp = (pert_fea_comp - base_fea_comp) / pending[idx].denom;
+    }
+
+    let mut gradients = Vec::with_capacity(pending.len());
+    for g in pending {
         let (sf_per_gram, suggested_delta) =
-            compute_pareto_lever(cur, lo, hi, step, d_sf_dp, d_mass_dp);
+            compute_pareto_lever(g.cur, g.lo, g.hi, g.step, g.d_sf_dp, g.d_mass_dp);
 
         gradients.push(ParamGradient {
-            param_name: p.name.clone(),
-            current_value: cur,
-            unit: p.unit.clone(),
-            d_sf_dp,
-            d_mass_dp,
-            d_compliance_dp,
+            param_name: g.param_name,
+            current_value: g.cur,
+            unit: g.unit,
+            d_sf_dp: g.d_sf_dp,
+            d_mass_dp: g.d_mass_dp,
+            d_compliance_dp: g.d_compliance_dp,
             sf_per_gram,
             suggested_delta,
         });
