@@ -1,6 +1,7 @@
 /target/
 /.parts/
 *.png
+!docs/assets/*.png
 *.stl
 *.3mf
 *.step

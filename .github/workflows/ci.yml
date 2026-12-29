@@ -186,8 +186,8 @@ jobs:
           install -m 644 packaging/parts.desktop "${STAGE}/parts.desktop"
           install -m 644 packaging/parts.svg "${STAGE}/parts.svg"
           install -m 644 packaging/PKGBUILD "${STAGE}/PKGBUILD"
-          install -m 644 LICENSE-MIT "${STAGE}/LICENSE-MIT"
-          install -m 644 LICENSE-APACHE "${STAGE}/LICENSE-APACHE"
+          install -m 644 LICENSE "${STAGE}/LICENSE"
+          install -m 644 NOTICE "${STAGE}/NOTICE"
           install -m 644 README.md "${STAGE}/README.md"
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
           (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")

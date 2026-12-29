@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Comprehensive pre-publish & release verification gate for `parts` (MIT OR Apache-2.0).
+# Comprehensive pre-publish & release verification gate for `parts` (Apache-2.0).
 # Verifies:
-#   1. Canonical LICENSE-MIT and full Apache License 2.0 texts
+#   1. Canonical Apache License 2.0 (LICENSE) and NOTICE attribution file
 #   2. #![forbid(unsafe_code)] across every workspace crate
 #   3. Zero GPL / LGPL / AGPL dependencies via `cargo metadata`
 #   4. `cargo fmt --all -- --check`
@@ -74,24 +74,16 @@ check_licenses() {
 from pathlib import Path
 import sys
 
-mit = Path("LICENSE-MIT")
-apache = Path("LICENSE-APACHE")
+apache = Path("LICENSE")
+notice = Path("NOTICE")
 
 errors = []
-if not mit.is_file():
-    errors.append("missing LICENSE-MIT")
-else:
-    text = mit.read_text(encoding="utf-8")
-    for needle in ("MIT License", "Permission is hereby granted, free of charge", "THE SOFTWARE IS PROVIDED \"AS IS\""):
-        if needle not in text:
-            errors.append(f"LICENSE-MIT missing expected clause: {needle}")
-
 if not apache.is_file():
-    errors.append("missing LICENSE-APACHE")
+    errors.append("missing LICENSE (Apache-2.0)")
 else:
     text = apache.read_text(encoding="utf-8")
     if len(text) < 10000:
-        errors.append(f"LICENSE-APACHE looks truncated ({len(text)} bytes; full Apache-2.0 text is >10 KB)")
+        errors.append(f"LICENSE looks truncated ({len(text)} bytes; full Apache-2.0 text is >10 KB)")
     for needle in (
         "Apache License",
         "Version 2.0, January 2004",
@@ -103,14 +95,22 @@ else:
         "END OF TERMS AND CONDITIONS",
     ):
         if needle not in text:
-            errors.append(f"LICENSE-APACHE missing expected clause: {needle}")
+            errors.append(f"LICENSE missing expected clause: {needle}")
+
+if not notice.is_file():
+    errors.append("missing NOTICE attribution file")
+else:
+    ntext = notice.read_text(encoding="utf-8")
+    for needle in ("Rutger De Maeyer", "Apache License, Version 2.0"):
+        if needle not in ntext:
+            errors.append(f"NOTICE missing expected text: {needle}")
 
 if errors:
     for err in errors:
         print(f"ERROR: {err}", file=sys.stderr)
     sys.exit(1)
 
-print(f"OK: LICENSE-MIT ({mit.stat().st_size} B) and LICENSE-APACHE ({apache.stat().st_size} B) verified.")
+print(f"OK: LICENSE Apache-2.0 ({apache.stat().st_size} B) and NOTICE ({notice.stat().st_size} B) verified.")
 PY
 }
 
@@ -274,7 +274,7 @@ if git_deps:
 PY
 }
 
-step "Canonical MIT & Apache-2.0 license files" check_licenses
+step "Canonical Apache-2.0 LICENSE and NOTICE files" check_licenses
 step "#![forbid(unsafe_code)] across workspace crates" check_forbid_unsafe
 step "Zero GPL/LGPL/AGPL dependencies (cargo metadata)" check_zero_copyleft_deps
 

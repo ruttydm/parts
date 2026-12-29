@@ -64,8 +64,8 @@
     <!-- License and documentation files -->
     <ComponentGroup Id="DocsComponents" Directory="INSTALLFOLDER">
       <Component Id="LicenseFilesComponent" Guid="5E8C31B4-9A42-4F7D-8C1E-7B20D5A9F430">
-        <File Id="LicenseMit" Source="$(var.RepoRoot)\LICENSE-MIT" Name="LICENSE-MIT" KeyPath="yes" />
-        <File Id="LicenseApache" Source="$(var.RepoRoot)\LICENSE-APACHE" Name="LICENSE-APACHE" />
+        <File Id="LicenseApache" Source="$(var.RepoRoot)\LICENSE" Name="LICENSE" KeyPath="yes" />
+        <File Id="NoticeFile" Source="$(var.RepoRoot)\NOTICE" Name="NOTICE" />
         <File Id="ReadmeMd" Source="$(var.RepoRoot)\README.md" Name="README.md" />
       </Component>
     </ComponentGroup>
