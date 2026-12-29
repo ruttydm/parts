@@ -782,11 +782,58 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
             examples: vec!["parts render bearing-block --views quad --changes -o diff.png"],
         },
         SchemaCommand {
+            name: "hand",
+            group: "Agent & Studio",
+            summary: "Inspect Holos, verify gesture models or change hand tracking mode.",
+            synopsis: "parts hand status | setup [--dir <path>] | mode <spatial|desktop|off> [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--dir <path>",
+                    description: "Check this model directory and print missing download commands",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Structured output",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "socket",
+                "available",
+                "connected",
+                "hands",
+                "models",
+                "models_verified",
+            ],
+            examples: vec![
+                "parts hand status --json",
+                "parts hand setup",
+                "parts hand mode off",
+            ],
+        },
+        SchemaCommand {
+            name: "xr",
+            group: "Agent & Studio",
+            summary: "Inspect Holos glasses and relative pose or recenter the origin.",
+            synopsis: "parts xr status | recenter [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Structured output",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["socket", "available", "connected", "device", "worn", "pose"],
+            examples: vec!["parts xr status --json", "parts xr recenter"],
+        },
+        SchemaCommand {
             name: "snap",
             group: "Agent & Studio",
             summary: "Capture a headless full-window Studio UI screenshot (View, Code, Try It, or Build It tab).",
-            synopsis: "parts snap [file] [--tab view|code|try|build] [--theme <preset>] -o <app.png>",
+            synopsis: "parts snap [file] [--hand-demo] [--tab view|code|try|build] [--theme <preset>] -o <app.png>",
             flags: vec![
+                SchemaFlag {
+                    flag: "--hand-demo",
+                    description: "Use a synthetic 21-joint pinch pose without a camera",
+                },
                 SchemaFlag {
                     flag: "--tab <tab>",
                     description: "view | code | try | build",
@@ -825,7 +872,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         SchemaCommand {
             name: "mcp",
             group: "Agent & Studio",
-            summary: "Run the 32-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            summary: "Run the 34-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
             synopsis: "parts mcp",
             flags: vec![],
             exit_codes: exit_map_standard(),

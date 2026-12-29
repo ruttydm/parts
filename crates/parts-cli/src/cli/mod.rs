@@ -6,6 +6,7 @@ pub(crate) mod agent;
 mod calibrate;
 mod fab;
 pub(crate) mod frontier_v6;
+pub(crate) mod hand_xr;
 mod inspect;
 pub(crate) mod lab_sim_v4;
 pub(crate) mod output;
@@ -114,9 +115,11 @@ AGENT & STUDIO:
   parts [file] [--theme ..] Launch the calm Omarchy-native 3D Review Studio
   parts schema [cmd]        Offline self-describing CLI & 34-code physical diagnostic catalog
   parts render <file>       Headless wgpu PNG (--views quad --changes --dfm --fea --thermal --cam-sim)
-  parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build)
+  parts hand status|setup|mode <spatial|desktop|off>  Holos gestures and local ONNX models
+  parts xr status|recenter  Inspect glasses or reset relative pose
+  parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build --hand-demo)
   parts skill --install     Install or inspect the <2,000-token coding-agent SKILL.md (--tokens|--print)
-  parts mcp                 Run the 32-tool stdio JSON-RPC 2.0 MCP server
+  parts mcp                 Run the 34-tool stdio JSON-RPC 2.0 MCP server
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
@@ -187,6 +190,7 @@ pub fn run_cli_with_args(tail: &[String]) -> i32 {
         "snap" => render::cmd_snap(&tail[1..]),
         "skill" => crate::skill::run_skill_command(&tail[1..]),
         "mcp" => crate::mcp::serve_stdio(),
+        "hand" | "xr" => hand_xr::run(&tail[0], &tail[1..]),
         verb if schema::v4_command(verb).is_some() => cmd_v4(verb, &tail[1..]),
         _ => render::cmd_desktop(tail),
     }

@@ -80,8 +80,9 @@ installed command help and MCP `tools/list` for availability in a given build.
 | P12.8 | `parts train-surrogate` | `parts_train_surrogate` | `surrogate::distill_surrogate_for_doc` |
 
 The [MCP server](../crates/parts-cli/src/mcp.rs) uses newline-delimited
-JSON-RPC over stdio. The 32-tool contract includes the eight above and
-these 24 existing tools.
+JSON-RPC over stdio. The v6.1 contract includes 34 tools. It adds
+`parts_hand_status` and `parts_xr_status` to the eight above and these
+24 existing tools.
 
 | Scope | Tools |
 | --- | --- |

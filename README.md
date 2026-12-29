@@ -98,6 +98,12 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 
 The [EV battery module](samples/ev-battery-module/ev-battery-module.parts) has 100 parts: eight cells, aerogel walls, a cold plate, a gasket lid and a circuit board. The [frontier guide](docs/13-v6-frontier-multiphysics.md) explains each of these simulations, what it assumes and how it was checked.
 
+Press `H` to steer the model with your hands and look around it with AR glasses, through [Holos](https://github.com/ruttydm/holos).
+Pinch to orbit, use both hands to zoom, sweep a palm to cut a section, or point at a face and hold still to pick it.
+It is off until you switch it on. Holos owns the camera, and `parts` receives joint positions, never a picture.
+
+![The View tab with hand control on: a wireframe hand pinching beside the battery module, above the view presets](docs/assets/21-hand-ghost-view-graphite.png)
+
 | A3 drawing, third angle | A4 drawing, first angle |
 | :---: | :---: |
 | ![A3 shop drawing of the servo bracket with tolerances, datums and a bill of materials](docs/assets/06-servo-drawing-a3.png) | ![A4 shop drawing of the bearing block at true size](docs/assets/07-bearing-drawing-a4.png) |
@@ -191,8 +197,15 @@ Teach your agent the format and the commands. The skill is under 2,000 tokens.
 
 ```sh
 parts skill --install     # Claude Code, Codex, OpenCode, Cursor and .agents/
-parts mcp                 # the main commands as 32 MCP tools, for hosts without a shell
+parts hand status --json  # inspect Holos and verify local MediaPipe models
+parts hand setup          # print download and checksum commands for missing models
+parts xr status --json    # inspect glasses and pose (parts xr recenter resets the origin)
+parts mcp                 # the main commands as 34 MCP tools, for hosts without a shell
 ```
+
+`parts hand` and `parts xr` talk to the [Holos](https://github.com/ruttydm/holos) daemon over
+`$PARTS_HOLOS_SOCK` or `$XDG_RUNTIME_DIR/holos.sock`. Without a daemon, a relay can send frames to
+UDP `127.0.0.1:52999` (`PARTS_HAND_UDP`). The two MCP tools for them only read.
 
 | To | Run |
 | --- | --- |

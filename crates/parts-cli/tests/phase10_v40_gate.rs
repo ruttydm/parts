@@ -451,7 +451,7 @@ fn catalog_and_stdio_roundtrip() {
         .map(Result::unwrap)
         .collect();
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 34);
     assert_eq!(replies.len(), calls.len() + 1);
     for (i, (name, _, field)) in calls.iter().enumerate() {
         assert!(tools.iter().any(|t| t["name"] == *name));

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod hand;
 pub mod mcp;
 pub mod multiphysics;
 pub mod skill;

@@ -18,6 +18,7 @@ mod chrome;
 mod code;
 mod controls;
 mod frontier;
+mod hand;
 mod overlays;
 mod plate;
 mod sidebar;
@@ -177,7 +178,8 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
                 s.select_face(None);
                 return true;
             }
-            false
+            // Gives the pinch back to orbiting.
+            s.hand_enabled && s.hand_focused_param.take().is_some()
         }
         Key::Text(ch) => match ch.as_str() {
             "1" => {
@@ -245,6 +247,10 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             }
             "m" | "M" => {
                 s.toggle_caliper_mode();
+                true
+            }
+            "h" | "H" => {
+                s.toggle_hand_control();
                 true
             }
             _ => false,

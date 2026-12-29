@@ -7,13 +7,13 @@ use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, ha
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v6.0 agent-first declarative CAD skill (<1,850 tokens).
+/// Compact, zero-fluff `.parts` v6.1 agent-first declarative CAD skill (<2,000 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
 description: Review, edit, verify, simulate and fabricate `.parts` CAD models.
 ---
 
-# `parts` v6.0
+# `parts` v6.1
 
 Compile `parts 1`, `parts 3`, `parts 4`, `parts 6` or STEP. Verify before fabrication.
 
@@ -90,7 +90,9 @@ parts iga m.parts --load-n 100
 parts compressible m.parts --mach 2
 parts durability m.parts --years 10
 parts train-surrogate m.parts --samples 24 # preview only
-parts mcp # 32 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_em, parts_mpm, parts_multiphase, parts_battery, parts_iga, parts_compressible, parts_durability, parts_train_surrogate
+parts hand status --json # Holos, local models
+parts xr status --json # glasses
+parts mcp # 34 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_em, parts_mpm, parts_multiphase, parts_battery, parts_iga, parts_compressible, parts_durability, parts_train_surrogate, parts_hand_status, parts_xr_status
 ```
 
 ## Example (`bracket.parts`)

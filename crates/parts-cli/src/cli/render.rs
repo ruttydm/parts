@@ -25,6 +25,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct SnapOpts {
+    pub hand_demo: bool,
     pub file: Option<String>,
     pub tab: Tab,
     pub theme: ThemePreset,
@@ -52,6 +53,7 @@ pub struct SnapOpts {
 impl Default for SnapOpts {
     fn default() -> Self {
         Self {
+            hand_demo: false,
             file: None,
             tab: Tab::View,
             theme: ThemePreset::Graphite,
@@ -159,15 +161,22 @@ fn poll_app(s: &mut AppState, now_secs: f64, tx: &mut Tx) -> bool {
         s.last_play_secs = now_secs;
         s.step_joint_playback(dt);
         changed = true;
-        tx.wake_after(Duration::from_millis(33));
     } else {
         s.last_play_secs = 0.0;
-        tx.wake_after(Duration::from_millis(if s.v6_drag_pending() {
+    }
+    tx.wake_after(Duration::from_millis(
+        if s.hand_enabled && !s.hand_demo_active && (!s.hand_sleeping || s.hand_glasses.is_some()) {
+            8
+        } else if s.joint_playing {
+            33
+        } else if s.v6_drag_pending() {
             40
+        } else if s.hand_sleeping {
+            100
         } else {
             400
-        }));
-    }
+        },
+    ));
     changed
 }
 
@@ -636,6 +645,10 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
             continue;
         }
         match args[i].as_str() {
+            "--hand-demo" => {
+                opts.hand_demo = true;
+                i += 1;
+            }
             "--tab" => {
                 let Some(v) = args.get(i + 1) else {
                     errln!("error: --tab requires view|code|try|build");
@@ -913,6 +926,9 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
 /// Renders a full headless Rune desktop window screenshot into PNG bytes.
 pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
     let mut state = AppState::from_target(opts.file.as_deref(), opts.theme)?;
+    if opts.hand_demo {
+        state.set_hand_demo_pose();
+    }
     for (k, v) in &opts.params {
         state.set_param_exact(k, *v);
     }

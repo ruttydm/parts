@@ -454,6 +454,7 @@ pub(super) enum Glyph {
     Close,
     Open,
     Caliper,
+    Hand,
     Play,
     Pause,
     Copy,
@@ -550,6 +551,25 @@ pub(super) fn glyph(icon: Glyph, size: f32, ink: Color) -> El {
                 .line([2.4, 4.0], [2.4, 12.0], 1.5, LineCap::Round, ink)
                 .line([13.6, 4.0], [13.6, 12.0], 1.5, LineCap::Round, ink)
                 .line([8.0, 5.8], [8.0, 10.2], 1.1, LineCap::Round, ink);
+        }
+        Glyph::Hand => {
+            // Four fingers, and one line from the thumb around the palm to the little finger.
+            shape = stroke(
+                shape,
+                &[
+                    [2.6, 8.4],
+                    [5.6, 12.2],
+                    [7.2, 14.0],
+                    [10.8, 14.0],
+                    [12.9, 11.4],
+                    [12.9, 5.6],
+                ],
+                false,
+                1.3,
+            );
+            for (x, top, foot) in [(5.5, 3.8, 9.6), (8.0, 2.0, 8.0), (10.5, 3.0, 8.0)] {
+                shape = shape.line([x, top], [x, foot], 1.3, LineCap::Round, ink);
+            }
         }
         Glyph::Copy => {
             // Two sheets, the front one whole and the back one peeking out behind it.

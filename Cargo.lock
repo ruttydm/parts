@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "parts-cli"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "parts-fab",
  "parts-geom",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "parts-fab"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "parts-geom",
  "parts-lang",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "parts-geom"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "flate2",
  "serde",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "parts-lang"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "parts-geom",
  "serde",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "parts-proof"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "parts-geom",
  "parts-lang",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "parts-sim"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "parts-geom",
  "parts-lang",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "parts-view"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "bytemuck",
  "parts-geom",

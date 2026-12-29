@@ -1,7 +1,7 @@
 # `parts` Master Plan & Engineering Specifications
 
 Date: 2026-12-29
-Status: v6.0.0 — Frontier multi-physics
+Status: v6.1.0 — Holos hand tracking and spatial input
 License: `Apache-2.0` (clean-room)
 Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d4824) (background research: `GIN-5817`)
 

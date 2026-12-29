@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! 32-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! 34-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
@@ -146,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 32 MCP verbs.
+/// Returns the JSON Schema definitions for all 34 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -820,6 +820,20 @@ pub fn tool_definitions() -> Value {
             "type":"object","properties":properties,"required":["file"],"additionalProperties":false
         }}));
     }
+    for (name, description) in [
+        (
+            "parts_hand_status",
+            "Inspect Holos hand tracking and verify local model files without enabling the camera.",
+        ),
+        (
+            "parts_xr_status",
+            "Inspect connected Holos glasses, wear state and relative pose.",
+        ),
+    ] {
+        list.push(json!({"name":name,"description":description,"inputSchema":{
+            "type":"object","properties":{},"additionalProperties":false
+        }}));
+    }
     tools
 }
 
@@ -925,6 +939,12 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_board" => call_parts_board(args),
         "parts_review" => call_parts_review(args),
         "parts_set" => call_parts_set(args),
+        "parts_hand_status" | "parts_xr_status" => {
+            if !args.is_empty() {
+                return jsonrpc_error(id, -32602, "Status tools take no arguments".into());
+            }
+            Ok(crate::cli::hand_xr::status(name == "parts_hand_status"))
+        }
         other => {
             let Some((_, verb)) = SCHEMA_TOOLS.iter().find(|(name, _)| *name == other) else {
                 return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
@@ -2548,7 +2568,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 32 verbs
+        // tools/list returns exact 34 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -2587,6 +2607,8 @@ mod tests {
                 "parts_compressible",
                 "parts_durability",
                 "parts_train_surrogate",
+                "parts_hand_status",
+                "parts_xr_status",
             ]
         );
     }

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use parts_cli::cli::snap_state_to_png_bytes;
 use parts_cli::skill::estimate_token_count;
 use parts_cli::state::{AppState, DiffLineKind, Tab};
@@ -297,9 +299,9 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
 
-    // 2. tools/list -> 32 tools
+    // 2. tools/list -> 34 tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 34);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         tool_names,
@@ -336,6 +338,8 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
             "parts_compressible",
             "parts_durability",
             "parts_train_surrogate",
+            "parts_hand_status",
+            "parts_xr_status",
         ]
     );
 

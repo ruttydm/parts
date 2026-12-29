@@ -308,7 +308,7 @@ fn schema_and_mcp_roundtrip() {
         .collect();
     assert_eq!(replies.len(), 3);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 34);
     for verb in VERBS {
         assert!(
             schema["commands"]

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use parts_cli::state::{AppState, Tab};
 use parts_cli::theme::ThemePreset;
 use parts_cli::ui;
@@ -449,9 +451,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
         .collect();
     assert_eq!(lines.len(), 4);
 
-    // 1. tools/list returns all 32 verbs including v3.1 agent-first tools
+    // 1. tools/list returns all 34 verbs including v3.1 agent-first tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 34);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -488,6 +490,8 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
             "parts_compressible",
             "parts_durability",
             "parts_train_surrogate",
+            "parts_hand_status",
+            "parts_xr_status",
         ]
     );
 

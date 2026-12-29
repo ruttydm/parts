@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The View tab: the lit stage, its floating controls, and the parameter tray.
 
 use super::controls::{
@@ -5,6 +7,7 @@ use super::controls::{
     sans_width, section_text, slider, soft_button, step_decimals,
 };
 use super::frontier::{preview_pill, relevance};
+use super::hand::{dwell_reticle, hand_ghost};
 use super::overlays::{
     caliper_pill, cam_stock_pill, face_sheet, lab_pill, mode_legend, pin_markers,
 };
@@ -37,7 +40,8 @@ pub(super) fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .children(preview_pill(s, p).filter(|_| s.v6_surrogate.is_some()))
                         .children(caliper_pill(s, p, frame.content_w() - 28.0)),
                 )
-                .child(camera_dock(p)),
+                .child(camera_dock(p))
+                .children(hand_ghost(s, p, frame)),
         )
         .child(params_rail(s, p, frame))
 }
@@ -408,6 +412,15 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
             p,
             AppState::toggle_caliper_mode,
         ))
+        .child(hud_toggle(
+            "tool_hand",
+            Glyph::Hand,
+            "Hand & XR control (H) · Privacy: off until enabled",
+            s.hand_enabled,
+            None,
+            p,
+            AppState::toggle_hand_control,
+        ))
 }
 
 /// The overlays, each with what it shows. Pressing the lit one gives the plain model back.
@@ -518,8 +531,12 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
         .on_layout(|st: &mut AppState, rect: [f32; 4]| st.set_viewport_rect(rect))
         .on_drag(
             |st: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
-                Phase::Down => st.drag_last = [d.x, d.y],
+                Phase::Down => {
+                    st.notify_pointer_activity(st.hand_poll_secs);
+                    st.drag_last = [d.x, d.y];
+                }
                 Phase::Move => {
+                    st.notify_pointer_activity(st.hand_poll_secs);
                     let dx = d.x - st.drag_last[0];
                     let dy = d.y - st.drag_last[1];
                     st.drag_last = [d.x, d.y];
@@ -534,6 +551,7 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
                     }
                 }
                 Phase::Up => {
+                    st.notify_pointer_activity(st.hand_poll_secs);
                     if !d.cancelled()
                         && tx.button() == PointerButton::Primary
                         && d.dx.hypot(d.dy) <= 4.0
@@ -544,6 +562,7 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
             },
         )
         .on_wheel(|st: &mut AppState, w: WheelEvent, _tx: &mut Tx| {
+            st.notify_pointer_activity(st.hand_poll_secs);
             let delta = w.unrouted_dy.unwrap_or(w.dy);
             st.zoom_viewport((1.0 + delta * 0.0022).clamp(0.75, 1.35));
             true
@@ -567,6 +586,9 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
     if let Some(legend) = mode_legend(s, p, frame, inspect) {
         stage = stage.child(legend);
     }
+    if let Some(reticle) = dwell_reticle(s, p) {
+        stage = stage.child(reticle);
+    }
     if !inspect {
         return stage;
     }
@@ -584,6 +606,9 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
     }
     stage
 }
+
+/// Height of one parameter: its label over its slider.
+const CELL_H: f32 = 38.0;
 
 /// How the parameters are laid out for one width.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -628,7 +653,6 @@ pub(super) fn params_open(s: &AppState) -> bool {
 /// The parameter tray. Its sliders only preview: the file changes when the agent runs the copied
 /// command, or when a person presses `Keep`.
 fn params_rail(s: &AppState, p: &Palette, frame: Frame) -> El {
-    const CELL_H: f32 = 38.0;
     const ROW_GAP: f32 = 12.0;
     /// How much of a third row shows, so a list that scrolls looks like one.
     const PEEK: f32 = 14.0;
@@ -717,9 +741,18 @@ fn params_header(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(param_actions(s, p, frame))
 }
 
+/// The parameter last touched is the one a turn of the wrist changes. The mouse has it for now.
+fn touch_param(s: &mut AppState, name: &str) {
+    s.notify_pointer_activity(s.hand_poll_secs);
+    if s.hand_focused_param.as_deref() != Some(name) {
+        s.hand_focused_param = Some(name.to_string());
+    }
+}
+
 fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
     const PAD: f32 = 3.0;
     const GAP: f32 = 8.0;
+    const BLEED: f32 = 6.0;
 
     let spec = &s.doc.params[idx];
     let val = s.param_value(&spec.name);
@@ -728,10 +761,50 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
     let span = (max_v - min_v).max(1e-4);
     let decimals = step_decimals(spec.step);
     let (dec, inc, drag) = (spec.name.clone(), spec.name.clone(), spec.name.clone());
+    // Without hand control there is nothing to aim, so the tile looks as it always did.
+    let dialed = s.hand_enabled && s.hand_focused_param.as_ref() == Some(&spec.name);
 
     let value = format!("{val:.decimals$} {}", spec.unit);
     let value_w = value.chars().count() as f32 * MONO.size * MONO_ADVANCE;
     let label = fit_label(&spec.label, META.size, cell_w - PAD * 2.0 - GAP - value_w);
+    let hint = match (s.hand_enabled, dialed) {
+        (false, _) => "",
+        (true, true) => "Twist wrist to dial · ",
+        (true, false) => "Press the name to dial by hand · ",
+    };
+    let mut name = row().min_w(0.0).shrink().child(
+        text(label)
+            .font(META)
+            .color(if modified || dialed {
+                p.text
+            } else {
+                p.text_muted
+            })
+            .truncate()
+            .min_w(0.0)
+            .shrink(),
+    );
+    // A tone behind the tile the wrist is aimed at. It takes no width from the label or the value.
+    let mark = dialed.then(|| {
+        el().key("param_dial_mark")
+            .absolute(-BLEED, -BLEED * 0.5)
+            .size(cell_w + BLEED * 2.0, CELL_H + BLEED)
+            .radius(p.rounded(1.2))
+            .continuous_corners()
+            .fill(p.text.alpha(0.07))
+    });
+    if s.hand_enabled {
+        let aim = spec.name.clone();
+        name = name
+            .key(format!("param_name_{idx}"))
+            .on_press(move |st: &mut AppState| {
+                if st.hand_focused_param.as_ref() == Some(&aim) {
+                    st.hand_focused_param = None;
+                } else {
+                    touch_param(st, &aim);
+                }
+            });
+    }
 
     col()
         .key(format!("param_card_{idx}"))
@@ -740,9 +813,10 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
         .min_w(0.0)
         .gap(4.0)
         .help(format!(
-            "{} ({}): {min_v:.decimals$} to {max_v:.decimals$} {}",
+            "{hint}{} ({}): {min_v:.decimals$} to {max_v:.decimals$} {}",
             spec.label, spec.name, spec.unit
         ))
+        .children(mark)
         .child(
             row()
                 .w_full()
@@ -750,14 +824,7 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
                 .items_baseline()
                 .justify_between()
                 .gap(GAP)
-                .child(
-                    text(label)
-                        .font(META)
-                        .color(if modified { p.text } else { p.text_muted })
-                        .truncate()
-                        .min_w(0.0)
-                        .shrink(),
-                )
+                .child(name)
                 .child(text(value).font(MONO).color(p.text)),
         )
         .child(
@@ -769,7 +836,10 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
                     format!("param_dec_{idx}"),
                     Glyph::Minus,
                     p,
-                    move |st| st.step_param(&dec, -1.0),
+                    move |st| {
+                        touch_param(st, &dec);
+                        st.step_param(&dec, -1.0);
+                    },
                 ))
                 .child(slider(
                     format!("param_slider_{idx}"),
@@ -779,13 +849,19 @@ fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
                         fill: if modified { p.accent } else { p.text_dim },
                     },
                     p,
-                    move |st, t| st.set_param(&drag, min_v + t * (max_v - min_v)),
+                    move |st, t| {
+                        touch_param(st, &drag);
+                        st.set_param(&drag, min_v + t * (max_v - min_v));
+                    },
                 ))
                 .child(nudge(
                     format!("param_inc_{idx}"),
                     Glyph::Plus,
                     p,
-                    move |st| st.step_param(&inc, 1.0),
+                    move |st| {
+                        touch_param(st, &inc);
+                        st.step_param(&inc, 1.0);
+                    },
                 )),
         )
 }

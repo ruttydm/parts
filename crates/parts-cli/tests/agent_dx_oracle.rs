@@ -644,13 +644,13 @@ fn oracle_7_mcp_18_tools_review_and_set_roundtrip() {
         .collect();
     assert_eq!(lines.len(), 5, "expected 5 JSON-RPC responses");
 
-    // 7a. Server version & 32 tools
+    // 7a. Server version & 34 tools
     assert_eq!(
         lines[0]["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32, "expected exact 32 MCP tools");
+    assert_eq!(tools.len(), 34, "expected exact 34 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains("parts_review"));
     assert!(names.contains("parts_set"));

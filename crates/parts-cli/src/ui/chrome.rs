@@ -307,6 +307,15 @@ pub(super) fn status_bar(s: &AppState, p: &Palette, frame: Frame) -> El {
             .color(p.accent_ink),
         );
     }
+    // The ghost says this on the View tab. A camera in use is never left unsaid.
+    if s.hand_enabled && s.tab != Tab::View {
+        left = left.child(
+            text("Hand control on (H)")
+                .key("hand_status")
+                .font(META)
+                .color(p.text_muted),
+        );
+    }
     if let Some((label, ink)) = solid {
         left = left.child(text(label).font(META).color(ink));
     }

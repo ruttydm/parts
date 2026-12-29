@@ -5,7 +5,9 @@
 mod fab;
 mod frontier;
 pub(crate) use frontier::V6Preview;
+mod hand;
 mod review;
+use crate::hand::{HandCadController, HolosClient, HolosDeviceInfo, HolosHandsSnapshot};
 mod sim;
 #[cfg(test)]
 mod tests;
@@ -120,6 +122,21 @@ pub struct PlateLayer {
 }
 
 pub struct AppState {
+    pub hand_enabled: bool,
+    pub hand_xr_parallax: bool,
+    pub hand_focused_param: Option<String>,
+    pub hand_snapshot: HolosHandsSnapshot,
+    pub hand_glasses: Option<HolosDeviceInfo>,
+    pub hand_status_label: String,
+    pub hand_cursor_norm: Option<[f32; 2]>,
+    pub hand_dwell_progress: f32,
+    pub hand_sleeping: bool,
+    pub hand_demo_active: bool,
+    hand_controller: HandCadController,
+    hand_client: Option<HolosClient>,
+    hand_parallax: [f32; 2],
+    hand_last_frame: Option<f64>,
+    pub(crate) hand_poll_secs: f64,
     pub v6_em_report: Option<parts_sim::em_fdtd::EmFdtdReport>,
     pub v6_mpm_report: Option<parts_sim::mpm_sph::MpmReport>,
     pub v6_multiphase_report: Option<parts_sim::multiphase::MultiphaseReport>,
@@ -270,6 +287,21 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
+            hand_enabled: false,
+            hand_xr_parallax: true,
+            hand_focused_param: None,
+            hand_snapshot: Default::default(),
+            hand_glasses: None,
+            hand_status_label: "Hands off".into(),
+            hand_cursor_norm: None,
+            hand_dwell_progress: 0.,
+            hand_sleeping: false,
+            hand_demo_active: false,
+            hand_controller: Default::default(),
+            hand_client: None,
+            hand_parallax: [0.; 2],
+            hand_last_frame: None,
+            hand_poll_secs: 0.,
             v6_em_report: None,
             v6_mpm_report: None,
             v6_multiphase_report: None,
@@ -486,6 +518,21 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
+            hand_enabled: false,
+            hand_xr_parallax: true,
+            hand_focused_param: None,
+            hand_snapshot: Default::default(),
+            hand_glasses: None,
+            hand_status_label: "Hands off".into(),
+            hand_cursor_norm: None,
+            hand_dwell_progress: 0.,
+            hand_sleeping: false,
+            hand_demo_active: false,
+            hand_controller: Default::default(),
+            hand_client: None,
+            hand_parallax: [0.; 2],
+            hand_last_frame: None,
+            hand_poll_secs: 0.,
             v6_em_report: None,
             v6_mpm_report: None,
             v6_multiphase_report: None,
@@ -1217,7 +1264,7 @@ impl AppState {
     }
 
     pub fn poll_watchers(&mut self, now_secs: f64) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_hand_input(now_secs);
         if self
             .v6_last_drag
             .is_some_and(|last| last.elapsed().as_millis() >= 80)

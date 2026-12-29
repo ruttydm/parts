@@ -4,6 +4,7 @@
 mod build_it;
 mod chrome;
 mod code;
+mod hand;
 mod try_it;
 mod v4;
 mod v6;

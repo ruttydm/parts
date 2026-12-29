@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Phase 8 (v3.0.0) End-to-End Integration Gate Suite
 //!
 //! Verifies all 4 v3.0.0 pillars + v2.2 studio polish items through the real `parts` CLI,
@@ -561,7 +563,7 @@ fn gate_5_render_cam_sim_and_16_tool_mcp_stdio() {
     );
 
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32, "expected exact 32 MCP tools");
+    assert_eq!(tools.len(), 34, "expected exact 34 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in ["parts_cam", "parts_solve", "parts_decompile", "parts_board"] {
         assert!(names.contains(expected), "missing v3.0 MCP tool {expected}");
