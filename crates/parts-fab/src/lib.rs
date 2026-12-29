@@ -2,12 +2,14 @@
 
 pub mod bom;
 pub mod cam;
+pub mod cam5x;
 pub mod dispatch;
 pub mod drawing;
 pub mod dxf;
 pub mod gcode;
 pub mod guide;
 pub mod infill;
+pub mod mold;
 pub mod oracle;
 pub mod orient;
 pub mod plate;
@@ -26,6 +28,7 @@ pub use cam::{
     CncPostProcessor, CncTool, DexelGrid, StockSpec, ToolKind, aluminum_6061_tools, plan_cnc_cam,
     simulate_dexel_stock, write_cnc_gcode,
 };
+pub use cam5x::*;
 pub use dispatch::{
     DispatchResult, PrinterTarget, build_bambu_mqtt_payload, build_moonraker_multipart_request,
     dispatch_gcode,
@@ -48,6 +51,7 @@ pub use guide::{
     AssemblyGuide, GuideStep, build_assembly_guide, export_guide_markdown, export_guide_pdf,
 };
 pub use infill::{InfillPattern, PlateStressCircle};
+pub use mold::*;
 pub use oracle::{GcodeOracleReport, GcodeOracleSpec, verify_gcode};
 pub use orient::{
     BuildOrientation, OrientationCandidate, OrientationRecommendation, recommend_orientation,

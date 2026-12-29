@@ -71,10 +71,10 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 
 | Tab | What you do there |
 | --- | --- |
-| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays show overhangs, stress, heat, airflow, vibration and leftover stock, when they apply to the model. |
+| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays show overhangs, stress, heat, airflow, vibration, leftover stock, scan deviation, mold filling and sensor or antenna clearance, when they apply. |
 | **Code** | Read the source with each rule's result beside it. It is read-only: your agent edits the file, or you open it in your own editor. |
-| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. |
-| **Build It** | Check the plate layer by layer, then export G-code or a drawing. CNC, sheet-metal and wiring options appear only for models that need them. |
+| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. Circuits show voltage, wire loss and run time. |
+| **Build It** | Check the plate layer by layer, then export G-code or a drawing. CNC, sheet-metal, wiring and batch prices appear only for models that need them. |
 
 | Measure · View | Solve · Try It |
 | :---: | :---: |
@@ -86,12 +86,22 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 | ![A servo bracket partly milled out of its billet, with toolpaths above it](docs/assets/09-cam-stock-view-graphite.png) | ![The Build It tab with one print layer on the plate, the export buttons, and cards for milling and wiring](docs/assets/11-rover-build-gruvbox.png) |
 | Drag the slider to watch the mill work through the billet. | This model is printed, milled and wired, so it has a card for each. |
 
+| Printed, milled and wired · View | Scan deviation · View |
+| :---: | :---: |
+| ![A drone sensor pod with a circuit board, two wires and a gimbal](docs/assets/12-quad-drone-view-graphite.png) | ![A bearing block colored by its deviation from a simulated scan](docs/assets/13-metrology-dev-graphite.png) |
+| The [quad drone pod](samples/quad-drone-pod/quad-drone-pod.parts) sample. | Green is in tolerance. This scan is simulated. |
+
 | A3 drawing, third angle | A4 drawing, first angle |
 | :---: | :---: |
 | ![A3 shop drawing of the servo bracket with tolerances, datums and a bill of materials](docs/assets/06-servo-drawing-a3.png) | ![A4 shop drawing of the bearing block at true size](docs/assets/07-bearing-drawing-a4.png) |
 | `parts drawing servo-bracket --paper a3 --projection third` | `parts drawing bearing-block --paper a4 --projection first` |
 
-`parts` rendered every image on this page. On Omarchy the app follows your desktop theme.
+| Aerospike thruster · Frontiers | Compact tokamak sector · Frontiers |
+| :---: | :---: |
+| ![A 119-part regeneratively cooled aerospike rocket thruster rendered by parts](docs/assets/16-aerospike-thruster.png) | ![A 169-part compact toroidal fusion tokamak sector with copper coils and quartz viewports](docs/assets/17-tokamak-sector.png) |
+| 119 watertight parts from [the Frontiers gallery](samples/frontiers/README.md). | 169 parts: vacuum torus, D-shaped coils and viewports. |
+
+`parts` rendered every image on this page. On Omarchy the app follows your desktop theme. The repository also ships [10 frontier assemblies](samples/frontiers/README.md) (872 watertight parts) and [PartsBench-1000](benchmarks/partsbench-1000/README.md) (1,050 parametric, edit-survival and adversarial cases).
 
 ## The `.parts` file
 
@@ -128,6 +138,9 @@ A rule that fails gives a code, a measurement and a limit:
 | `#WALL!` `#OVERHANG!` | A wall is too thin, or a print needs support |
 | `#BEND!` `#CREEPAGE!` | A wire or sheet bends too tightly, or high-voltage copper is too close |
 | `#GOUGE!` `#CLAMP!` `#CHATTER!` | The mill would cut the part, hit the vise, or vibrate |
+| `#DRAFT!` `#METROLOGY!` | A part would stick in its mold, or a scan is out of tolerance |
+| `#AMPACITY!` | A wire carries too much current |
+| `#FOV_CLIP!` `#RF_BLOCKED!` | A sensor or an antenna is blocked |
 | `#APPROX!` `#STALE!` | The input is only a mesh, or a cached result is out of date |
 
 Run `parts schema` for the full list.
@@ -168,7 +181,7 @@ Teach your agent the format and the commands. The skill is under 2,000 tokens.
 
 ```sh
 parts skill --install     # Claude Code, Codex, OpenCode, Cursor and .agents/
-parts mcp                 # the same work as 18 MCP tools, for hosts without a shell
+parts mcp                 # the main commands as 24 MCP tools, for hosts without a shell
 ```
 
 | To | Run |
@@ -183,6 +196,18 @@ parts mcp                 # the same work as 18 MCP tools, for hosts without a s
 | Make a shop drawing | `parts drawing bracket.parts --paper a3` |
 | Export STEP, 3MF, STL, DXF or URDF | `parts build bracket.parts --format step` |
 | Turn a STEP file into source | `parts decompile housing.step -o housing.parts` |
+| Design an injection mold | `parts mold clip.parts` |
+| Plan 5-axis milling or turning | `parts cam5x yoke.parts`, `parts lathe shaft.parts` |
+| Compare a scan with the model | `parts scan-diff bracket.parts scan.ply` |
+| Test sizes and temperatures | `parts test pod.parttest` |
+| Check battery and wiring | `parts circuit pod.parts` |
+| Simulate a driven joint | `parts sim pod.parts` |
+| Estimate rotor loads and noise | `parts aero pod.parts` |
+| Check a sensor or antenna | `parts optics pod.parts`, `parts rf pod.parts` |
+| Price a batch | `parts factory pod.parts --qty 1,100` |
+| Make a 3D page for a pull request | `parts pr-pack pod.parts` |
+
+The [v4 guide](docs/12-v4-universal-product-compiler.md) covers the newer commands and their limits.
 
 Most commands take `--json`. They exit with `0` when everything passes, `1` when a check fails and `2` when the input is wrong, so they work in CI as they are. [Hardware CI](docs/09-hardware-ci-with-bowerbird.md) has an example.
 
@@ -206,9 +231,9 @@ flowchart LR
 | --- | --- |
 | [`parts-lang`](crates/parts-lang) | Reads `.parts` files, checks units, and rebuilds only what changed |
 | [`parts-geom`](crates/parts-geom) | Solids, NURBS surfaces, sketches, and STEP, 3MF, STL and KiCad import |
-| [`parts-proof`](crates/parts-proof) | Fits, walls, overhangs, clearances, tolerances and tool access |
-| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration and optimization |
-| [`parts-fab`](crates/parts-fab) | Slicing, CAM, sheet-metal unfolding, drawings and URDF |
+| [`parts-proof`](crates/parts-proof) | Fits, walls, overhangs, clearances, tolerances, tool access and scans |
+| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration, circuits and optimization |
+| [`parts-fab`](crates/parts-fab) | Slicing, CAM, molds, sheet-metal unfolding, drawings and URDF |
 | [`parts-view`](crates/parts-view) | The 3D renderer, shared by the app and the command line |
 | [`parts-cli`](crates/parts-cli) | The desktop app, built on [Rune](https://github.com/anomalyco/rune), plus the CLI and MCP server |
 

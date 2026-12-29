@@ -7,15 +7,15 @@ use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, ha
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v3.1 agent-first declarative CAD skill (<1,850 tokens).
+/// Compact, zero-fluff `.parts` v4.0 agent-first declarative CAD skill (<1,850 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
 description: Review, surgically edit (`parts set`), scaffold, check, solve, CAM, ECAD/harness, decompile STEP, measure, render & diff `.parts`.
 ---
 
-# `parts` v3.1 — Agent-First CAD, CAM, ECAD & Physics Skill
+# `parts` v4.0
 
-Compiles `.parts 1`/`.parts 3` & STEP AP214/AP242 to B-rep solids; proves calibrated fits & physics; plans CAM; solves params; imports KiCad PCBs & harnesses.
+Compile `parts 1`, `parts 3`, `parts 4` or STEP. Check units, tolerances and proofs before fabrication.
 
 ## 3-Step Golden Agent Loop
 
@@ -32,15 +32,15 @@ New: `parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. 
 1. **Units (`#UNIT!`):** Need units (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare = scalar.
 2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`), never indices.
 3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM bores shrink (~0.14 mm PETG/0.4 mm); checked vs dated coupons.
-4. **Codes:** `#UNIT!`, `#REF!`, `#RANGE!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
+4. **Codes:** `#UNIT!`, `#REF!`, `#RANGE!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`, `#METROLOGY!`, `#DRAFT!`, `#AMPACITY!`, `#RF_BLOCKED!`, `#FOV_CLIP!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
 
-## `.parts` DSL (`parts 1` & `parts 3`)
+## `.parts` DSL (`parts 1` to `parts 4`)
 
 - **Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/tan/atan2/sqrt/hypot/clamp/min/max/abs/floor/ceil/round`, `pi`).
 - **SKUs/Imports:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`, `import("rpi5.step")`, `import_2d("m.dxf")`.
 - **ECAD/TPMS/CAM:** `board "c.kicad_pcb" as pcb, at:(0,0,14 mm), heat:8 W`, `route wire "pwr" from in.pin to pcb.vin, gauge:16 AWG, min_bend:12 mm`, `lattice gyroid in cover, cell:8 mm, density:0.3..0.6, skin:2 mm`, `sketch "ear" { ... }`, `cam { post:grbl, stock_margin:2 mm, vise_jaw:8 mm }`.
 - **Solids:** `rect`, `rounded_rect`, `circle`, `slot`, `c_jaw`, `arch`, `polygon`, `gear` (`+`/`-`/`&`); `extrude(p,h)`, `draft`, `loft`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone`, `sphere`, `torus`, `thread`, `sweep_helix`, `nurbs_canopy`, `sheet_bracket`, `rib`.
-- **Pipe (`|>`):** `translate`, `rotate`, `mirror`, `shell(w,f)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
+- **Pipe (`|>`):** `translate`, `rotate`, `mirror`, `shell(w,f)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern(linear,...)`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
 - **Meta/Assembly:** `process="cnc"|"sheet"|"print"|"pcb"`, `made by print(walls:4,infill:40%,supports:false)`, `bed on p.bottom`, `seam away from p.outer[0]`, `assembly u { place base at (0 mm,0 mm,0 mm); mate lid.bottom to base.top gap:0.2 mm; joint h = revolute(base,lid,axis:x,origin:(0 mm,0 mm,10 mm),range:0 deg..90 deg) }`.
 - **Proofs:** `heat 15 W on pcb.die` · `fan 4010 on pod.intake,flow:6.5 cfm` · `magnet "N52 6x3" in lid.mag` · `motor "NEMA17" on pod.flange,torque:0.45 N*m` · `must watertight(a)` · `must no_clash(u)` · `must fit(b in housing.seat,gap:0.04..0.24 mm)` · `must wall >= 1.6 mm` · `must hold 35 N radial on housing.seat,safety_factor:2.0` · `must keep pcb.die below 75 C` · `must keep creepage above 3.0 mm` · `must keep bend_radius above 8 mm` · `must pass cam` · `must avoid gouge`.
 
@@ -52,7 +52,7 @@ parts inspect m.parts [face] [--features] --json
 parts measure m.parts a b [-o m.png] --json
 parts notes m.parts --json
 parts diff m.parts --against base.parts --json
-parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65] -o out.png
+parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65|--metrology-sim|--mold-fill|--optics-rf] -o out.png
 parts drawing m.parts [-o s.pdf] --json
 parts build m.parts --format step|3mf|stl|ap242|dxf|cut-pdf|drawing|urdf|cam -o out
 parts cam m.parts [--post grbl|linuxcnc|haas|fanuc --out p.nc] --json
@@ -69,7 +69,20 @@ parts fit 20 H7/g6 --json
 parts unfold m.parts [--format dxf|pdf|both] -o out --json
 parts urdf m.parts -o dir --json
 parts guide|bom|bundle|dispatch|packs <file>
-parts mcp # 18 tools: parts_review, parts_set, parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board
+parts mold m.parts --out-dir tool
+parts cam5x m.parts --mode swarf --out mill.nc
+parts lathe m.parts --thread M10x1.5
+parts scan-diff m.parts scan.ply --tol 0.1 # --synthetic for demo only
+parts lab m.parts --caliper readings.csv
+parts test ci.parttest --junit out.xml
+parts circuit m.parts --battery 6S --current-a 12
+parts sim m.parts --export-mjcf robot.xml
+parts aero m.parts --rpm 8000
+parts optics m.parts --fov 90
+parts rf m.parts --freq-ghz 2.4
+parts factory m.parts --qty 1,100 --manual build.html
+parts pr-pack m.parts --base HEAD -o review.html
+parts mcp # 24 tools: parts_review, parts_set, parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_mold, parts_scan_diff, parts_circuit, parts_sim, parts_factory, parts_pr_pack
 ```
 
 ## Example (`bracket.parts`)
@@ -77,24 +90,15 @@ parts mcp # 18 tools: parts_review, parts_set, parts_check, parts_inspect, parts
 ```parts
 parts 1
 param bore_d = 22.20 mm in 21.80..23.00 step 0.02 "Seat Ø"
-param pitch  = 48.0 mm  in 36.0..64.0   step 1.0  "Pitch"
-param wall   = 4.0 mm   in 2.0..7.0     step 0.5  "Wall"
-buy bearing="skf/608-2rs"; buy insert="ruthex/rx-m3x5.7"; buy screw="din912/m3x10"
 part bracket {
-  material="PETG"; made by print(walls:4, infill:40%, supports:false)
-  solid = extrude(rect(pitch+18 mm,16 mm)|>round(2 mm),14 mm)|>chamfer(0.5 mm)
+  material="PETG"
+  made by print(walls:4, infill:40%, supports:false)
+  solid = extrude(rect(48 mm,32 mm),14 mm) |> chamfer(0.5 mm)
   seat = bore(bore_d, at:(0 mm,0 mm), depth:through)
-  mounts = pattern(linear, count:2, pitch:pitch) { seat insert in bracket.top }
-  bed on bracket.bottom; seam away from bracket.outer[0]
+  bed on bracket.bottom
 }
-assembly bracket_asm { place bracket at (0 mm,0 mm,0 mm); mate bearing to bracket.seat.axis, centered:true }
-must watertight(bracket); must no_clash(bracket_asm); must wall >= 1.6 mm
-must fit(bearing in bracket.seat, gap:0.04..0.24 mm); must hold 25 N radial on bracket.seat, safety_factor:2.0
-build bracket_asm {
-  step "Inserts" install insert into bracket.mounts tool:"soldering iron"
-  step "Bearing" install bearing into bracket.seat
-  step "Fasten" fasten screw into insert.thread tool:"2.5 mm hex key"
-}
+must watertight(bracket)
+must wall >= 1.6 mm
 ```
 "##;
 

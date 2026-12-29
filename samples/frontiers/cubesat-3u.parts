@@ -1,0 +1,244 @@
+parts 4
+part "Tern | 3U optical relay, wings deployed"
+material = "7075-T6 Aluminum"
+
+# Deployer envelope is the four rails, 100 x 100 x 340 mm.
+# Deployed optics and S-band dielectric patch stand above the +Z end ring.
+
+part rail {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#becbd4"
+    box(9 mm, 9 mm, 340 mm) |> fillet(1 mm)
+    |> pattern_linear(2, 91 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 91 mm, 0 mm)
+    |> translate(-45.5 mm, -45.5 mm, -170 mm)
+}
+
+part bulkheads {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    extrude(rounded_rect(82 mm, 82 mm, 4 mm) - circle(62 mm), 5 mm)
+    |> pattern_linear(3, 0 mm, 0 mm, 110 mm)
+    |> translate(0 mm, 0 mm, -167 mm)
+}
+
+part backplane {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    box(82 mm, 2 mm, 330 mm)
+    |> translate(0 mm, 42 mm, -165 mm)
+}
+
+part avionics {
+    process: pcb
+    material "FR4 PCB"
+    color "#16876d"
+    box(80 mm, 78 mm, 2 mm) |> fillet(3 mm)
+    |> pattern_linear(5, 0 mm, 0 mm, 17 mm)
+    |> translate(0 mm, 0 mm, -151 mm)
+}
+
+part memory {
+    material "PA12-CF"
+    color "#283748"
+    box(22 mm, 25 mm, 5 mm) |> fillet(1 mm)
+    |> pattern_linear(3, 25 mm, 0 mm, 0 mm)
+    |> pattern_linear(5, 0 mm, 0 mm, 17 mm)
+    |> translate(-25 mm, -15 mm, -149 mm)
+}
+
+part busbars {
+    material "Copper"
+    color "#eab308"
+    box(7 mm, 2 mm, 91 mm)
+    |> pattern_linear(2, 64 mm, 0 mm, 0 mm)
+    |> translate(-32 mm, -40 mm, -155 mm)
+}
+
+part yaw {
+    material "Stainless steel"
+    color "#becbd4"
+    revolve([(0 mm, 0 mm), (27 mm, 0 mm), (30 mm, 3 mm), (30 mm, 12 mm), (27 mm, 15 mm), (13 mm, 15 mm), (13 mm, 18 mm), (6 mm, 18 mm), (6 mm, 23 mm), (0 mm, 23 mm)], 360 deg)
+    |> translate(0 mm, 0 mm, -39 mm)
+}
+
+part roll {
+    material "Stainless steel"
+    color "#8293a5"
+    revolve([(0 mm, 0 mm), (27 mm, 0 mm), (30 mm, 3 mm), (30 mm, 12 mm), (27 mm, 15 mm), (13 mm, 15 mm), (13 mm, 18 mm), (6 mm, 18 mm), (6 mm, 23 mm), (0 mm, 23 mm)], 360 deg)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(17 mm, 1 mm, 19 mm)
+}
+
+part pitch {
+    material "Stainless steel"
+    color "#d97736"
+    revolve([(0 mm, 0 mm), (27 mm, 0 mm), (30 mm, 3 mm), (30 mm, 12 mm), (27 mm, 15 mm), (13 mm, 15 mm), (13 mm, 18 mm), (6 mm, 18 mm), (6 mm, 23 mm), (0 mm, 23 mm)], 360 deg)
+    |> rotate(90 deg, 0 deg, 0 deg)
+    |> translate(-14 mm, -16 mm, 19 mm)
+}
+
+part gyro_case {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    box(28 mm, 28 mm, 30 mm) |> fillet(4 mm)
+    |> translate(0 mm, 0 mm, -12 mm)
+}
+
+part camera_bus {
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    extrude(rounded_rect(79 mm, 78 mm, 4 mm) - rounded_rect(75 mm, 74 mm, 2 mm), 79 mm)
+    |> translate(0 mm, 0 mm, 64 mm)
+}
+
+part payload_lid {
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    box(79 mm, 78 mm, 2 mm) |> fillet(4 mm)
+    |> translate(0 mm, 0 mm, 143 mm)
+}
+
+part laser_housing {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    extrude(circle(52 mm) - circle(37 mm), 35 mm)
+    |> rotate(90 deg, 0 deg, 0 deg)
+    |> translate(0 mm, -39 mm, 109 mm)
+}
+
+part beam_aperture {
+    material "Glass"
+    color "#29e6ff"
+    cylinder(36 mm, 5 mm)
+    |> rotate(90 deg, 0 deg, 0 deg)
+    |> translate(0 mm, -67 mm, 109 mm)
+}
+
+part laser_bezel {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    torus(46 mm, 4 mm)
+    |> rotate(90 deg, 0 deg, 0 deg)
+    |> translate(0 mm, -74 mm, 109 mm)
+}
+
+part tracker {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    revolve([(12 mm, 145 mm), (19 mm, 145 mm), (19 mm, 175 mm), (23 mm, 196 mm), (19 mm, 196 mm), (14 mm, 176 mm), (12 mm, 176 mm)], 360 deg)
+    |> translate(-22 mm, -17 mm, 0 mm)
+}
+
+part tracker_optic {
+    material "Glass"
+    color "#29e6ff"
+    cylinder(23 mm, 5 mm)
+    |> translate(-22 mm, -17 mm, 169 mm)
+}
+
+part baffle_rim {
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    torus(43 mm, 3 mm)
+    |> translate(-22 mm, -17 mm, 196 mm)
+}
+
+part standoff {
+    material "PTFE"
+    color "#e5e7eb"
+    box(31 mm, 30 mm, 52 mm) |> fillet(3 mm)
+    |> translate(25 mm, 21 mm, 145 mm)
+}
+
+part s_band {
+    process: pcb
+    material "FR4 PCB"
+    color "#eab308"
+    box(37 mm, 36 mm, 3 mm) |> fillet(2 mm)
+    |> translate(25 mm, 21 mm, 197 mm)
+}
+
+part spindle {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    box(24 mm, 9 mm, 14 mm) |> fillet(2 mm)
+    |> pattern_linear(2, 112 mm, 0 mm, 0 mm)
+    |> translate(-56 mm, 0 mm, -7 mm)
+}
+
+part west_wing {
+    process: sheet
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    box(160 mm, 2 mm, 238 mm) |> fillet(0.8 mm)
+    |> translate(-148 mm, 0 mm, -119 mm)
+}
+
+part west_cells {
+    material "Glass"
+    color "#25437a"
+    box(34 mm, 2 mm, 35 mm) |> fillet(2 mm)
+    |> pattern_linear(4, 38 mm, 0 mm, 0 mm)
+    |> pattern_linear(6, 0 mm, 0 mm, 39 mm)
+    |> translate(-205 mm, -2 mm, -115 mm)
+}
+
+part west_grids {
+    material "Copper"
+    color "#87a7ca"
+    box(1 mm, 0.5 mm, 35 mm)
+    |> pattern_linear(4, 38 mm, 0 mm, 0 mm)
+    |> pattern_linear(6, 0 mm, 0 mm, 39 mm)
+    |> translate(-205 mm, -3.25 mm, -115 mm)
+}
+
+part west_hinge {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    cylinder(11 mm, 60 mm)
+    |> translate(-64 mm, 0 mm, -30 mm)
+}
+
+part east_wing {
+    process: sheet
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    box(160 mm, 2 mm, 238 mm) |> fillet(0.8 mm)
+    |> translate(148 mm, 0 mm, -119 mm)
+}
+
+part east_cells {
+    material "Glass"
+    color "#25437a"
+    box(34 mm, 2 mm, 35 mm) |> fillet(2 mm)
+    |> pattern_linear(4, 38 mm, 0 mm, 0 mm)
+    |> pattern_linear(6, 0 mm, 0 mm, 39 mm)
+    |> translate(91 mm, -2 mm, -115 mm)
+}
+
+part east_grids {
+    material "Copper"
+    color "#87a7ca"
+    box(1 mm, 0.5 mm, 35 mm)
+    |> pattern_linear(4, 38 mm, 0 mm, 0 mm)
+    |> pattern_linear(6, 0 mm, 0 mm, 39 mm)
+    |> translate(91 mm, -3.25 mm, -115 mm)
+}
+
+part east_hinge {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    cylinder(11 mm, 60 mm)
+    |> translate(64 mm, 0 mm, -30 mm)
+}
+
+optics "tracker" { kind: camera, origin: (-22, -17, 175), dir: (0, 0, 1), fov_h: 36 deg, fov_v: 36 deg }
+rf "s_band" { freq_ghz: 2.4, origin: (25, 21, 200.2), keepout: 20 mm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(yaw, pitch, roll, tracker)
+must clear fov "tracker"
+must clear rf "s_band"

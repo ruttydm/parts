@@ -154,7 +154,20 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    if (mode >= 7.5) {
+    if (mode >= 10.5) {
+        albedo_srgb = mix(vec3<f32>(0.26,0.53,0.62), vec3<f32>(0.18,0.97,0.74), overhang_deg);
+    } else if (mode >= 9.5) {
+        // Cold late fronts, hot early fronts. White gate and magenta terminal pockets.
+        let t = overhang_deg;
+        let wave = 0.8 + 0.2 * smoothstep(0.0,0.09,abs(fract(t*12.0)-0.5));
+        albedo_srgb = mix(vec3<f32>(1.0,0.33,0.04),vec3<f32>(0.1,0.38,1.),t)*wave;
+        if (t <= 0.025) { albedo_srgb = vec3<f32>(1.,0.98,0.62); }
+        if (t >= 0.975) { albedo_srgb = vec3<f32>(0.95,0.04,0.62); }
+    } else if (mode >= 8.5) {
+        let t = overhang_deg*2.0-1.0;
+        let extreme = select(vec3<f32>(0.08,0.3,1.),vec3<f32>(0.96,0.05,0.19),t>0.0);
+        albedo_srgb = mix(vec3<f32>(0.02,0.83,0.47),extreme,abs(t));
+    } else if (mode >= 7.5) {
         // CamStock mode: preserve direct per-vertex CNC dexel stock RGB colors
         // (virgin aluminum, satin machined, amber rest material, red gouge).
     } else if (mode >= 6.5) {
@@ -343,7 +356,7 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
 
     let is_section_interior = section_active && !front_facing;
     let shaded_mode = mode < 0.5;
-    let cam_stock_mode = mode >= 7.5;
+    let cam_stock_mode = mode >= 7.5 && mode < 8.5;
     if (is_section_interior && !shaded_mode && !cam_stock_mode) {
         // A cut face is no printed surface, so it must not inherit a verdict from whatever lies
         // behind it.
@@ -429,6 +442,7 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
         || (mode >= 2.5 && mode < 3.5 && !is_bought)
         || (mode >= 3.5 && mode < 6.5)
         || (mode >= 6.5 && mode < 7.5 && !is_bought)
+        || mode >= 8.5
         || (cam_stock_mode && chroma >= 0.22);
     if (flagged) {
         lit = max(lit, mix(lit, albedo * 0.82, 0.72));
@@ -690,3 +704,144 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     return vec4<f32>(select(pow(c, vec3<f32>(2.2)), c, place.encoded > 0.5), 1.0);
 }
 "#;
+
+/// Shared pass construction for desktop and offscreen rendering.
+pub(crate) fn scene_pipelines(
+    device: &rune_gpu::Device,
+    cache: Option<&rune_gpu::PipelineCache>,
+    uniform: &rune_gpu::BindGroupLayout,
+) -> [rune_gpu::RenderPipeline; 5] {
+    use crate::geometry::{
+        CALIPER_VERTEX_STRIDE, LINE_VERTEX_STRIDE, SOLID_VERTEX_STRIDE, TRIAD_VERTEX_STRIDE,
+    };
+    use rune_gpu::*;
+    let build = |label: &'static str,
+                 src: &'static str,
+                 stride: u64,
+                 attrs: &[(VertexFormat, u64)],
+                 uses_uniform: bool,
+                 immediate_size,
+                 depth,
+                 alpha: bool,
+                 topology| {
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(label),
+            source: ShaderSource::Wgsl(src.into()),
+        });
+        let bindings = [Some(uniform)];
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: if uses_uniform { &bindings } else { &[] },
+            immediate_size,
+        });
+        let attributes: Vec<_> = attrs
+            .iter()
+            .enumerate()
+            .map(|(i, &(format, offset))| VertexAttribute {
+                format,
+                offset,
+                shader_location: i as u32,
+            })
+            .collect();
+        let buffers = [Some(VertexBufferLayout {
+            array_stride: stride,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &attributes,
+        })];
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: if stride == 0 { &[] } else { &buffers },
+            },
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: alpha.then_some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {
+                topology,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(depth == CompareFunction::Less),
+                depth_compare: Some(depth),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache,
+        })
+    };
+    use CompareFunction::{Always, Less, LessEqual};
+    use PrimitiveTopology::{LineList, TriangleList};
+    use VertexFormat::{Float32x2 as V2, Float32x3 as V3, Float32x4 as V4};
+    [
+        build(
+            "parts_bg",
+            BG_WGSL,
+            0,
+            &[],
+            false,
+            16,
+            Always,
+            false,
+            TriangleList,
+        ),
+        build(
+            "parts_solid",
+            SOLID_WGSL,
+            SOLID_VERTEX_STRIDE,
+            &[(V3, 0), (V3, 12), (V3, 24), (V4, 36)],
+            true,
+            0,
+            Less,
+            false,
+            TriangleList,
+        ),
+        build(
+            "parts_line",
+            LINE_WGSL,
+            LINE_VERTEX_STRIDE,
+            &[(V3, 0), (V4, 12), (V2, 28)],
+            true,
+            0,
+            LessEqual,
+            true,
+            LineList,
+        ),
+        build(
+            "parts_caliper",
+            CALIPER_OVERLAY_WGSL,
+            CALIPER_VERTEX_STRIDE,
+            &[(V3, 0), (V3, 12), (V4, 24), (V2, 40)],
+            true,
+            16,
+            Always,
+            true,
+            TriangleList,
+        ),
+        build(
+            "parts_triad",
+            TRIAD_WGSL,
+            TRIAD_VERTEX_STRIDE,
+            &[(V2, 0), (V4, 8)],
+            false,
+            0,
+            Always,
+            true,
+            TriangleList,
+        ),
+    ]
+}

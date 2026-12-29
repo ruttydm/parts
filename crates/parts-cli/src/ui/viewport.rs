@@ -4,7 +4,9 @@ use super::controls::{
     Glyph, SliderLook, divider, glyph, hud, hud_button, list_row, menu, nudge, quiet_button,
     sans_width, slider, soft_button, step_decimals,
 };
-use super::overlays::{caliper_pill, cam_stock_pill, face_sheet, mode_legend, pin_markers};
+use super::overlays::{
+    caliper_pill, cam_stock_pill, face_sheet, lab_pill, mode_legend, pin_markers,
+};
 use super::sidebar::Process;
 use super::words::{capitalised, plural, selected_face};
 use super::{Frame, LABEL, META, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL};
@@ -29,6 +31,7 @@ pub(super) fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
                     tool_stack()
                         .child(tool_dock(s, p))
                         .children(cam_stock_pill(s, p))
+                        .children(lab_pill(s, p, frame.content_w() - 28.0))
                         .children(caliper_pill(s, p, frame.content_w() - 28.0)),
                 )
                 .child(camera_dock(p)),
@@ -77,6 +80,11 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
             Process::Print | Process::Tpms
         )
     });
+    let declared = s.v4_declarations();
+    let molded = printed || declared.mold.is_some();
+    // A board brings its own antennas and sensors, so it is worth a look before they are declared.
+    let radiates =
+        !declared.optics.is_empty() || !declared.rf.is_empty() || !s.doc.boards.is_empty();
     let all = [
         (
             printed,
@@ -145,6 +153,36 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
                 "CAM",
                 "Stock left as the mill cuts",
                 RenderMode::CamStock,
+                None,
+            ),
+        ),
+        (
+            molded,
+            lens(
+                "mode_mold",
+                "Mold fill",
+                "How plastic would fill a mold",
+                RenderMode::MoldFill,
+                None,
+            ),
+        ),
+        (
+            radiates,
+            lens(
+                "mode_optics_rf",
+                "Optics & RF",
+                "What blocks a sensor or antenna",
+                RenderMode::OpticsRf,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                "mode_metrology",
+                "Metrology",
+                "How far a scan is from the model",
+                RenderMode::MetrologyDev,
                 None,
             ),
         ),
@@ -270,7 +308,7 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
 /// The overlays, each with what it shows. Pressing the lit one gives the plain model back.
 pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
     let current = s.render_mode();
-    let mut list = menu("lens_menu", LENS_BUTTON, 292.0, p);
+    let mut list = menu("lens_menu", LENS_BUTTON, 304.0, p);
     for lens in lenses(s) {
         let active = lens.mode == current;
         let target = if active {
@@ -283,9 +321,14 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
                 .h(28.0)
                 .on_press(move |st: &mut AppState| {
                     st.close_menus();
-                    st.set_render_mode(target);
+                    match target {
+                        RenderMode::MetrologyDev => st.run_v4_metrology_preview(),
+                        RenderMode::MoldFill => st.run_v4_mold_preview(),
+                        RenderMode::OpticsRf => st.run_v4_optics_rf_preview(),
+                        other => st.set_render_mode(other),
+                    }
                 })
-                .child(text(lens.label).w(62.0).font(LABEL).color(p.text))
+                .child(text(lens.label).w(74.0).font(LABEL).color(p.text))
                 .child(text(lens.about).font(META).color(p.text_muted))
                 .child(el().grow(1.0))
                 .children(
@@ -406,8 +449,8 @@ pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: b
     }
 
     // Pins mark faces of the finished part. The stock simulation shows a billet in its place, and
-    // they would hang in the air above it.
-    if s.render_mode() != RenderMode::CamStock {
+    // they would hang in the air above it. Behind a fan of rays the part is too small to pin.
+    if !matches!(s.render_mode(), RenderMode::CamStock | RenderMode::OpticsRf) {
         for marker in pin_markers(s, p) {
             stage = stage.child(marker);
         }

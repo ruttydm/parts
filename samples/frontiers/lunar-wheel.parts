@@ -1,0 +1,127 @@
+parts 4
+part "Selene | Compliant rover wheel"
+material = "Ti-6Al-4V Titanium"
+
+# Discrete TPMS cartridges bridge two stiff hoops. Separate volumes keep the axle bore open.
+param cleat_h = 6 mm in 5..7 step 1 "Cleat stand-off"
+
+part tread {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(180 mm) - circle(172 mm), 46 mm)
+    |> translate(0 mm, 0 mm, -23 mm)
+}
+
+part cleat {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    box(7 mm, cleat_h, 44 mm)
+    |> rotate(0 deg, 12 deg, 0 deg)
+    |> translate(-4.6 mm, 0 mm, -21 mm)
+    |> pattern_radial(30, 92.5 mm)
+}
+
+part hub {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(88 mm) - circle(76 mm), 46 mm)
+    |> translate(0 mm, 0 mm, -23 mm)
+}
+
+part web {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(76 mm) - circle(29 mm), 6 mm)
+    |> translate(0 mm, 0 mm, -3 mm)
+}
+
+part shaft {
+    material "Stainless steel"
+    color "#becbd4"
+    extrude(circle(29 mm) - circle(12 mm), 70 mm)
+    |> translate(0 mm, 0 mm, -43 mm)
+}
+
+part east {
+    process: print
+    material "Ti-6Al-4V Titanium"
+    color "#b5cddb"
+    box(42 mm, 26 mm, 36 mm)
+    |> translate(64 mm, 0 mm, -18 mm)
+}
+
+lattice diamond in east, cell: 12 mm, density: 0.27..0.48, stress_graded: true, skin: 1.6 mm
+
+part west {
+    process: print
+    material "Ti-6Al-4V Titanium"
+    color "#b5cddb"
+    box(42 mm, 26 mm, 36 mm)
+    |> translate(-64 mm, 0 mm, -18 mm)
+}
+
+lattice diamond in west, cell: 12 mm, density: 0.27..0.48, stress_graded: true, skin: 1.6 mm
+
+part north {
+    process: print
+    material "Ti-6Al-4V Titanium"
+    color "#b5cddb"
+    box(26 mm, 42 mm, 36 mm)
+    |> translate(0 mm, 64 mm, -18 mm)
+}
+
+lattice diamond in north, cell: 12 mm, density: 0.27..0.48, stress_graded: true, skin: 1.6 mm
+
+part south {
+    process: print
+    material "Ti-6Al-4V Titanium"
+    color "#b5cddb"
+    box(26 mm, 42 mm, 36 mm)
+    |> translate(0 mm, -64 mm, -18 mm)
+}
+
+lattice diamond in south, cell: 12 mm, density: 0.27..0.48, stress_graded: true, skin: 1.6 mm
+
+part flexures {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    box(4 mm, 43 mm, 32 mm)
+    |> pattern_radial(8, 65 mm)
+    |> rotate(0 deg, 0 deg, 22.5 deg)
+    |> translate(0 mm, 0 mm, -16 mm)
+}
+
+part rocker {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#34536b"
+    extrude(rounded_rect(42 mm, 133 mm, 19 mm) - slot(30 mm, 14 mm), 14 mm)
+    |> translate(0 mm, 48 mm, -46 mm)
+}
+
+part knuckle {
+    material "7075-T6 Aluminum"
+    color "#eab308"
+    extrude(circle(38 mm) - circle(20 mm), 19 mm)
+    |> translate(0 mm, 95 mm, -32 mm)
+}
+
+part cap {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    revolve([(15 mm, 4 mm), (33 mm, 4 mm), (33 mm, 11 mm), (29 mm, 11 mm), (29 mm, 8 mm), (25 mm, 8 mm), (25 mm, 16 mm), (22 mm, 16 mm), (22 mm, 21 mm), (15 mm, 21 mm)], 360 deg)
+}
+
+part stud {
+    material "Stainless steel"
+    color "#eab308"
+    cylinder(4 mm, 4 mm)
+    |> pattern_radial(8, 31 mm)
+    |> translate(0 mm, 0 mm, 11 mm)
+}
+
+cam { post: grbl, stock_margin: 3 mm, vise_jaw: 9 mm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(tread, hub, cap, rocker)

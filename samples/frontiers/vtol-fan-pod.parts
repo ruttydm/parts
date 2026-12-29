@@ -1,0 +1,155 @@
+parts 4
+part "Kestrel | 12S coaxial lift fan"
+material = "7075-T6 Aluminum"
+
+# Blade outlines measured from the spindle. Opposite pitch and stagger leave a clear interstage gap.
+# Screening point per rotor: 4200 rpm, 105 mm radius, 21 mm chord, 19 degrees incidence.
+
+part duct {
+    material "PA12-CF"
+    color "#283748"
+    revolve([(112 mm, -40 mm), (117 mm, -40 mm), (118 mm, 24 mm), (122 mm, 32 mm), (130 mm, 36 mm), (129 mm, 40 mm), (124 mm, 43 mm), (118 mm, 42 mm), (112 mm, 36 mm), (109 mm, 26 mm), (109 mm, -18 mm)], 360 deg)
+}
+
+part inlet {
+    material "7075-T6 Aluminum"
+    color "#becbd4"
+    torus(250 mm, 10 mm)
+    |> translate(0 mm, 0 mm, 39 mm)
+}
+
+part safety_band {
+    material "7075-T6 Aluminum"
+    color "#eb354e"
+    extrude(circle(237 mm) - circle(235 mm), 8 mm)
+    |> translate(0 mm, 0 mm, 5 mm)
+}
+
+part exit {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(236 mm) - circle(224 mm), 5 mm)
+    |> translate(0 mm, 0 mm, -41 mm)
+}
+
+part hardpoints {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(24 mm, 16 mm, 19 mm) |> fillet(3 mm)
+    |> pattern_radial(4, 125 mm)
+    |> translate(0 mm, 0 mm, -15 mm)
+}
+
+part lugs {
+    material "Stainless steel"
+    color "#becbd4"
+    cylinder(9 mm, 4 mm)
+    |> pattern_radial(4, 127 mm)
+    |> translate(0 mm, 0 mm, 4 mm)
+}
+
+part stator {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(4 mm, 73 mm, 9 mm) |> fillet(1 mm)
+    |> pattern_radial(6, 73 mm)
+    |> translate(0 mm, 0 mm, -34 mm)
+}
+
+part motor {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    cylinder(74 mm, 36 mm)
+    |> translate(0 mm, 0 mm, -16 mm)
+}
+
+part rotor_top {
+    material "7075-T6 Aluminum"
+    color "#becbd4"
+    cylinder(78 mm, 9 mm)
+    |> translate(0 mm, 0 mm, 20 mm)
+}
+
+part rotor_bottom {
+    material "7075-T6 Aluminum"
+    color "#d97736"
+    cylinder(78 mm, 9 mm)
+    |> translate(0 mm, 0 mm, -15 mm)
+}
+
+part upper {
+    material "Ti-6Al-4V Titanium"
+    color "#e5e7eb"
+    extrude(polygon([(0 mm, 36 mm), (10 mm, 45 mm), (18 mm, 68 mm), (30 mm, 99 mm), (20 mm, 103 mm), (6 mm, 104 mm), (-1 mm, 80 mm), (-7 mm, 60 mm), (-8 mm, 40 mm)]), 3 mm)
+    |> rotate(0 deg, 19 deg, 0 deg)
+    |> pattern_radial(9, 0 mm)
+    |> translate(0 mm, 0 mm, 24 mm)
+}
+
+part lower {
+    material "7075-T6 Aluminum"
+    color "#4a91b0"
+    extrude(polygon([(8 mm, 40 mm), (7 mm, 60 mm), (1 mm, 80 mm), (-6 mm, 104 mm), (-20 mm, 103 mm), (-30 mm, 99 mm), (-18 mm, 68 mm), (-10 mm, 45 mm), (0 mm, 36 mm)]), 3 mm)
+    |> rotate(0 deg, -19 deg, 0 deg)
+    |> pattern_radial(9, 0 mm)
+    |> rotate(0 deg, 0 deg, 20 deg)
+    |> translate(0 mm, 0 mm, -12 mm)
+}
+
+part spinner {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    revolve([(0 mm, 29 mm), (36 mm, 29 mm), (34 mm, 37 mm), (28 mm, 44 mm), (19 mm, 49 mm), (11 mm, 51 mm), (0 mm, 51 mm)], 360 deg)
+}
+
+part spinner_trim {
+    material "Copper"
+    color "#d97736"
+    torus(70 mm, 3 mm)
+    |> translate(0 mm, 0 mm, 34 mm)
+}
+
+part cap {
+    material "7075-T6 Aluminum"
+    color "#eb354e"
+    cylinder(21 mm, 2 mm)
+    |> translate(0 mm, 0 mm, 51 mm)
+}
+
+part esc_heatsink {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(65 mm, 44 mm, 4 mm) |> fillet(4 mm)
+    |> translate(0 mm, 0 mm, -38 mm)
+}
+
+part fin {
+    material "7075-T6 Aluminum"
+    color "#becbd4"
+    box(2 mm, 42 mm, 13 mm)
+    |> pattern_linear(15, 4 mm, 0 mm, 0 mm)
+    |> translate(-28 mm, 0 mm, -51 mm)
+}
+
+part feed {
+    material "PA12-CF"
+    color "#eb354e"
+    box(12 mm, 13 mm, 9 mm) |> fillet(2 mm)
+    |> translate(-56 mm, 0 mm, -29 mm)
+}
+
+# Illustrative offline BOM allowances in EUR. Lead frames are included in each package.
+buy jack = "XT60" x 1 @ 1.20 "Power input"
+buy mcu = "STM32G4" x 1 @ 4.50 "Control IC"
+buy switch_pkg = "MOSFET" x 1 @ 2.40 "Power switch envelope"
+buy ic_leads = "U1-PINS" x 2 @ 0.00 "Included with U1"
+buy fet_leads = "Q1-PINS" x 2 @ 0.00 "Included with Q1"
+
+board "esc.kicad_pcb" as esc, at: (0, 0, -34 mm), heat: 3 W
+route wire "power_feed" from feed.right to esc.vin, gauge: 12 AWG, min_bend: 13.2 mm, color: "#eb354e"
+circuit { battery: "12S 8000mAh", bus_v: 44.4 V, max_current: 23 A, mosfet_rds: 3 mOhm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(duct, motor, spinner)
+must keep ampacity

@@ -13,6 +13,7 @@ pub use fab::{
     export_mesh_to_path, sheet_spec_for_doc, urdf_joints_for_doc,
 };
 pub use review::{compute_unified_diff, editor_launch_spec, parse_unified_diff};
+pub(crate) use sim::V4Preview;
 pub use sim::{PhysicsRule, compute_declared_hold_verdicts};
 
 use crate::multiphysics;
@@ -117,6 +118,14 @@ pub struct PlateLayer {
 }
 
 pub struct AppState {
+    pub v4_scan_report: Option<parts_proof::ScanDiffReport>,
+    pub v4_mold_report: Option<parts_fab::MoldToolingResult>,
+    pub v4_optics_reports: Vec<parts_view::OpticsReport>,
+    pub v4_rf_reports: Vec<parts_view::RfKeepoutReport>,
+    pub(crate) preview_error: Option<String>,
+    circuit_cache: std::sync::OnceLock<Result<parts_sim::CircuitPowerReport, String>>,
+    factory_cache: std::sync::OnceLock<parts_lang::AssemblyFactoryReport>,
+    declared_cache: std::sync::OnceLock<parts_lang::V4Declarations>,
     pub active_sample: usize,
     pub external_path: Option<PathBuf>,
     pub doc: PartDoc,
@@ -244,7 +253,19 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
-            active_sample: sample_idx.min(6),
+            v4_scan_report: None,
+            v4_mold_report: None,
+            v4_optics_reports: vec![],
+            v4_rf_reports: vec![],
+            preview_error: None,
+            circuit_cache: Default::default(),
+            factory_cache: Default::default(),
+            declared_cache: Default::default(),
+            active_sample: if sample_idx == 8 {
+                8
+            } else {
+                sample_idx.min(6)
+            },
             external_path: None,
             doc: doc.clone(),
             source_error,
@@ -367,6 +388,9 @@ impl AppState {
             if lower == "actuator-pod" || lower == "actuator-pod.parts" || lower == "pod" {
                 return Ok(Self::new_with_sample(5, theme_preset));
             }
+            if matches!(lower.as_str(), "quad-drone-pod" | "quad-drone-pod.parts") {
+                return Ok(Self::new_with_sample(8, theme_preset));
+            }
             if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
                 return Ok(Self::new_with_sample(6, theme_preset));
             }
@@ -410,6 +434,7 @@ impl AppState {
                 (4, None)
             }
             (ModelKind::ActuatorPod, "actuator-pod.parts") | (_, "actuator-pod.parts") => (5, None),
+            (_, "quad-drone-pod.parts") => (8, None),
             (_, "rover-actuator.parts") => (6, None),
             _ => (7, Some(path)),
         };
@@ -422,6 +447,14 @@ impl AppState {
         let cam_post = multiphysics::cam_options_for_doc(&doc, None).post;
         let empty_params = BTreeMap::new();
         let mut state = Self {
+            v4_scan_report: None,
+            v4_mold_report: None,
+            v4_optics_reports: vec![],
+            v4_rf_reports: vec![],
+            preview_error: None,
+            circuit_cache: Default::default(),
+            factory_cache: Default::default(),
+            declared_cache: Default::default(),
             active_sample,
             external_path,
             doc: doc.clone(),
@@ -632,6 +665,8 @@ impl AppState {
                     vp.mesh = mesh.clone();
                     vp.mesh_rev = vp.mesh_rev.wrapping_add(1);
                     vp.stress_values = None;
+                    vp.set_ray_overlay(&[]);
+                    vp.set_clearance_cone(None);
                     vp.stress_rev = vp.stress_rev.wrapping_add(1);
                     vp.selected_face = self.selected_face;
                     vp.hovered_face = self.hovered_face;
@@ -682,6 +717,9 @@ impl AppState {
                     RenderMode::ModalMode => self.refresh_modal(),
                     RenderMode::TopoDensity => self.run_topo_optimize(),
                     RenderMode::CamStock => self.refresh_cam(),
+                    RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
+                        self.refresh_v4(mode)
+                    }
                     _ => {}
                 }
                 if self.tab == Tab::TryIt {
@@ -1005,6 +1043,8 @@ impl AppState {
                     vp.section_axis = SectionAxis::None;
                     vp.mode = RenderMode::Shaded;
                     vp.stress_values = None;
+                    vp.set_ray_overlay(&[]);
+                    vp.set_clearance_cone(None);
                     vp.stress_rev = vp.stress_rev.wrapping_add(1);
                     vp.clear_cam_stock_preview();
                 }
@@ -1013,7 +1053,7 @@ impl AppState {
             }
             return;
         }
-        let sample_idx = idx.min(6);
+        let sample_idx = if idx == 8 { 8 } else { idx.min(6) };
         let (doc, source_error, sidecar, file_mtime) = load_sample_doc(sample_idx);
         self.active_sample = sample_idx;
         self.doc = doc;
@@ -1347,6 +1387,13 @@ fn load_sample_doc(
             ModelKind::ActuatorPod,
             "Forced-Air Robotic Actuator Pod",
         ),
+        // Index 7 is reserved for the external file in Studio.
+        8 => (
+            "samples/quad-drone-pod/quad-drone-pod.parts",
+            parts_lang::sample_actuator_pod_source(),
+            ModelKind::ActuatorPod,
+            "Quad Drone Pod v4",
+        ),
         6 => (
             "samples/rover-actuator/rover-actuator.parts",
             include_str!("../../../../samples/rover-actuator/rover-actuator.parts"),
@@ -1363,7 +1410,7 @@ fn load_sample_doc(
 
     let sample_path = {
         let rel = PathBuf::from(sample_file);
-        if rel.is_file() || sample_idx != 6 {
+        if rel.is_file() || !matches!(sample_idx, 6 | 8) {
             rel
         } else {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1401,6 +1448,15 @@ fn load_sample_doc(
         return (doc, None, sidecar, mtime);
     }
 
+    if sample_idx == 8 {
+        let (doc, _, sidecar, time) = load_sample_doc(5);
+        return (
+            doc,
+            Some("Quad Drone Pod v4 unavailable, showing Actuator Pod".into()),
+            sidecar,
+            time,
+        );
+    }
     match parts_lang::parse_parts(embedded_src, None) {
         Ok(mut doc) => {
             if sample_idx == 2

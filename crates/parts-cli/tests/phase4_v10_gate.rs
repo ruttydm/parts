@@ -669,12 +669,12 @@ fn p4_mcp_exposes_8_tools_and_skill_under_2000_tokens() {
         .collect();
     assert_eq!(responses.len(), 4);
 
-    // Check exact 18 tools
+    // Check exact 24 tools
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 24);
     for expected in [
         "parts_check",
         "parts_diff",

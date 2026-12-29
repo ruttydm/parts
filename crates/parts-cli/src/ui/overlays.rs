@@ -86,6 +86,257 @@ pub(super) fn cam_stock_pill(s: &AppState, p: &Palette) -> Option<El> {
     Some(floating_solid(pill, p))
 }
 
+/// The melt front just after the gate and just before the last pocket, as the shader paints them.
+fn mold_front() -> [Color; 2] {
+    [Color::srgb_u8(255, 84, 10), Color::srgb_u8(26, 97, 255)]
+}
+
+/// A swatch for a colour that runs into another.
+fn ramp([from, to]: [Color; 2]) -> El {
+    const STEPS: usize = 13;
+    let mut shape = Shape::new();
+    for step in 0..STEPS {
+        let ink = blend(from, to, step as f32 / (STEPS - 1) as f32);
+        shape = shape.rect([step as f32 * 2.0, 0.0, 2.0, 8.0], ink);
+    }
+    canvas(shape.view_box(STEPS as f32 * 2.0, 8.0)).size(STEPS as f32 * 2.0, 8.0)
+}
+
+/// What the scan, mold and sensor overlays came to, in one line.
+pub(super) struct LabReadout {
+    /// `None` where the input is assumed or simulated: that proves nothing either way.
+    pub(super) severity: Option<Severity>,
+    pub(super) figures: String,
+    /// What the figures are about, set apart and quieter.
+    pub(super) note: Option<String>,
+    help: String,
+}
+
+pub(super) fn lab_readout(s: &AppState) -> Option<LabReadout> {
+    let mode = s.render_mode();
+    if !matches!(
+        mode,
+        RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf
+    ) {
+        return None;
+    }
+    if let Some(err) = &s.preview_error {
+        return Some(LabReadout {
+            severity: Some(Severity::Warn),
+            figures: typographic(err.lines().next().unwrap_or(err)),
+            note: None,
+            help: err.clone(),
+        });
+    }
+    match mode {
+        RenderMode::MetrologyDev => scan_readout(s),
+        RenderMode::MoldFill => mold_readout(s),
+        _ => sensor_readout(s),
+    }
+}
+
+/// The studio has no scan of its own, so it says that this one is simulated and never calls it a
+/// pass.
+fn scan_readout(s: &AppState) -> Option<LabReadout> {
+    let scan = s.v4_scan_report.as_ref()?;
+    let (over, under) = (scan.max_positive_mm, scan.max_negative_mm);
+    let worst = if over.abs() >= under.abs() {
+        over
+    } else {
+        under
+    };
+    let missed = scan.diagnostics.len();
+    let gdt = if missed > 0 {
+        format!(
+            "#METROLOGY! {missed} {}",
+            plural(missed, "feature", "features")
+        )
+    } else if scan.gdt.planes.is_empty() && scan.gdt.cylinders.is_empty() {
+        "GD&T not measured".to_string()
+    } else {
+        "0 GD&T faults".to_string()
+    };
+    let sign = if worst < 0.0 { '−' } else { '+' };
+    Some(LabReadout {
+        severity: (missed > 0 || !scan.passed).then_some(Severity::Fail),
+        figures: format!(
+            "ICP RMS {:.3} mm · Max dev {sign}{:.3} mm · {gdt}",
+            scan.rms_mm,
+            worst.abs()
+        ),
+        note: Some("Simulated scan".to_string()),
+        help:
+            "A made-up scan with sensor noise, to show what a comparison looks like. GD&T judges \
+               whole features, so a single point may lie further out. Run `parts scan-diff` with \
+               a real scan to inspect a real part"
+                .to_string(),
+    })
+}
+
+fn mold_readout(s: &AppState) -> Option<LabReadout> {
+    let mold = s.v4_mold_report.as_ref()?;
+    let (fill, audit) = (&mold.fill, &mold.audit);
+    let steep = |note: &&String| note.contains("#DRAFT!");
+    let shallow = audit.diagnostics.iter().filter(steep).count();
+    // A short shot is a failure however good the draft is.
+    let short = fill.fill_fraction < 0.999;
+    let draft = match shallow {
+        0 => "Draft OK".to_string(),
+        n => format!("#DRAFT! {n} {}", plural(n, "face", "faces")),
+    };
+    // What else the audit found, such as a wall that would sink, by its code.
+    let mut others: Vec<&str> = audit
+        .diagnostics
+        .iter()
+        .filter(|note| !steep(note))
+        .filter_map(|note| note.split_whitespace().next())
+        .filter(|word| word.starts_with('#'))
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    let severity = if short || shallow > 0 {
+        Severity::Fail
+    } else if audit.diagnostics.is_empty() {
+        Severity::Pass
+    } else {
+        Severity::Warn
+    };
+    // Rounded down: 99.96% is not a full cavity.
+    let filled = (fill.fill_fraction * 1000.0).floor() / 10.0;
+    let filled = if short {
+        format!("{filled:.1}%")
+    } else {
+        "100%".to_string()
+    };
+    let tonnes = fill.clamping_tonnes;
+    let mut facts = vec![
+        format!("Fill {filled}"),
+        format!("Clamp {tonnes:.*} t", if tonnes < 1.0 { 2 } else { 1 }),
+        format!(
+            "Cycle {:.0} s",
+            fill.fill_time_s + mold.cooling.cooling_time_s
+        ),
+        draft,
+    ];
+    facts.extend(others.into_iter().map(str::to_string));
+    let part = s
+        .mesh
+        .parts
+        .iter()
+        .find(|part| part.part_id == mold.parting.part_id);
+    let mut help = "One part is molded at a time. The cycle is filling and cooling, without \
+                    opening and ejecting"
+        .to_string();
+    for note in audit.diagnostics.iter().take(3) {
+        help += &format!(". {note}");
+    }
+    Some(LabReadout {
+        severity: Some(severity),
+        figures: facts.join(" · "),
+        note: part.map(|part| {
+            if s.mesh.parts.len() > 1 {
+                format!("{} only", part.name)
+            } else {
+                part.name.clone()
+            }
+        }),
+        help,
+    })
+}
+
+/// The worst sensor and the worst antenna. One the file does not declare is assumed on top of the
+/// model, which the readout says.
+fn sensor_readout(s: &AppState) -> Option<LabReadout> {
+    let declared = s.v4_declarations();
+    let (optics, rf) = (&s.v4_optics_reports, &s.v4_rf_reports);
+    if optics.is_empty() && rf.is_empty() {
+        return None;
+    }
+    let blocked = optics
+        .iter()
+        .map(|r| r.occluded_percent)
+        .fold(0.0, f32::max);
+    let clipped = optics.iter().any(|r| r.diagnostic.is_some());
+    let shadowed = rf.iter().any(|r| r.diagnostic.is_some());
+    let mut fov = format!("FOV {blocked:.1}% blocked");
+    if clipped {
+        fov = format!("#FOV_CLIP! {fov}");
+    }
+    let keepout = if shadowed {
+        "#RF_BLOCKED!"
+    } else {
+        "RF keepout clear"
+    };
+    let note = match (declared.optics.is_empty(), declared.rf.is_empty()) {
+        (true, true) => Some("Assumed camera and antenna"),
+        (true, false) => Some("Assumed camera"),
+        (false, true) => Some("Assumed antenna"),
+        (false, false) => None,
+    };
+    let severity = match (clipped || shadowed, note) {
+        (true, None) => Some(Severity::Fail),
+        (true, Some(_)) => Some(Severity::Warn),
+        (false, None) => Some(Severity::Pass),
+        (false, Some(_)) => None,
+    };
+    let mut faces: Vec<&str> = optics
+        .iter()
+        .flat_map(|r| &r.offending_faces)
+        .chain(rf.iter().flat_map(|r| &r.offending_faces))
+        .map(String::as_str)
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let help = if faces.is_empty() {
+        "Share of the field of view that the model covers, and whether anything conductive is too \
+         close to the antenna"
+            .to_string()
+    } else {
+        faces.truncate(6);
+        format!("In the way: {}", faces.join(", "))
+    };
+    Some(LabReadout {
+        severity,
+        figures: format!("{fov} · {keepout}"),
+        note: note.map(str::to_string),
+        help,
+    })
+}
+
+/// The one line under the toolbar while a scan, a mold or a sensor colours the model.
+pub(super) fn lab_pill(s: &AppState, p: &Palette, room: f32) -> Option<El> {
+    let readout = lab_readout(s)?;
+    let mark = match readout.severity {
+        Some(severity) => severity_glyph(severity, 12.0, p),
+        None => glyph(Glyph::Caliper, 12.0, p.text_muted),
+    };
+    let mut pill = row()
+        .key("lab_readout")
+        .min_h(34.0)
+        .max_w(room)
+        .px(11.0)
+        .py(7.0)
+        .gap(10.0)
+        .items_center()
+        .radius(p.rounded(1.6))
+        .help(readout.help)
+        .child(mark)
+        .child(
+            text(readout.figures)
+                .font(META_STRONG.features("'tnum' 1"))
+                .color(p.text)
+                .wrap()
+                .min_w(0.0)
+                .shrink(),
+        );
+    if let Some(note) = readout.note {
+        pill = pill
+            .child(divider(p))
+            .child(text(note).font(META).color(p.text_muted));
+    }
+    Some(floating_solid(pill, p))
+}
+
 pub(super) fn pin_markers(s: &AppState, p: &Palette) -> Vec<El> {
     const SIZE: f32 = 22.0;
     let [vw, vh] = s.active_viewport_size();
@@ -164,6 +415,26 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
     }
     let entries: &[(&str, Color)] = match mode {
         RenderMode::Shaded => return None,
+        // Without a result the model keeps its own colours, and a key would explain nothing.
+        RenderMode::MetrologyDev if s.v4_scan_report.is_none() => return None,
+        RenderMode::MoldFill if s.v4_mold_report.is_none() => return None,
+        RenderMode::OpticsRf if s.v4_optics_reports.is_empty() && s.v4_rf_reports.is_empty() => {
+            return None;
+        }
+        RenderMode::MetrologyDev => &[
+            ("Under", Color::srgb_u8(20, 77, 255)),
+            ("In tol", Color::srgb_u8(5, 212, 120)),
+            ("Over", Color::srgb_u8(245, 13, 48)),
+        ],
+        RenderMode::MoldFill => &[
+            ("Gate", Color::srgb_u8(255, 250, 158)),
+            ("Mid", mold_front()[0]),
+            ("Last / Air trap", Color::srgb_u8(242, 10, 158)),
+        ],
+        RenderMode::OpticsRf => &[
+            ("Clear", Color::srgb_u8(26, 224, 255)),
+            ("Blocked", Color::srgb_u8(255, 38, 51)),
+        ],
         RenderMode::DfmOverhang => &[("Under 30°", neutral), ("30–48°", amber), ("Over 48°", red)],
         RenderMode::SpatialDiff => &[
             ("Unchanged", neutral),
@@ -215,13 +486,16 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
             row()
                 .gap(6.0)
                 .items_center()
-                .child(
+                .child(if mode == RenderMode::MoldFill && *label == "Mid" {
+                    // Everything between the gate and the last pocket runs from hot to cold.
+                    ramp(mold_front())
+                } else {
                     el().size(8.0, 8.0)
                         .radius(p.rounded(0.35))
                         .fill(*color)
                         // The lowest step of a scale can be as dark as the panel under it.
-                        .border(1.0, p.text.alpha(0.22)),
-                )
+                        .border(1.0, p.text.alpha(0.22))
+                })
                 .child(text(*label).font(META_STRONG).color(if busy {
                     p.text
                 } else {

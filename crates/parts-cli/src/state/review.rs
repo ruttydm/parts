@@ -572,10 +572,20 @@ impl AppState {
     pub fn set_render_mode(&mut self, mode: RenderMode) {
         self.toolpath_field_shown = false;
         if let Ok(mut vp) = self.viewport.lock() {
+            if vp.mode == RenderMode::OpticsRf && mode != RenderMode::OpticsRf {
+                vp.set_ray_overlay(&[]);
+                vp.set_clearance_cone(None);
+                // The rays reach far beyond the part, and the camera backed off to show them.
+                let bounds = vp.mesh.bounds;
+                vp.camera.set_preset(ViewPreset::Iso, &bounds);
+            }
             vp.mode = mode;
             vp.dirty = true;
         }
         match mode {
+            RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
+                self.refresh_v4(mode)
+            }
             RenderMode::FeaStress => {
                 if let Some(ref fea) = self.fea_result {
                     self.upload_scalar_field(fea.stress_field.vertex_stress_01.clone());

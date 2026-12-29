@@ -1,5 +1,6 @@
 /target/
 /.parts/
+/exports/
 *.png
 !docs/assets/*.png
 *.stl

@@ -5,6 +5,7 @@ pub mod boolean3d;
 pub mod brep;
 mod builder;
 pub mod bvh;
+pub mod exact_brep;
 pub mod harness;
 mod io;
 pub mod kicad;
@@ -25,6 +26,7 @@ pub use advanced_ops::{
 pub use boolean3d::{
     BooleanOp, boolean_intersect, boolean_op, boolean_scene_meshes, boolean_subtract, boolean_union,
 };
+pub use exact_brep::*;
 pub use harness::{
     HarnessBomRow, HarnessReport, RoutedWire, WireGauge, WireSpec, harness_to_scene_mesh,
     min_menger_bend_radius, route_single_wire, route_wire_harness, wire_to_scene_mesh,

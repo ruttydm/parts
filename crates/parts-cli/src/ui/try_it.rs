@@ -10,8 +10,8 @@ use super::overlays::{caliper_pill, field_readout, readout_pill, solve_pareto_ca
 use super::viewport::{tool_stack, viewport_stage};
 use super::words::{Reading, capitalised, check_label, face_title, typographic};
 use super::{
-    BODY, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL, NOTE, READOUT,
-    SANS_ADVANCE, STAT, TITLE,
+    BENCH_H, BODY, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL, NOTE,
+    POWER_LINE_H, READOUT, SANS_ADVANCE, STAT, TITLE,
 };
 use crate::multiphysics;
 use crate::state::{AppState, PhysicsRule};
@@ -202,6 +202,8 @@ pub(super) fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severit
         ("Motion fails", Severity::Fail)
     } else if physics == Some(Severity::Fail) {
         ("Misses a rule", Severity::Fail)
+    } else if power_reading(s).is_some_and(|power| power.severity == Severity::Fail) {
+        ("Power fails", Severity::Fail)
     } else if margin < target {
         ("Below target", Severity::Warn)
     } else if physics == Some(Severity::Warn) {
@@ -340,6 +342,8 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
                 ),
         );
 
+    let stat_w = if frame.compact { 74.0 } else { 88.0 };
+    let critical_w = frame.bench_w() - 2.0 * frame.summary_pad() - 2.0 * (stat_w + 12.0);
     let mut critical_tile = quiet(col().key("crit_face_tile"), p)
         .w(0.0)
         .grow(1.0)
@@ -349,6 +353,12 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(
             match face_title(&critical, s) {
                 "" => text("None").font(META).color(p.text_dim),
+                // A long name breaks after its part, never inside a face index.
+                name if name.chars().count() as f32 * MONO_SMALL.size * MONO_ADVANCE
+                    > critical_w =>
+                {
+                    face_path(&name.replacen('.', ".\n", 1), p).wrap_anywhere()
+                }
                 name => face_path(name, p).wrap_anywhere(),
             }
             .w_full()
@@ -359,7 +369,6 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
             .help(format!("Show {critical} in the viewport"))
             .on_press(move |st: &mut AppState| st.select_face_by_path(&critical));
     }
-    let stat_w = if frame.compact { 74.0 } else { 88.0 };
     let stats = row()
         .key("try_stats")
         .w_full()
@@ -507,6 +516,7 @@ fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         .gap(if frame.short() { 5.0 } else { 7.0 })
         .child(header)
         .children(physics_readouts(s, p, frame))
+        .children(power_line(s, p, frame))
         .children(top_lever(s, p, frame))
 }
 
@@ -601,7 +611,7 @@ fn physics_readouts(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
     strip = if full {
         strip.justify_between()
     } else {
-        strip.gap(28.0)
+        strip.gap(if frame.short() { 18.0 } else { 28.0 })
     };
     for figure in figures {
         let ink = match figure.severity {
@@ -625,11 +635,116 @@ fn physics_readouts(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
     Some(strip)
 }
 
+/// The electrical budget in a few facts, the one a short bench gives up last coming first.
+pub(super) struct PowerReading {
+    pub(super) severity: Severity,
+    pub(super) facts: Vec<String>,
+    help: String,
+}
+
+/// Only for a file that declares a circuit or carries a board. A bracket has no bus voltage.
+pub(super) fn power_reading(s: &AppState) -> Option<PowerReading> {
+    let declared = s.v4_declarations().circuit.is_some();
+    if !declared && s.doc.boards.is_empty() {
+        return None;
+    }
+    let Some(report) = s.v4_circuit_report() else {
+        // A board alone asks for nothing. A declared circuit is owed an answer.
+        return declared.then(|| PowerReading {
+            severity: Severity::Warn,
+            facts: vec!["Not solved".to_string()],
+            help: s.v4_circuit_error().unwrap_or_default().to_string(),
+        });
+    };
+    let code = ["#AMPACITY!", "#POWER!"]
+        .into_iter()
+        .find(|code| report.diagnostics.iter().any(|note| note.contains(code)));
+    // The supply wires are the ones whose current the report holds against a limit.
+    let wires = report
+        .ampacity
+        .iter()
+        .filter_map(|wire| report.peak.branches.get(&wire.name));
+    let (drop_v, heat_w) = wires.fold((0.0_f64, 0.0_f64), |(drop, heat), branch| {
+        (drop.max(branch.drop_v.abs()), heat + branch.heat_w)
+    });
+    let mut facts: Vec<String> = code.map(str::to_string).into_iter().collect();
+    facts.push(format!("{:.1} V", report.bus_v));
+    facts.push(format!("{:.0} min", report.nominal_minutes));
+    if !report.ampacity.is_empty() {
+        facts.push(if drop_v < 0.1 {
+            format!("{:.0} mV drop", drop_v * 1000.0)
+        } else {
+            format!("{drop_v:.2} V drop")
+        });
+        facts.push(format!("{heat_w:.2} W"));
+    }
+    let mut help = format!(
+        "Bus voltage at {:.1} A, run time at 40% duty, then the voltage lost and the heat made in \
+         the supply wire",
+        report.peak_current_a
+    );
+    for note in &report.diagnostics {
+        help += &format!(". {}", typographic(note));
+    }
+    Some(PowerReading {
+        severity: if code.is_some() {
+            Severity::Fail
+        } else {
+            Severity::Pass
+        },
+        facts,
+        help,
+    })
+}
+
+fn power_line(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
+    let PowerReading {
+        severity,
+        mut facts,
+        help,
+    } = power_reading(s)?;
+    let room = frame.bench_w() - 2.0 * frame.summary_pad();
+    let label = if frame.compact {
+        "Power"
+    } else {
+        "Power & circuit"
+    };
+    let budget = room - sans_width(label, META.size) - 12.0;
+    let width = |facts: &[String]| {
+        facts.join(" · ").chars().count() as f32 * MONO_SMALL.size * MONO_ADVANCE
+    };
+    while facts.len() > 1 && width(&facts) > budget {
+        facts.pop();
+    }
+    Some(
+        row()
+            .key("try_power_line")
+            .w_full()
+            .gap(8.0)
+            .items_baseline()
+            .justify_between()
+            .help(help)
+            .child(text(label).font(META).color(p.text_dim))
+            .child(
+                text(facts.join(" · "))
+                    .font(MONO_SMALL)
+                    .color(match severity {
+                        Severity::Pass => p.text,
+                        severity => severity_color(severity, p),
+                    }),
+            ),
+    )
+}
+
 /// The parameter that buys the most margin per gram, and the step that would try it.
 fn top_lever(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
     let report = s.gradients_report.as_ref()?;
     let best = report.best_pareto_param.as_ref()?;
     let lever = report.gradients.iter().find(|g| g.param_name == *best)?;
+    // A lever that moves nothing is not one.
+    if lever.d_sf_dp.abs() < 0.005 {
+        return None;
+    }
     let real_minus = |value: String| value.replace('-', "−");
     // Small slopes keep two figures, so a real lever never reads as zero.
     let decimals = if lever.d_sf_dp.abs() < 0.95 { 2 } else { 1 };
@@ -1032,7 +1147,11 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     col()
         .key("proof_audit_table")
         .w_full()
-        .max_h(frame.audit_h())
+        .max_h(frame.audit_h(if power_reading(s).is_some() {
+            BENCH_H + POWER_LINE_H
+        } else {
+            BENCH_H
+        }))
         .min_h(0.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)

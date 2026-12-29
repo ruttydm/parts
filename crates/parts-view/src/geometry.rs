@@ -203,6 +203,7 @@ pub fn pack_solid_vertices(
                     Some((vals, default_val)) => vals
                         .get(orig_vert_idx)
                         .copied()
+                        .filter(|v| v.is_finite())
                         .unwrap_or(default_val)
                         .clamp(0.0, 1.0),
                     None => v.overhang_deg,
@@ -851,6 +852,9 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::ModalMode => 6.0,
         crate::RenderMode::TopoDensity => 7.0,
         crate::RenderMode::CamStock => 8.0,
+        crate::RenderMode::MetrologyDev => 9.0,
+        crate::RenderMode::MoldFill => 10.0,
+        crate::RenderMode::OpticsRf => 11.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);
@@ -871,4 +875,75 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
     ]);
     out[28..32].copy_from_slice(&[sel_f, hov_f, ambient_boost, p.grid_fade_radius]);
     out
+}
+
+/// Sector shell uses the existing alpha-blended overlay pipeline. With width zero,
+/// a vertex is projected exactly at its world position, without a line extrusion.
+pub(crate) fn analysis_overlay(p: &crate::engine::DrawParams<'_>) -> Vec<f32> {
+    let mut out = Vec::new();
+    if p.mode == crate::RenderMode::OpticsRf {
+        if let Some(cone) = p.clearance_cone {
+            let w = cone.axis.normalize();
+            let u = w
+                .cross(if w.z.abs() < 0.95 { Vec3::Z } else { Vec3::X })
+                .normalize();
+            let v = w.cross(u);
+            let point = |i: usize, j: usize| {
+                let (s, c) = (std::f32::consts::TAU * i as f32 / 48.).sin_cos();
+                let (r, z) = (cone.fov_deg.to_radians() * j as f32 / 24.).sin_cos();
+                cone.origin.add(
+                    w.scale(z)
+                        .add(u.scale(r * c))
+                        .add(v.scale(r * s))
+                        .scale(cone.radius_mm),
+                )
+            };
+            let mut triangle = |a: Vec3, b: Vec3, c: Vec3| {
+                for x in [a, b, c] {
+                    out.extend_from_slice(&[
+                        x.x, x.y, x.z, x.x, x.y, x.z, 0.12, 0.78, 1., 0.105, 0., 0.,
+                    ]);
+                }
+            };
+            for i in 0..48 {
+                for j in 0..12 {
+                    let a = point(i, j);
+                    let b = point(i + 1, j);
+                    let c = point(i + 1, j + 1);
+                    let d = point(i, j + 1);
+                    triangle(a, b, c);
+                    triangle(a, c, d);
+                }
+                triangle(cone.origin, point(i, 12), point(i + 1, 12));
+            }
+        }
+        let mut lines = build_cam_toolpath_overlay_geometry(p.rays);
+        for vertex in lines.as_chunks_mut::<CALIPER_VERTEX_FLOATS>().0 {
+            vertex[9] = 0.58;
+            vertex[10] *= 0.65;
+        }
+        out.extend(lines);
+    }
+    if let Some(m) = p.caliper {
+        out.extend(build_caliper_overlay_geometry(
+            &CaliperOverlayLine::from_measurement(m),
+        ));
+    }
+    out
+}
+
+pub(crate) fn include_clearance(
+    bounds: &mut Aabb,
+    rays: &[crate::RaySegment],
+    cone: Option<crate::ClearanceCone>,
+) {
+    for &(a, b, _) in rays {
+        bounds.include_point(Vec3::from_array(a));
+        bounds.include_point(Vec3::from_array(b));
+    }
+    if let Some(c) = cone {
+        let r = Vec3::from_array([c.radius_mm; 3]);
+        bounds.include_point(c.origin.add(r));
+        bounds.include_point(c.origin.sub(r));
+    }
 }

@@ -59,7 +59,7 @@ fn exit_map_standard() -> BTreeMap<&'static str, &'static str> {
 }
 
 fn all_schema_commands() -> Vec<SchemaCommand> {
-    vec![
+    let mut commands = vec![
         // Review & Inspect
         SchemaCommand {
             name: "review",
@@ -825,18 +825,250 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         SchemaCommand {
             name: "mcp",
             group: "Agent & Studio",
-            summary: "Run the 18-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            summary: "Run the 24-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
             synopsis: "parts mcp",
             flags: vec![],
             exit_codes: exit_map_standard(),
             json_fields: vec!["jsonrpc", "id", "result"],
             examples: vec!["parts mcp"],
         },
-    ]
+    ];
+    for command in &mut commands {
+        if matches!(command.name, "render" | "snap") {
+            command.flags.extend([
+                SchemaFlag {
+                    flag: "--metrology-sim",
+                    description: "Synthetic scan deviation",
+                },
+                SchemaFlag {
+                    flag: "--mold-fill",
+                    description: "Mold flow arrival time",
+                },
+                SchemaFlag {
+                    flag: "--optics-rf",
+                    description: "Optical and RF ray paths",
+                },
+            ]);
+        }
+    }
+    for spec in V4_COMMANDS {
+        let mut flags: Vec<_> = spec
+            .flags
+            .iter()
+            .map(|&(flag, description)| SchemaFlag { flag, description })
+            .collect();
+        flags.push(SchemaFlag {
+            flag: "--json",
+            description: "Machine-readable results",
+        });
+        commands.push(SchemaCommand {
+            name: spec.name,
+            group: "Tooling, Lab & Factory",
+            summary: spec.summary,
+            synopsis: spec.usage,
+            flags,
+            exit_codes: exit_map_check(),
+            json_fields: spec.fields.to_vec(),
+            examples: vec![spec.example],
+        });
+    }
+    commands
 }
+
+pub(crate) struct V4Command {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub usage: &'static str,
+    pub flags: &'static [(&'static str, &'static str)],
+    fields: &'static [&'static str],
+    example: &'static str,
+}
+pub(crate) fn v4_command(name: &str) -> Option<&'static V4Command> {
+    V4_COMMANDS.iter().find(|c| c.name == name)
+}
+
+const V4_COMMANDS: &[V4Command] = &[
+    V4Command {
+        name: "mold",
+        summary: "Compile core, cavity, draft, cooling and fill",
+        usage: "parts mold <file> [--polymer <abs|pc|pa66|pp|pom|tpu>] [--steel <p20|h13|7075>] [--min-draft <degrees>] [--out-dir <directory>] [--json]",
+        flags: &[
+            ("--polymer", "abs|pc|pa66|pp|pom|tpu"),
+            ("--steel", "p20|h13|7075"),
+            ("--min-draft", "degrees"),
+            ("--out-dir", "directory"),
+        ],
+        fields: &["audit", "cooling", "fill", "passed"],
+        example: "parts mold cable-clip --out-dir tool --json",
+    },
+    V4Command {
+        name: "cam5x",
+        summary: "Plan RTCP machining and check holder clearance",
+        usage: "parts cam5x <file> [--mode <swarf|flowline>] [--machine <ac|bc>] [--out <path.nc>] [--json]",
+        flags: &[
+            ("--mode", "swarf|flowline"),
+            ("--machine", "ac|bc"),
+            ("--out", "path.nc"),
+        ],
+        fields: &["strategy", "layout", "collisions", "gcode"],
+        example: "parts cam5x servo-bracket --mode flowline --json",
+    },
+    V4Command {
+        name: "lathe",
+        summary: "Plan CNC turning cycles",
+        usage: "parts lathe <file> [--thread <M10x1.5>] [--post <fanuc|haas|linuxcnc>] [--out <path.nc>] [--json]",
+        flags: &[
+            ("--thread", "M10x1.5"),
+            ("--post", "fanuc|haas|linuxcnc"),
+            ("--out", "path.nc"),
+        ],
+        fields: &["features", "cycle_time_s", "gcode"],
+        example: "parts lathe shaft.parts --thread M10x1.5 --json",
+    },
+    V4Command {
+        name: "scan-diff",
+        summary: "Inspect a point cloud against CAD",
+        usage: "parts scan-diff <file> <scan.ply|stl|xyz|--synthetic> [--tol <mm>] [--cal-out <lock.toml>] [--json]",
+        flags: &[
+            ("--synthetic", "demo"),
+            ("--tol", "mm"),
+            ("--cal-out", "lock.toml"),
+        ],
+        fields: &["rms_mm", "gdt", "diagnostics", "passed"],
+        example: "parts scan-diff bearing-block --synthetic --json",
+    },
+    V4Command {
+        name: "lab",
+        summary: "Reconcile named dimensions or the first length parameter with caliper readings",
+        usage: "parts lab <file> --caliper <csv|text> [--tol <mm>] [--json]",
+        flags: &[("--caliper", "csv|text"), ("--tol", "mm")],
+        fields: &["readings", "diagnostics", "passed"],
+        example: "parts lab bearing-block --caliper \"pitch 54 mm\" --json",
+    },
+    V4Command {
+        name: "test",
+        summary: "Run a hardware test matrix",
+        usage: "parts test <suite.parttest> [--junit <path.xml>] [--json]",
+        flags: &[("--junit", "path.xml")],
+        fields: &["total_cases", "passed", "failed", "cases"],
+        example: "parts test assembly.parttest --junit tests.xml --json",
+    },
+    V4Command {
+        name: "circuit",
+        summary: "Compute pack sag, ampacity, heat and runtime",
+        usage: "parts circuit <file> [--battery <3S|4S|6S|12S>] [--capacity-mah <mAh>] [--current-a <amps>] [--json]",
+        flags: &[
+            ("--battery", "3S|4S|6S|12S"),
+            ("--capacity-mah", "mAh"),
+            ("--current-a", "amps"),
+        ],
+        fields: &[
+            "bus_v",
+            "sag_v",
+            "peak",
+            "nominal_minutes",
+            "ampacity",
+            "diagnostics",
+        ],
+        example: "parts circuit rover-actuator --current-a 12 --json",
+    },
+    V4Command {
+        name: "sim",
+        summary: "Simulate ABA joint control and estimate stability and flex fatigue",
+        usage: "parts sim <file> [--duration <seconds>] [--export-mjcf <path.xml>] [--export-usd <path.usda>] [--export-sdf <path.sdf>] [--json]",
+        flags: &[
+            ("--duration", "seconds"),
+            ("--export-mjcf", "path.xml"),
+            ("--export-usd", "path.usda"),
+            ("--export-sdf", "path.sdf"),
+        ],
+        fields: &["stable", "final_state", "fatigue", "min_tip_margin_m"],
+        example: "parts sim geared-latch --duration 2 --json",
+    },
+    V4Command {
+        name: "aero",
+        summary: "Estimate rotor performance, flutter and sound pressure",
+        usage: "parts aero <file> [--rpm <rev/min>] [--cruise-ms <m/s>] [--json]",
+        flags: &[("--rpm", "rev/min"), ("--cruise-ms", "m/s")],
+        fields: &["cl", "cd", "thrust_n", "flutter_margin", "peak_spl_dba_1m"],
+        example: "parts aero actuator-pod --rpm 8000 --json",
+    },
+    V4Command {
+        name: "optics",
+        summary: "Trace sensor and light-pipe rays",
+        usage: "parts optics <file> [--fov <degrees>] [--json]",
+        flags: &[("--fov", "degrees")],
+        fields: &[
+            "occluded_percent",
+            "transmission_percent",
+            "tir_count",
+            "diagnostic",
+        ],
+        example: "parts optics actuator-pod --fov 90 --json",
+    },
+    V4Command {
+        name: "rf",
+        summary: "Screen antenna clearance",
+        usage: "parts rf <file> [--freq-ghz <GHz>] [--json]",
+        flags: &[("--freq-ghz", "GHz")],
+        fields: &["sky_view_percent", "offending_faces", "diagnostic"],
+        example: "parts rf quad-drone-pod --freq-ghz 2.4 --json",
+    },
+    V4Command {
+        name: "factory",
+        summary: "Estimate batch costs and generate assembly instructions",
+        usage: "parts factory <file> [--qty <comma-separated-counts>] [--config <factory.toml>] [--manual <path.html>] [--manifest <path.toml>] [--json]",
+        flags: &[
+            ("--qty", "comma-separated-counts"),
+            ("--config", "factory.toml"),
+            ("--manual", "path.html"),
+            ("--manifest", "path.toml"),
+        ],
+        fields: &["batch_curve", "break_even_crossings", "top_levers"],
+        example: "parts factory bearing-block --qty 1,10,100 --json",
+    },
+    V4Command {
+        name: "pr-pack",
+        summary: "Write an interactive spatial PR review",
+        usage: "parts pr-pack <file> [--base <base.parts|HEAD>] [-o <path.html>] [--json]",
+        flags: &[("--base", "base.parts|HEAD"), ("--out", "path.html")],
+        fields: &["out", "html_bytes", "iou_percent", "regressions", "fixes"],
+        example: "parts pr-pack bearing-block --base HEAD -o review.html --json",
+    },
+];
 
 fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
     vec![
+        SchemaDiagnostic {
+            code: "#FOV_CLIP!",
+            category: "optics",
+            meaning: "Sensor field of view obstructed",
+            recovery: "Move the sensor or open the aperture",
+        },
+        SchemaDiagnostic {
+            code: "#RF_BLOCKED!",
+            category: "rf",
+            meaning: "Antenna clearance obstructed",
+            recovery: "Move the feed away from shielding",
+        },
+        SchemaDiagnostic {
+            code: "#AMPACITY!",
+            category: "circuit",
+            meaning: "Current exceeds conductor rating",
+            recovery: "Increase conductor area or reduce current",
+        },
+        SchemaDiagnostic {
+            code: "#METROLOGY!",
+            category: "lab",
+            meaning: "Measured geometry outside tolerance or insufficient evidence",
+            recovery: "Check alignment, datum and units",
+        },
+        SchemaDiagnostic {
+            code: "#DRAFT!",
+            category: "mold",
+            meaning: "Insufficient draft or trapped undercut",
+            recovery: "Increase taper or change pull direction",
+        },
         SchemaDiagnostic {
             code: "#UNIT!",
             category: "syntax",

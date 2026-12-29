@@ -1,0 +1,130 @@
+parts 4
+part "Strider | 6S planetary hip drive"
+material = "7075-T6 Aluminum"
+
+# An exposed carrier shows the 1 mm module stage. Hip torque is applied about the Z journal.
+use "std/608-2rs" as front_race, at: (0, 0, 7 mm)
+use "std/608-2rs" as rear_race, at: (0, 0, -7 mm)
+
+part arm {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#50718c"
+    extrude(rounded_rect(54 mm, 143 mm, 18 mm) - slot(34 mm, 17 mm), 8 mm)
+    |> translate(0 mm, -77 mm, -15 mm)
+}
+
+part bearing_seat {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    extrude(circle(84 mm) - circle(22.1 mm), 14 mm)
+    |> translate(0 mm, 0 mm, -7 mm)
+}
+
+part rim {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    extrude(circle(86 mm) - circle(69 mm), 18 mm)
+    |> translate(0 mm, 0 mm, 7 mm)
+}
+
+part rotor {
+    material "7075-T6 Aluminum"
+    color "#d97736"
+    extrude(circle(68 mm) - circle(22.1 mm), 7 mm)
+    |> translate(0 mm, 0 mm, 7 mm)
+}
+
+part sun {
+    material "Stainless steel"
+    color "#eab308"
+    extrude(gear(18, 1 mm, 8 mm), 10 mm)
+    |> translate(0 mm, 0 mm, 14 mm)
+}
+
+part planet {
+    material "Stainless steel"
+    color "#becbd4"
+    extrude(gear(24, 1 mm, 6 mm), 10 mm)
+    |> rotate(0 deg, 0 deg, 7.5 deg)
+    |> pattern_radial(3, 21 mm)
+    |> translate(0 mm, 0 mm, 14 mm)
+}
+
+part pins {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    cylinder(5.9 mm, 12 mm)
+    |> pattern_radial(3, 21 mm)
+    |> translate(0 mm, 0 mm, 14 mm)
+}
+
+part axle {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    cylinder(7.9 mm, 34 mm)
+    |> translate(0 mm, 0 mm, -8 mm)
+}
+
+part bolts {
+    material "Stainless steel"
+    color "#becbd4"
+    cylinder(4 mm, 2 mm)
+    |> pattern_radial(12, 38 mm)
+    |> translate(0 mm, 0 mm, 25 mm)
+}
+
+part cuff {
+    process: print
+    material "PA12-CF"
+    color "#5eb0a2"
+    box(74 mm, 38 mm, 18 mm) |> fillet(8 mm)
+    |> translate(0 mm, -131 mm, -7 mm)
+}
+
+lattice gyroid in cuff, cell: 10 mm, density: 0.26..0.48, stress_graded: true, skin: 1.4 mm
+
+part strap {
+    material "TPU"
+    color "#283748"
+    box(84 mm, 9 mm, 5 mm) |> fillet(2 mm)
+    |> pattern_linear(2, 0 mm, 29 mm, 0 mm)
+    |> translate(0 mm, -145.5 mm, 11 mm)
+}
+
+part supply {
+    material "PA12-CF"
+    color "#eb354e"
+    box(12 mm, 13 mm, 9 mm) |> fillet(2 mm)
+    |> translate(-58 mm, -75 mm, 0 mm)
+}
+
+part post {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    cylinder(4 mm, 8 mm)
+    |> pattern_linear(2, 38 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 24 mm, 0 mm)
+    |> translate(-19 mm, -87 mm, -7 mm)
+}
+
+# Illustrative offline BOM allowances in EUR. Lead frames are included in each package.
+buy jack = "XT60" x 1 @ 1.20 "Power input"
+buy mcu = "STM32G4" x 1 @ 4.50 "Control IC"
+buy switch_pkg = "MOSFET" x 1 @ 2.40 "Power switch envelope"
+buy ic_leads = "U1-PINS" x 2 @ 0.00 "Included with U1"
+buy fet_leads = "Q1-PINS" x 2 @ 0.00 "Included with Q1"
+
+board "foc.kicad_pcb" as foc, at: (0, -75 mm, 1 mm), heat: 3 W
+route wire "power_feed" from supply.right to foc.vin, gauge: 14 AWG, min_bend: 15 mm, color: "#eb354e"
+joint hip = revolute(bearing_seat, arm, axis: z, origin: (0 mm, 0 mm, 0 mm), range: -45 deg..85 deg)
+circuit { battery: "6S 3000mAh", bus_v: 22.2 V, max_current: 15 A, mosfet_rds: 6 mOhm }
+controller { mode: pid, kp: 0.4, ki: 0.01, kd: 0.02, dt: 1 ms, duration: 0.1 s }
+cam { post: grbl, stock_margin: 2 mm, vise_jaw: 8 mm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(arm, sun, bearing_seat, cuff)
+must keep ampacity
+must keep creepage above 3 mm

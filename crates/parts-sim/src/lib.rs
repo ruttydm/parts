@@ -2,11 +2,13 @@
 
 pub mod adjoint;
 pub mod cfd_thermal;
+pub mod circuit;
 pub mod dynamics_v2;
 pub mod fea;
 pub mod kinematics;
 pub mod magnetics;
 pub mod milling_physics;
+pub mod multibody;
 pub mod nonlinear;
 pub mod solve;
 pub mod toolpath_fea;
@@ -24,6 +26,7 @@ pub use cfd_thermal::{
     analytical_poiseuille_pressure_drop_pa, solve_1d_fin_fvm, solve_conjugate_heat_transfer,
     solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd, solve_lbm_duct_cfd_on_mesh,
 };
+pub use circuit::*;
 pub use dynamics_v2::{
     ActuatorKind, BoreRattleReport, CANTILEVER_BETA_L, CantileverModalSpec, DrivetrainReport,
     DrivetrainSpec, DropOrientation, DropOrientationResult, DropSurface, DropTestReport,
@@ -53,6 +56,7 @@ pub use magnetics::{
 pub use milling_physics::{
     MillingCutSpec, MillingPhysicsReport, StabilityLobePoint, WorkpieceAlloy, analyze_milling_cut,
 };
+pub use multibody::*;
 pub use nonlinear::{
     BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, HertzContactReport, HertzContactSpec,
     HertzGeometry, HyperelasticModel, HyperelasticStretchReport, HyperelasticStretchStep,

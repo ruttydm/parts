@@ -1,0 +1,116 @@
+parts 4
+part "Quad drone | 6S sensor pod"
+material = "PA66"
+printer = "Bambu P1S"
+nozzle = 0.40 mm
+layer = 0.20 mm
+
+# +X looks forward. The frame underside and open pod rim meet at Z = 0.
+param shell_wall  = 3.6 mm  in 3.2..4.0   step 0.4  "Pod wall"
+param yoke_t      = 8 mm    in 7..9       step 0.5  "Yoke cheek thickness"
+param duct_r      = 6 mm    in 4..8       step 1    "Vent radius"
+param mount_pitch = 30.5 mm in 29.5..31.5 step 0.5  "Stack pitch"
+param draft_deg   = 2 deg   in 1.5..2.5   step 0.25 "Shell draft"
+
+use "./gimbal-yoke.parts" as gimbal, cheek_t: yoke_t, at: (49 mm, 0, 4 mm)
+use "std/xt60" as batt_in, at: (-66 mm, 0, 14.1 mm), rotate: (0, 90 deg, 0)
+use "std/608-2rs" as yaw_bearing, at: (49 mm, 0, 4 mm)
+
+# Printed fit prototype. Both contours widen toward the open rim.
+part pod_shell {
+    process: print
+    material "PA66"
+    color "#225961"
+    explode (0 mm, 0 mm, -30 mm)
+    cavity = rounded_rect(120 mm - 2 * shell_wall, 56 mm - 2 * shell_wall, 16 mm - shell_wall)
+    draft(rounded_rect(120 mm, 56 mm, 16 mm), 28 mm, -draft_deg)
+    |> subtract(draft(cavity, 28 mm, -draft_deg) |> translate(0 mm, 0 mm, shell_wall))
+    |> translate(0 mm, 0 mm, -28 mm)
+    bed on pod_shell.a_bottom
+}
+
+# Change the pitch only when substituting a board with a matching drill grid.
+part core_frame {
+    process: cnc
+    material "6061-T6 Aluminum"
+    color "#a8b7c1"
+    box(134 mm, 62 mm, 4 mm) |> fillet(15 mm)
+    h1 = bore(3.2 mm, at: (-mount_pitch / 2, mount_pitch / 2), depth: through)
+    h2 = bore(3.2 mm, at: (mount_pitch / 2, mount_pitch / 2), depth: through)
+    h3 = bore(3.2 mm, at: (mount_pitch / 2, -mount_pitch / 2), depth: through)
+    h4 = bore(3.2 mm, at: (-mount_pitch / 2, -mount_pitch / 2), depth: through)
+    spindle = bore(8.1 mm, at: (49 mm, 0 mm), depth: through)
+    vent_l = bore(2 * duct_r, at: (-40 mm, 14 mm), depth: through)
+    vent_r = bore(2 * duct_r, at: (-40 mm, -14 mm), depth: through)
+}
+
+part standoff {
+    process: cnc
+    material "6061-T6 Aluminum"
+    color "#c5a36d"
+    extrude(circle(7 mm) - circle(3.2 mm), 8 mm)
+    |> pattern_linear(2, mount_pitch, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, mount_pitch, 0 mm)
+    |> translate(-mount_pitch / 2, -mount_pitch / 2, 4 mm)
+}
+
+board "flight-controller.kicad_pcb" as fc, at: (0, 0, 12 mm), heat: 10 W
+
+# Separate the printed bearing fit from the machined bridge bore.
+part yaw_sleeve {
+    process: print
+    material "PA66"
+    color "#d99244"
+    extrude(circle(27.90 mm), 8 mm)
+    race = bore(22.20 mm, at: (0 mm, 0 mm), depth: through)
+}
+
+assembly {
+    place yaw_sleeve at (49 mm, 0 mm, 4 mm)
+}
+
+# Sensor envelope leaves 1 mm clearance at each pitch cheek.
+part lidar {
+    material "PA66"
+    color "#283345"
+    box(20 mm, 28 mm, 18 mm) |> fillet(3 mm) |> translate(73 mm, 0 mm, 20 mm)
+}
+
+# Lock yaw for the pitch step test. The pivot passes through both cheek bores.
+joint yaw_lock = fixed(yaw_sleeve, gimbal.bridge, origin: (49 mm, 0 mm, 4 mm))
+joint pitch = revolute(gimbal.bridge, lidar, axis: y, origin: (73 mm, 0 mm, 29 mm), range: -20 deg..20 deg)
+
+route wire "batt_bus" from batt_in.positive_pin.top to fc.vin, gauge: 14 AWG, min_bend: 14 mm, color: "#e03131"
+route wire "lidar_bus" from fc.jst to lidar.left, gauge: 24 AWG, min_bend: 6 mm, color: "#1971c2"
+
+mold {
+    pull: +Z, min_draft: 1.5 deg, polymer: "PA66",
+    steel: "P20", cavities: 1, gate: (-60.12, 0, -24.5)
+}
+circuit {
+    battery: "6S 2200mAh", bus_v: 22.2 V,
+    max_current: 15 A, mosfet_rds: 8 mOhm
+}
+controller {
+    mode: pid, kp: 0.001, ki: 0.0001, kd: 0.00005, dt: 1 ms, duration: 2 s
+}
+optics "front_lidar" {
+    kind: lidar, origin: (84, 0, 29), dir: (1, 0, 0),
+    fov_h: 70 deg, fov_v: 40 deg
+}
+rf "elrs_24g" {
+    freq_ghz: 2.4, origin: (-38, 0, 40), keepout: 12 mm
+}
+factory {
+    quantities: [1, 10, 100, 1000, 10000], region: "EU", provider: "offline"
+}
+
+must watertight(pod_shell, core_frame)
+must fit(yaw_bearing in yaw_sleeve.race, gap: 0.04..0.14 mm)
+must wall >= 1.6 mm
+must keep creepage above 3.0 mm
+must draft >= 1.5 deg
+must keep ampacity
+must clear fov "front_lidar"
+must clear rf "elrs_24g"
+must unit_cost <= 180 EUR at 100

@@ -6,10 +6,13 @@ pub(crate) mod agent;
 mod calibrate;
 mod fab;
 mod inspect;
+pub(crate) mod lab_sim_v4;
 pub(crate) mod output;
+pub(crate) mod physics_factory_v4;
 mod print_ops;
 mod render;
-mod schema;
+pub(crate) mod schema;
+pub(crate) mod tooling_v4;
 mod verify;
 
 pub use render::{SnapOpts, snap_state_to_png_bytes, snap_to_png_bytes};
@@ -79,13 +82,29 @@ FABRICATE & EXPORT:
   parts urdf <file>         Export URDF robotics package with exact link inertials & joints
   parts guide|bom|bundle|dispatch|packs <file>
 
+TOOLING, LAB & FACTORY:
+  parts mold <file>         Core, cavity, cooling and fill (#DRAFT!)
+  parts cam5x <file>        Swarf or flowline RTCP toolpaths and holder checks
+  parts lathe <file>        Turning cycles and metric threads
+  parts scan-diff <file> <scan|--synthetic>   ICP and GD&T (#METROLOGY!)
+  parts lab <file> --caliper <csv|text>       Compare readings with nominal dimensions
+  parts test <suite.parttest>                 Hardware matrix and JUnit XML
+  parts circuit <file>      Battery, harness and motor power (#AMPACITY!)
+  parts sim <file>          Closed-loop dynamics, fatigue, ZMP, MJCF/USD/SDF
+  parts aero <file>         Rotor loads, flutter and acoustics
+  parts optics <file>       Field of view and light pipe (#FOV_CLIP!)
+  parts rf <file>           Antenna keepout (#RF_BLOCKED!)
+  parts factory <file>      Batch economics, manual and factory manifest
+  parts pr-pack <file>      Interactive 3D review against --base <file|HEAD>
+  render/snap overlays      --metrology-sim | --mold-fill | --optics-rf
+
 AGENT & STUDIO:
   parts [file] [--theme ..] Launch the calm Omarchy-native 3D Review Studio
-  parts schema [cmd]        Offline self-describing CLI & 17-code physical diagnostic catalog
+  parts schema [cmd]        Offline self-describing CLI & 22-code physical diagnostic catalog
   parts render <file>       Headless wgpu PNG (--views quad --changes --dfm --fea --thermal --cam-sim)
   parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build)
   parts skill --install     Install or inspect the <2,000-token coding-agent SKILL.md (--tokens|--print)
-  parts mcp                 Run the 18-tool stdio JSON-RPC 2.0 MCP server
+  parts mcp                 Run the 24-tool stdio JSON-RPC 2.0 MCP server
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
@@ -95,6 +114,7 @@ BUILT-IN MODELS (usable as <file>):
   geared-latch           Geared Compliant Latch
   servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
   actuator-pod           Forced-Air Robotic Actuator Pod (v2.0 Multi-Physics)
+  quad-drone-pod         Quad Drone Pod v4
   rover-actuator         Rover Joint Actuator v3 (v3.0 CAM + KiCad PCB + Harness + TPMS)
 ";
 
@@ -153,6 +173,7 @@ pub fn run_cli_with_args(tail: &[String]) -> i32 {
         "snap" => render::cmd_snap(&tail[1..]),
         "skill" => crate::skill::run_skill_command(&tail[1..]),
         "mcp" => crate::mcp::serve_stdio(),
+        verb if schema::v4_command(verb).is_some() => cmd_v4(verb, &tail[1..]),
         _ => render::cmd_desktop(tail),
     }
 }
@@ -190,6 +211,9 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
             Some("samples/servo-bracket.parts")
         }
         "actuator-pod" | "actuator-pod.parts" | "pod" => Some("samples/actuator-pod.parts"),
+        "quad-drone-pod" | "quad-drone-pod.parts" => {
+            Some("samples/quad-drone-pod/quad-drone-pod.parts")
+        }
         "rover-actuator" | "rover-actuator.parts" | "rover" => {
             Some("samples/rover-actuator/rover-actuator.parts")
         }
@@ -287,6 +311,11 @@ pub(crate) fn load_model_for_cli_at(
             let d = parts_lang::parse_parts(parts_lang::sample_actuator_pod_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if matches!(lower.as_str(), "quad-drone-pod" | "quad-drone-pod.parts") {
+        let path =
+            resolve_model_disk_path(file).ok_or("Quad Drone Pod v4 sample is unavailable")?;
+        let (doc, sidecar, _) = load_doc_from_path(&path)?;
+        (doc, sidecar)
     } else if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
         let p = resolve_model_disk_path("rover-actuator")
             .unwrap_or_else(|| PathBuf::from("samples/rover-actuator/rover-actuator.parts"));
@@ -347,6 +376,10 @@ pub(crate) fn load_model_for_cli_at(
 }
 
 pub(crate) fn load_git_head_mesh(path: &Path) -> Result<(String, SceneMesh), String> {
+    load_git_head_model(path).map(|(label, _, mesh)| (label, mesh))
+}
+
+fn load_git_head_model(path: &Path) -> Result<(String, Option<PartDoc>, SceneMesh), String> {
     let abs_path = std::fs::canonicalize(path)
         .map_err(|e| format!("failed to resolve {}: {e}", path.display()))?;
     let dir = abs_path
@@ -409,7 +442,7 @@ pub(crate) fn load_git_head_mesh(path: &Path) -> Result<(String, SceneMesh), Str
         let res = parts_geom::load_external_cad(&tmp);
         let _ = std::fs::remove_file(&tmp);
         let mesh = res?;
-        return Ok((spec, mesh));
+        return Ok((spec, None, mesh));
     }
 
     let src = String::from_utf8(show_out.stdout)
@@ -432,7 +465,7 @@ pub(crate) fn load_git_head_mesh(path: &Path) -> Result<(String, SceneMesh), Str
         ModelKind::External(p) => parts_geom::load_external_cad(p)?,
         _ => parts_lang::build_scene_for_doc(&doc, &BTreeMap::new(), 0.0)?,
     };
-    Ok((spec, mesh))
+    Ok((spec, Some(doc), mesh))
 }
 
 pub(super) fn parse_param_kv(raw: &str) -> Result<(String, f32), String> {
@@ -716,4 +749,164 @@ pub(crate) fn caliper_measurement_json(m: &CaliperMeasurement) -> serde_json::Va
         "summary": m.summary,
         "agent_snippet": m.agent_snippet,
     })
+}
+
+use serde_json::Value;
+
+#[derive(Default)]
+pub(crate) struct V4Args {
+    file: String,
+    scan: Option<String>,
+    options: BTreeMap<String, String>,
+}
+
+impl V4Args {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.options.get(key).map(String::as_str)
+    }
+    fn number(&self, key: &str, default: f64) -> Result<f64, String> {
+        let value = match self.get(key) {
+            None => default,
+            Some(v) => v.parse().map_err(|_| format!("invalid {key}: {v}"))?,
+        };
+        if !value.is_finite() || value < 0. || value > f32::MAX as f64 {
+            return Err(format!("{key} must be finite and non-negative"));
+        }
+        Ok(value)
+    }
+    fn write(&self, key: &str, text: &str) -> Result<(), String> {
+        if let Some(path) = self.get(key) {
+            write_output_file(Path::new(path), text.as_bytes())?;
+        }
+        Ok(())
+    }
+    fn parse(spec: &schema::V4Command, args: &[String]) -> Result<Self, String> {
+        let mut parsed = Self::default();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--json" {
+                continue;
+            }
+            if !arg.starts_with('-') {
+                if parsed.file.is_empty() {
+                    parsed.file = arg.clone();
+                } else if spec.name == "scan-diff" && parsed.scan.is_none() {
+                    parsed.scan = Some(arg.clone());
+                } else {
+                    return Err(format!("unexpected argument {arg}"));
+                }
+                continue;
+            }
+            let (flag, inline) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+            let flag = if flag == "-o" { "--out" } else { flag };
+            if !spec.flags.iter().any(|(f, _)| *f == flag) {
+                return Err(format!("unknown option {flag}"));
+            }
+            let value = if flag == "--synthetic" {
+                if inline.is_some() {
+                    return Err("--synthetic takes no value".into());
+                }
+                "true"
+            } else {
+                inline
+                    .or_else(|| iter.next().map(String::as_str))
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| format!("{flag} requires a value"))?
+            };
+            if parsed.options.insert(flag.into(), value.into()).is_some() {
+                return Err(format!("duplicate {flag}"));
+            }
+        }
+        if parsed.file.is_empty() {
+            return Err("missing file".into());
+        }
+        if spec.name == "scan-diff" && parsed.scan.is_some() == parsed.get("--synthetic").is_some()
+        {
+            return Err("provide either a scan file or --synthetic".into());
+        }
+        if spec.name == "lab" && parsed.get("--caliper").is_none() {
+            return Err("missing --caliper".into());
+        }
+        Ok(parsed)
+    }
+}
+
+pub(crate) struct V4Output {
+    data: Value,
+    text: String,
+    failed: bool,
+}
+impl V4Output {
+    fn new(data: Value, text: String, failed: bool) -> Self {
+        Self { data, text, failed }
+    }
+    fn payload(mut self, file: &str) -> Value {
+        self.data["file"] = file.into();
+        self.data["exit_code"] = i32::from(self.failed).into();
+        self.data["ok"] = (!self.failed).into();
+        self.data
+    }
+}
+type V4Result = Result<V4Output, String>;
+
+fn declarations(doc: &PartDoc) -> Result<parts_lang::V4Declarations, String> {
+    let d = parts_lang::parse_v4_declarations(&doc.source);
+    if d.errors.is_empty() {
+        Ok(d)
+    } else {
+        Err(d.errors.join("\n"))
+    }
+}
+
+fn run_v4(verb: &str, args: &V4Args) -> V4Result {
+    if verb == "test" {
+        return lab_sim_v4::test(args);
+    }
+    let (doc, mesh, view) = load_model_for_cli(&args.file, &BTreeMap::new())?;
+    match verb {
+        "mold" => tooling_v4::mold(args, &doc, &mesh),
+        "cam5x" => tooling_v4::cam5x(args, &mesh),
+        "lathe" => tooling_v4::lathe(args, &mesh),
+        "scan-diff" => lab_sim_v4::scan(args, &mesh),
+        "lab" => lab_sim_v4::lab(args, &doc, &mesh),
+        "circuit" => lab_sim_v4::circuit(args, &doc, &mesh),
+        "sim" => lab_sim_v4::sim(args, &doc, &mesh),
+        "aero" => physics_factory_v4::aero(args, &mesh),
+        "optics" => physics_factory_v4::optics(args, &doc, &mesh),
+        "rf" => physics_factory_v4::rf(args, &doc, &mesh),
+        "factory" => physics_factory_v4::factory(args, &doc, &mesh),
+        "pr-pack" => physics_factory_v4::pr_pack(args, &doc, mesh, view),
+        _ => Err(format!("unknown command {verb}")),
+    }
+}
+fn cmd_v4(verb: &str, args: &[String]) -> i32 {
+    let json = output::has_json_flag(args);
+    let spec = schema::v4_command(verb).unwrap();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        outln!("{}", spec.usage);
+        return 0;
+    }
+    let args = match V4Args::parse(spec, args) {
+        Ok(args) => args,
+        Err(e) => return output::emit_usage_error(json, &e, Some(spec.usage)),
+    };
+    match run_v4(verb, &args) {
+        Ok(result) => {
+            let code = i32::from(result.failed);
+            if json {
+                output::emit_json(&result.payload(&args.file)).max(code)
+            } else {
+                outln!("{}", result.text);
+                code
+            }
+        }
+        Err(e) => output::emit_load_error(json, &args.file, &e),
+    }
+}
+
+pub(crate) fn v4_payload(spec: &schema::V4Command, tail: &[String]) -> Result<Value, String> {
+    let args = V4Args::parse(spec, tail)?;
+    Ok(run_v4(spec.name, &args)?.payload(&args.file))
 }

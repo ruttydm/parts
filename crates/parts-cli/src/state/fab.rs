@@ -922,3 +922,67 @@ pub fn export_mesh_to_path(mesh: &SceneMesh, fmt: &str, out_path: &Path) -> Resu
         )),
     }
 }
+
+pub(super) fn mold_preview(doc: &PartDoc, mesh: &SceneMesh) -> Result<super::V4Preview, String> {
+    let mold = crate::cli::tooling_v4::mold_preview(doc, mesh)?;
+    let fill = &mold.fill;
+    let samples = fill
+        .positions
+        .iter()
+        .zip(&fill.arrival_s)
+        .map(|(p, t)| (p.to_array(), t / fill.fill_time_s.max(f32::EPSILON)))
+        .collect();
+    let groups = BTreeMap::from([(mold.parting.part_id, samples)]);
+    Ok(super::V4Preview {
+        values: super::sim::project(mesh, groups, false),
+        mold: Some(mold),
+        ..Default::default()
+    })
+}
+
+impl AppState {
+    pub fn run_v4_mold_preview(&mut self) {
+        self.set_render_mode(RenderMode::MoldFill);
+    }
+    pub fn v4_factory_report(&self) -> Option<&parts_lang::AssemblyFactoryReport> {
+        let r = self.factory_cache.get_or_init(|| {
+            parts_lang::compile_factory_economics(&self.doc, &self.mesh, &[], None)
+        });
+        (!r.batch_curve.is_empty()).then_some(r)
+    }
+
+    pub fn export_assembly_html(&mut self) -> Result<PathBuf, String> {
+        let html = parts_lang::generate_interactive_assembly_manual_html(&self.doc, &self.mesh);
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-assembly.html", self.export_stem()));
+        std::fs::write(&out_path, html)
+            .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+        self.status_toast = Some(format!("Exported {}", out_path.display()));
+        Ok(out_path)
+    }
+
+    /// What `parts pr-pack` writes: the file on disk against its last commit. Previewed values
+    /// are not part of it.
+    pub fn export_pr_bundle(&mut self) -> Result<PathBuf, String> {
+        let source = self
+            .doc
+            .source_path
+            .clone()
+            .ok_or("this model has no file to compare")?;
+        let spec = crate::cli::schema::v4_command("pr-pack").ok_or("pr-pack is unavailable")?;
+        let out_dir = PathBuf::from("exports");
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("failed to create exports directory: {e}"))?;
+        let out_path = out_dir.join(format!("{}-pr.html", self.export_stem()));
+        let tail = [
+            source.display().to_string(),
+            "--out".to_string(),
+            out_path.display().to_string(),
+        ];
+        crate::cli::v4_payload(spec, &tail)?;
+        self.status_toast = Some(format!("Exported {}", out_path.display()));
+        Ok(out_path)
+    }
+}

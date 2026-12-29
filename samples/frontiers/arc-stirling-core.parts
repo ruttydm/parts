@@ -1,0 +1,144 @@
+parts 4
+part "Corona | Free-piston Stirling demonstrator"
+material = "6061-T6 Aluminum"
+
+# The regenerator encircles the piston. A light pipe shows output at the cold end.
+param fin_count = 14 fins in 10..14 step 1 "Heat rejection sectors"
+param fin_height = 22 mm in 18..22 step 1 "Fin height"
+
+part cold_plate {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    extrude(circle(173 mm) - circle(44 mm), 6 mm)
+    |> translate(0 mm, 0 mm, -12 mm)
+}
+
+part fin {
+    material "7075-T6 Aluminum"
+    color "#becbd4"
+    box(4 mm, 40 mm, fin_height)
+    |> pattern_radial(fin_count, 65 mm)
+    |> translate(0 mm, 0 mm, -6 mm)
+}
+
+part split_fin {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(2 mm, 36 mm, 19 mm)
+    |> pattern_radial(14, 68 mm)
+    |> rotate(0 deg, 0 deg, 12.857 deg)
+    |> translate(0 mm, 0 mm, -6 mm)
+}
+
+part return_rail {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(175 mm) - circle(160 mm), 4 mm)
+    |> translate(0 mm, 0 mm, 16 mm)
+}
+
+part coil_former {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(92 mm) - circle(64 mm), 43 mm)
+    |> translate(0 mm, 0 mm, -6 mm)
+}
+
+part inductor {
+    material "Copper"
+    color "#d97736"
+    torus(109 mm, 9 mm)
+    |> pattern_linear(3, 0 mm, 0 mm, 10 mm)
+    |> translate(0 mm, 0 mm, 21 mm)
+}
+
+part outer_turn {
+    material "Copper"
+    color "#ffad52"
+    torus(132 mm, 10 mm)
+    |> pattern_linear(2, 0 mm, 0 mm, 11 mm)
+    |> translate(0 mm, 0 mm, 22 mm)
+}
+
+part coil_clamps {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(10 mm, 45 mm, 5 mm) |> fillet(2 mm)
+    |> pattern_radial(8, 63 mm)
+    |> translate(0 mm, 0 mm, 46 mm)
+}
+
+part tie_rods {
+    material "Stainless steel"
+    color "#becbd4"
+    cylinder(6 mm, 31 mm)
+    |> pattern_radial(8, 82 mm)
+    |> translate(0 mm, 0 mm, 20 mm)
+}
+
+part nuts {
+    material "Stainless steel"
+    color "#283748"
+    cylinder(7 mm, 3 mm)
+    |> pattern_radial(8, 82 mm)
+    |> translate(0 mm, 0 mm, 51 mm)
+}
+
+part diffuser {
+    material "PMMA"
+    color "#29e6ff"
+    extrude(circle(156 mm) - circle(142 mm), 13 mm)
+    |> translate(0 mm, 0 mm, 30 mm)
+}
+
+part diode {
+    material "PA12-CF"
+    color "#29e6ff"
+    box(4 mm, 5 mm, 3 mm)
+    |> pattern_radial(32, 74.5 mm)
+    |> translate(0 mm, 0 mm, 27 mm)
+}
+
+part displacer {
+    material "Stainless steel"
+    color "#becbd4"
+    revolve([(0 mm, -32 mm), (14 mm, -32 mm), (14 mm, -28 mm), (20 mm, -28 mm), (20 mm, 55 mm), (16 mm, 59 mm), (16 mm, 72 mm), (11 mm, 77 mm), (0 mm, 77 mm)], 360 deg)
+}
+
+part spring {
+    material "Copper"
+    color "#efa645"
+    sweep_helix(radius: 26 mm, pitch: 9 mm, turns: 8, wire_d: 4 mm, segments_per_turn: 36)
+    |> translate(0 mm, 0 mm, -4 mm)
+}
+
+part seat {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    extrude(circle(62 mm) - circle(32 mm), 4 mm)
+    |> translate(0 mm, 0 mm, 69 mm)
+}
+
+part hot_head {
+    material "Copper"
+    color "#d97736"
+    cone(45 mm, 31 mm, 9 mm)
+    |> translate(0 mm, 0 mm, 77 mm)
+}
+
+part pilot {
+    material "PA12-CF"
+    color "#eb354e"
+    cylinder(21 mm, 3 mm)
+    |> translate(0 mm, 0 mm, 86 mm)
+}
+
+heat 10 W on cold_plate.top
+optics "diffuser" { kind: led_light_pipe, origin: (69, 28, 31), dir: (0, 0, 1), fov_h: 56 deg, fov_v: 56 deg }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(displacer, diffuser, cold_plate)
+must keep cold_plate.top below 75 C
+must clear fov "diffuser"

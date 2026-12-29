@@ -1,0 +1,111 @@
+parts 4
+part "Hadal | 4000 m survey pod"
+material = "Ti-6Al-4V Titanium"
+
+# Section of a 10 mm Ti shell, opened at the polar optical port. Depth is a design target.
+# The optical screen traces air and PMMA only. The pressure differential is outside its scope.
+
+part hull {
+    process: cnc
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    revolve([(0 mm, -90 mm), (15.628 mm, -88.633 mm), (30.782 mm, -84.572 mm), (45 mm, -77.942 mm), (57.851 mm, -68.944 mm), (68.944 mm, -57.851 mm), (77.942 mm, -45 mm), (84.572 mm, -30.782 mm), (88.633 mm, -15.628 mm), (90 mm, 0 mm), (88.633 mm, 15.628 mm), (84.572 mm, 30.782 mm), (77.942 mm, 45 mm), (68.944 mm, 57.851 mm), (57.851 mm, 68.944 mm), (45 mm, 77.942 mm), (38.036 mm, 81.568 mm), (37.558 mm, 70.636 mm), (45.886 mm, 65.532 mm), (51.423 mm, 61.284 mm), (61.284 mm, 51.423 mm), (69.282 mm, 40 mm), (75.175 mm, 27.362 mm), (78.785 mm, 13.892 mm), (80 mm, 0 mm), (78.785 mm, -13.892 mm), (75.175 mm, -27.362 mm), (69.282 mm, -40 mm), (61.284 mm, -51.423 mm), (51.423 mm, -61.284 mm), (40 mm, -69.282 mm), (27.362 mm, -75.175 mm), (13.892 mm, -78.785 mm), (0 mm, -80 mm)], 360 deg)
+}
+
+part collar {
+    process: cnc
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    revolve([(34 mm, 78 mm), (46 mm, 78 mm), (46 mm, 85 mm), (43 mm, 85 mm), (43 mm, 87 mm), (46 mm, 87 mm), (46 mm, 91 mm), (43 mm, 91 mm), (43 mm, 93 mm), (46 mm, 93 mm), (46 mm, 97 mm), (34 mm, 97 mm)], 360 deg)
+}
+
+part seals {
+    material "TPU"
+    color "#283748"
+    torus(89 mm, 2 mm)
+    |> pattern_linear(2, 0 mm, 0 mm, 6 mm)
+    |> translate(0 mm, 0 mm, 86 mm)
+}
+
+part window {
+    material "PMMA"
+    color "#29e6ff"
+    revolve([(34 mm, 97 mm), (33.483 mm, 102.904 mm), (31.95 mm, 108.629 mm), (29.445 mm, 114 mm), (26.046 mm, 118.855 mm), (21.855 mm, 123.046 mm), (17 mm, 126.445 mm), (11.629 mm, 128.95 mm), (5.904 mm, 130.483 mm), (0 mm, 131 mm), (0 mm, 126 mm), (5.036 mm, 125.559 mm), (9.919 mm, 124.251 mm), (14.5 mm, 122.115 mm), (18.641 mm, 119.215 mm), (22.215 mm, 115.641 mm), (25.115 mm, 111.5 mm), (27.251 mm, 106.919 mm), (28.559 mm, 102.036 mm), (29 mm, 97 mm)], 360 deg)
+}
+
+part viewport_studs {
+    material "Stainless steel"
+    color "#283748"
+    cylinder(5 mm, 3 mm)
+    |> pattern_radial(12, 40 mm)
+    |> translate(0 mm, 0 mm, 97 mm)
+}
+
+part crash_rails {
+    material "Ti-6Al-4V Titanium"
+    color "#eab308"
+    cylinder(7 mm, 164 mm)
+    |> pattern_radial(8, 103 mm)
+    |> translate(0 mm, 0 mm, -82 mm)
+}
+
+part hoops {
+    material "Ti-6Al-4V Titanium"
+    color "#efa445"
+    torus(206 mm, 9 mm)
+    |> pattern_linear(3, 0 mm, 0 mm, 82 mm)
+    |> translate(0 mm, 0 mm, -82 mm)
+}
+
+part mounts {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    box(11 mm, 17 mm, 9 mm) |> fillet(2 mm)
+    |> pattern_radial(8, 96 mm)
+    |> translate(0 mm, 0 mm, -4.5 mm)
+}
+
+part shroud {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    extrude(circle(106 mm) - circle(94 mm), 41 mm)
+    |> translate(0 mm, 0 mm, -128 mm)
+}
+
+part coupler {
+    material "Stainless steel"
+    color "#becbd4"
+    cylinder(36 mm, 30 mm)
+    |> translate(0 mm, 0 mm, -120 mm)
+}
+
+part propeller {
+    material "7075-T6 Aluminum"
+    color "#eb354e"
+    box(11 mm, 28 mm, 3 mm) |> fillet(1 mm)
+    |> rotate(0 deg, 24 deg, 0 deg)
+    |> pattern_radial(5, 31 mm)
+    |> translate(0 mm, 0 mm, -112 mm)
+}
+
+part coupling_magnets {
+    material "Stainless steel"
+    color "#d97736"
+    cylinder(6 mm, 4 mm)
+    |> pattern_radial(6, 12 mm)
+    |> translate(0 mm, 0 mm, -124 mm)
+}
+
+part ballast {
+    material "Stainless steel"
+    color "#8293a5"
+    sphere(30 mm)
+    |> translate(0 mm, 0 mm, -57 mm)
+}
+
+optics "panorama" { kind: camera, origin: (0, 0, 97), dir: (0, 0, 1), fov_h: 100 deg, fov_v: 100 deg }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(hull, collar, window)
+must clear fov "panorama"

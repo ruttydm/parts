@@ -8,18 +8,14 @@ use std::sync::{Mutex, OnceLock};
 use parts_geom::SceneMesh;
 use rune::render::{Gpu, Offscreen};
 
-use crate::caliper::{CaliperMeasurement, CaliperOverlayLine};
+use crate::caliper::CaliperMeasurement;
 use crate::geometry::{
-    CALIPER_VERTEX_FLOATS, CALIPER_VERTEX_STRIDE, GridUploadKey, LINE_VERTEX_FLOATS,
-    LINE_VERTEX_STRIDE, MeshUploadKey, SOLID_VERTEX_STRIDE, TRIAD_VERTEX_FLOATS,
-    TRIAD_VERTEX_STRIDE, UniformParams, build_caliper_overlay_geometry,
-    build_cam_toolpath_overlay_geometry, build_ground_grid, build_triad_geometry,
-    compute_section_plane, effective_bounds, grid_extent_for_bounds, is_light_bg,
-    pack_cam_stock_geometry, pack_scene_geometry, pack_uniforms,
+    CALIPER_VERTEX_FLOATS, GridUploadKey, LINE_VERTEX_FLOATS, MeshUploadKey, TRIAD_VERTEX_FLOATS,
+    UniformParams, analysis_overlay, build_cam_toolpath_overlay_geometry, build_ground_grid,
+    build_triad_geometry, compute_section_plane, effective_bounds, grid_extent_for_bounds,
+    is_light_bg, pack_cam_stock_geometry, pack_scene_geometry, pack_uniforms,
 };
-use crate::shaders::{
-    BG_WGSL, CALIPER_OVERLAY_WGSL, LINE_WGSL, PAINT_WGSL, SOLID_WGSL, TRIAD_WGSL,
-};
+use crate::shaders::{PAINT_WGSL, scene_pipelines};
 use crate::{CamPreviewOverlay, HeadlessRenderOpts, OrbitCamera, RenderMode, ViewPreset};
 
 /// Offscreen supersampled color (`Rgba8Unorm`) + depth (`Depth32Float`) targets.
@@ -56,6 +52,8 @@ pub struct DrawParams<'a> {
     pub caliper: Option<&'a CaliperMeasurement>,
     pub cam_preview: Option<&'a CamPreviewOverlay>,
     pub cam_preview_rev: u64,
+    pub rays: &'a [crate::RaySegment],
+    pub clearance_cone: Option<crate::ClearanceCone>,
 }
 
 /// All pipelines, buffers, and resizable offscreen targets bound to one `rune_gpu::Device`.
@@ -100,15 +98,12 @@ pub struct CadGpuEngine {
 impl CadGpuEngine {
     /// Synchronously builds all CAD pipelines and initial buffers on `device`.
     pub fn new(device: &rune_gpu::Device, cache: Option<&rune_gpu::PipelineCache>) -> Self {
+        use rune_gpu::TextureFormat;
         use rune_gpu::{
             BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
-            BindingType, BlendState, BufferBindingType, BufferDescriptor, BufferUsages,
-            ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState,
-            FilterMode, FragmentState, FrontFace, PipelineLayoutDescriptor, PrimitiveState,
-            PrimitiveTopology, RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor,
-            ShaderModuleDescriptor, ShaderSource, ShaderStages, StencilState, TextureFormat,
-            TextureSampleType, TextureViewDimension, VertexAttribute, VertexBufferLayout,
-            VertexFormat, VertexState, VertexStepMode,
+            BindingType, BufferBindingType, BufferDescriptor, BufferUsages, FilterMode,
+            SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource,
+            ShaderStages, TextureSampleType, TextureViewDimension,
         };
 
         rune::gpu::register_wgsl_compiler();
@@ -143,313 +138,13 @@ impl CadGpuEngine {
             }],
         });
 
-        // Pass 0: Studio backdrop gradient (depth test Always, depth write disabled).
-        let bg_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("parts_bg_wgsl"),
-            source: ShaderSource::Wgsl(BG_WGSL.into()),
-        });
-        let bg_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("parts_bg_layout"),
-            bind_group_layouts: &[],
-            immediate_size: 16,
-        });
-        let bg_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("parts_bg_pipeline"),
-            layout: Some(&bg_layout),
-            vertex: VertexState {
-                module: &bg_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(FragmentState {
-                module: &bg_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(TextureFormat::Rgba8Unorm.into())],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: StencilState::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache,
-        });
-
-        // Shared layout for solid + line 3D passes.
-        let scene_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("parts_scene_layout"),
-            bind_group_layouts: &[Some(&uniform_bgl)],
-            immediate_size: 0,
-        });
-
-        // Pass 1: Depth-buffered studio solid CAD shader (`cull_mode: None` for clean section cuts).
-        let solid_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("parts_solid_wgsl"),
-            source: ShaderSource::Wgsl(SOLID_WGSL.into()),
-        });
-        let solid_attrs = [
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 24,
-                shader_location: 2,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x4,
-                offset: 36,
-                shader_location: 3,
-            },
-        ];
-        let solid_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("parts_solid_pipeline"),
-            layout: Some(&scene_layout),
-            vertex: VertexState {
-                module: &solid_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VertexBufferLayout {
-                    array_stride: SOLID_VERTEX_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &solid_attrs,
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &solid_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(TextureFormat::Rgba8Unorm.into())],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: StencilState::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache,
-        });
-
-        // Pass 2: Crisp 3D feature edges + Z=0 ground grid (`LineList`, depth test LessEqual, no write).
-        let line_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("parts_line_wgsl"),
-            source: ShaderSource::Wgsl(LINE_WGSL.into()),
-        });
-        let line_attrs = [
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x4,
-                offset: 12,
-                shader_location: 1,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x2,
-                offset: 28,
-                shader_location: 2,
-            },
-        ];
-        let line_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("parts_line_pipeline"),
-            layout: Some(&scene_layout),
-            vertex: VertexState {
-                module: &line_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VertexBufferLayout {
-                    array_stride: LINE_VERTEX_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &line_attrs,
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &line_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba8Unorm,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: StencilState::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache,
-        });
-
-        // Pass 2a: Always-on-top 3D digital caliper dimension overlay (`CompareFunction::Always`).
-        let caliper_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("parts_caliper_wgsl"),
-            source: ShaderSource::Wgsl(CALIPER_OVERLAY_WGSL.into()),
-        });
-        let caliper_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("parts_caliper_layout"),
-            bind_group_layouts: &[Some(&uniform_bgl)],
-            immediate_size: 16,
-        });
-        let caliper_attrs = [
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x4,
-                offset: 24,
-                shader_location: 2,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x2,
-                offset: 40,
-                shader_location: 3,
-            },
-        ];
-        let caliper_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("parts_caliper_pipeline"),
-            layout: Some(&caliper_layout),
-            vertex: VertexState {
-                module: &caliper_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VertexBufferLayout {
-                    array_stride: CALIPER_VERTEX_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &caliper_attrs,
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &caliper_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba8Unorm,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: StencilState::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache,
-        });
-
-        // Pass 2b: Screen-corner NDC XYZ orientation triad (`TriangleList`, alpha-blended).
-        let triad_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("parts_triad_wgsl"),
-            source: ShaderSource::Wgsl(TRIAD_WGSL.into()),
-        });
-        let triad_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("parts_triad_layout"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-        let triad_attrs = [
-            VertexAttribute {
-                format: VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float32x4,
-                offset: 8,
-                shader_location: 1,
-            },
-        ];
-        let triad_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("parts_triad_pipeline"),
-            layout: Some(&triad_layout),
-            vertex: VertexState {
-                module: &triad_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(VertexBufferLayout {
-                    array_stride: TRIAD_VERTEX_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &triad_attrs,
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &triad_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba8Unorm,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: StencilState::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache,
-        });
-
+        let [
+            bg_pipeline,
+            solid_pipeline,
+            line_pipeline,
+            caliper_pipeline,
+            triad_pipeline,
+        ] = scene_pipelines(device, cache, &uniform_bgl);
         // Pass 3: Zero-copy linear-filtered blit into Rune / headless target.
         let paint_module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("parts_paint_wgsl"),
@@ -705,7 +400,10 @@ impl CadGpuEngine {
                 .is_some_and(|p| !p.stock_indices.is_empty());
         let effective_mode = if (matches!(
             params.mode,
-            crate::RenderMode::Thermal | crate::RenderMode::FlowVelocity
+            RenderMode::Thermal
+                | RenderMode::FlowVelocity
+                | RenderMode::MetrologyDev
+                | RenderMode::MoldFill
         ) && params.stress_values.is_none())
             || (params.mode == RenderMode::CamStock && !cam_stock_active)
         {
@@ -857,9 +555,8 @@ impl CadGpuEngine {
             self.cam_toolpath_rev = 0;
         }
 
-        if let Some(m) = params.caliper {
-            let overlay = CaliperOverlayLine::from_measurement(m);
-            let caliper_f = build_caliper_overlay_geometry(&overlay);
+        {
+            let caliper_f = analysis_overlay(params);
             let caliper_bytes: &[u8] = bytemuck::cast_slice(&caliper_f);
             if !caliper_bytes.is_empty() {
                 ensure_buffer_cap(
@@ -872,8 +569,6 @@ impl CadGpuEngine {
                 write_buf(encoder, &self.caliper_vb, caliper_bytes);
             }
             self.caliper_vertex_count = (caliper_f.len() / CALIPER_VERTEX_FLOATS) as u32;
-        } else {
-            self.caliper_vertex_count = 0;
         }
 
         let triad_f =
@@ -1108,96 +803,15 @@ pub fn render_headless_rgba(
             }
         }
         let section_plane = compute_section_plane(&bounds, opts.section_axis, opts.section_frac);
+        if opts.mode == RenderMode::OpticsRf {
+            crate::geometry::include_clearance(&mut bounds, &opts.rays, opts.clearance_cone);
+        }
         let rev = ctx.next_rev;
         ctx.next_rev = ctx.next_rev.wrapping_add(1).max(1);
 
         let w = opts.width;
         let h = opts.height;
         let off = Offscreen::new(&ctx.gpu.device, w, h);
-
-        if !opts.quad {
-            let mut camera = OrbitCamera::from_bounds(&bounds);
-            camera.set_preset(opts.preset, &bounds);
-            let ss_w = w.saturating_mul(2).clamp(256, 1920);
-            let ss_h = h.saturating_mul(2).clamp(256, 1280);
-            let aspect = (w as f32 / h as f32).max(0.01);
-
-            let params = DrawParams {
-                mesh,
-                mesh_rev: rev,
-                camera,
-                aspect,
-                bg_color: opts.bg_color,
-                grid_color: opts.grid_color,
-                edge_color: opts.edge_color,
-                accent_color: opts.accent_color,
-                mode: opts.mode,
-                explode: opts.explode,
-                section_plane,
-                selected_face: opts.selected_face,
-                hovered_face: None,
-                hidden_parts: &opts.hidden_parts,
-                show_grid: true,
-                show_edges: true,
-                stress_values: if opts.mode.uses_scalar_field() {
-                    opts.stress_values.as_deref().map(Vec::as_slice)
-                } else {
-                    None
-                },
-                stress_rev: rev,
-                caliper: opts.caliper.as_ref(),
-                cam_preview: opts.cam_preview.as_deref(),
-                cam_preview_rev: rev,
-            };
-
-            let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());
-            let queue = &ctx.gpu.queue;
-            ctx.engine.encode_scene(
-                &ctx.gpu.device,
-                &mut encoder,
-                ss_w,
-                ss_h,
-                &params,
-                |_enc, buf, data| queue.write_buffer(buf, 0, data),
-            );
-
-            {
-                let mut blit_pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
-                    label: Some("parts_headless_blit"),
-                    color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
-                        view: &off.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: rune_gpu::Operations {
-                            load: rune_gpu::LoadOp::Clear(rune_gpu::Color {
-                                r: opts.bg_color[0] as f64,
-                                g: opts.bg_color[1] as f64,
-                                b: opts.bg_color[2] as f64,
-                                a: 1.0,
-                            }),
-                            store: rune_gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                ctx.engine.blit_into_pass(
-                    &ctx.gpu.device,
-                    &mut blit_pass,
-                    off.format(),
-                    [0.0, 0.0, w as f32, h as f32],
-                    [w as f32, h as f32],
-                    true,
-                );
-            }
-
-            off.copy(&mut encoder);
-            ctx.gpu.queue.submit([encoder.finish()]);
-            let rgba = off.read(&ctx.gpu.device);
-            return Ok((w, h, rgba));
-        }
 
         // 2x2 Quad Engineering Sheet: Iso (TL), Front (TR), Right (BL), Top (BR) with 2 px dividers.
         let div = if w >= 64 && h >= 64 { 2 } else { 0 };
@@ -1223,21 +837,28 @@ pub fn render_headless_rgba(
             }
         };
 
-        let quadrants = [
-            (ViewPreset::Iso, [0, 0, left_w, top_h]),
-            (ViewPreset::Front, [left_w + div, 0, right_w, top_h]),
-            (ViewPreset::Right, [0, top_h + div, left_w, bot_h]),
-            (ViewPreset::Top, [left_w + div, top_h + div, right_w, bot_h]),
-        ];
-
-        for (qi, (preset, [qx, qy, qw, qh])) in quadrants.into_iter().enumerate() {
+        let quadrants = if !opts.quad {
+            vec![(opts.preset, [0, 0, w, h])]
+        } else {
+            vec![
+                (ViewPreset::Iso, [0, 0, left_w, top_h]),
+                (ViewPreset::Front, [left_w + div, 0, right_w, top_h]),
+                (ViewPreset::Right, [0, top_h + div, left_w, bot_h]),
+                (ViewPreset::Top, [left_w + div, top_h + div, right_w, bot_h]),
+            ]
+        };
+        for (qi, &(preset, [qx, qy, qw, qh])) in quadrants.iter().enumerate() {
             if qw == 0 || qh == 0 {
                 continue;
             }
             let mut camera = OrbitCamera::from_bounds(&bounds);
             camera.set_preset(preset, &bounds);
-            let ss_w = qw.saturating_mul(2).clamp(256, 1280);
-            let ss_h = qh.saturating_mul(2).clamp(256, 960);
+            let ss_w = qw
+                .saturating_mul(2)
+                .clamp(256, if opts.quad { 1280 } else { 1920 });
+            let ss_h = qh
+                .saturating_mul(2)
+                .clamp(256, if opts.quad { 960 } else { 1280 });
             let aspect = (qw as f32 / qh as f32).max(0.01);
 
             let params = DrawParams {
@@ -1266,6 +887,8 @@ pub fn render_headless_rgba(
                 caliper: opts.caliper.as_ref(),
                 cam_preview: opts.cam_preview.as_deref(),
                 cam_preview_rev: rev,
+                rays: &opts.rays,
+                clearance_cone: opts.clearance_cone,
             };
 
             let mut encoder = ctx.gpu.device.create_command_encoder(&Default::default());

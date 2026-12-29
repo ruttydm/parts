@@ -273,6 +273,18 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
                 opts.mode = RenderMode::FlowVelocity;
                 i += 1;
             }
+            "--metrology-sim" => {
+                opts.mode = RenderMode::MetrologyDev;
+                i += 1;
+            }
+            "--mold-fill" => {
+                opts.mode = RenderMode::MoldFill;
+                i += 1;
+            }
+            "--optics-rf" => {
+                opts.mode = RenderMode::OpticsRf;
+                i += 1;
+            }
             "--modal" => {
                 opts.mode = RenderMode::ModalMode;
                 i += 1;
@@ -489,6 +501,19 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
     };
 
     match opts.mode {
+        RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
+            match crate::state::V4Preview::compute(opts.mode, &doc, &mesh) {
+                Ok(p) => {
+                    opts.set_custom_vertex_scalars(&p.values);
+                    opts.set_ray_overlay(&p.rays);
+                    opts.set_clearance_cone(p.cone);
+                }
+                Err(e) => {
+                    errln!("error: {e}");
+                    return 2;
+                }
+            }
+        }
         RenderMode::FeaStress => {
             if toolpath_fea {
                 let bundle = multiphysics::run_toolpath_exact_fea(&doc, &mesh, fea_load_n);
@@ -649,6 +674,18 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
             }
             "--flow" | "--cfd" => {
                 opts.mode = RenderMode::FlowVelocity;
+                i += 1;
+            }
+            "--metrology-sim" => {
+                opts.mode = RenderMode::MetrologyDev;
+                i += 1;
+            }
+            "--mold-fill" => {
+                opts.mode = RenderMode::MoldFill;
+                i += 1;
+            }
+            "--optics-rf" => {
+                opts.mode = RenderMode::OpticsRf;
                 i += 1;
             }
             "--modal" => {
@@ -878,6 +915,9 @@ pub fn snap_to_png_bytes(opts: &SnapOpts) -> Result<Vec<u8>, String> {
         state.enter_cam_stock_preview(opts.cam_sim);
     } else {
         state.set_render_mode(opts.mode);
+        if let Some(e) = state.preview_error.take() {
+            return Err(e);
+        }
         if opts.mode == RenderMode::FeaStress || opts.tab == Tab::TryIt {
             state.refresh_fea();
         }

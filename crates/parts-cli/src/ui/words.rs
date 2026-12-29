@@ -58,6 +58,11 @@ fn check_name(code: DiagnosticCode) -> &'static str {
         DiagnosticCode::Gouge => "CAM gouge",
         DiagnosticCode::Clamp => "Vise clearance",
         DiagnosticCode::Chatter => "Chatter",
+        DiagnosticCode::Draft => "Mold draft",
+        DiagnosticCode::Metrology => "Metrology",
+        DiagnosticCode::Ampacity => "Ampacity",
+        DiagnosticCode::RfBlocked => "RF clearance",
+        DiagnosticCode::FovClip => "Field of view",
     }
 }
 

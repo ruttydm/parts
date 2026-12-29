@@ -1,0 +1,163 @@
+parts 4
+part "Keel | Truncated aerospike, injector upstand"
+material = "Copper"
+
+# +Z points downstream. Exposed return wraps show the paths inside the removed jacket.
+# Sweep diameters describe tube envelopes, not fluid bores. Bench heater at the injector.
+
+part injector {
+    process: cnc
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(142 mm) - circle(31 mm), 9 mm)
+    port_1 = bore(4.5 mm, at: (0 mm, 65 mm), depth: through)
+    port_2 = bore(4.5 mm, at: (-22.2313 mm, 61.08 mm), depth: through)
+    port_3 = bore(4.5 mm, at: (-41.7812 mm, 49.7929 mm), depth: through)
+    port_4 = bore(4.5 mm, at: (-56.2917 mm, 32.5 mm), depth: through)
+    port_5 = bore(4.5 mm, at: (-64.0125 mm, 11.2871 mm), depth: through)
+    port_6 = bore(4.5 mm, at: (-64.0125 mm, -11.2871 mm), depth: through)
+    port_7 = bore(4.5 mm, at: (-56.2917 mm, -32.5 mm), depth: through)
+    port_8 = bore(4.5 mm, at: (-41.7812 mm, -49.7929 mm), depth: through)
+    port_9 = bore(4.5 mm, at: (-22.2313 mm, -61.08 mm), depth: through)
+    port_10 = bore(4.5 mm, at: (0 mm, -65 mm), depth: through)
+    port_11 = bore(4.5 mm, at: (22.2313 mm, -61.08 mm), depth: through)
+    port_12 = bore(4.5 mm, at: (41.7812 mm, -49.7929 mm), depth: through)
+    port_13 = bore(4.5 mm, at: (56.2917 mm, -32.5 mm), depth: through)
+    port_14 = bore(4.5 mm, at: (64.0125 mm, -11.2871 mm), depth: through)
+    port_15 = bore(4.5 mm, at: (64.0125 mm, 11.2871 mm), depth: through)
+    port_16 = bore(4.5 mm, at: (56.2917 mm, 32.5 mm), depth: through)
+    port_17 = bore(4.5 mm, at: (41.7812 mm, 49.7929 mm), depth: through)
+    port_18 = bore(4.5 mm, at: (22.2313 mm, 61.08 mm), depth: through)
+}
+
+part fuel_plenum {
+    material "Copper"
+    color "#d97736"
+    extrude(circle(120 mm) - circle(34 mm), 10 mm)
+    |> translate(0 mm, 0 mm, -10 mm)
+}
+
+part feed_collar {
+    material "Stainless steel"
+    color "#becbd4"
+    revolve([(16 mm, -27 mm), (31 mm, -27 mm), (31 mm, -23 mm), (26 mm, -20 mm), (26 mm, -10 mm), (16 mm, -10 mm)], 360 deg)
+}
+
+part feed_ports {
+    material "Stainless steel"
+    color "#283748"
+    extrude(circle(18 mm) - circle(12 mm), 16 mm)
+    |> pattern_radial(6, 46 mm)
+    |> translate(0 mm, 0 mm, -26 mm)
+}
+
+part shanks {
+    material "Stainless steel"
+    color "#8293a5"
+    cylinder(4 mm, 9 mm)
+    |> pattern_radial(18, 65 mm)
+}
+
+part retainers {
+    material "Stainless steel"
+    color "#becbd4"
+    extrude(circle(8 mm) - circle(4 mm), 5 mm)
+    |> pattern_radial(18, 65 mm)
+    |> translate(0 mm, 0 mm, 9 mm)
+}
+
+part sockets {
+    material "PA12-CF"
+    color "#283748"
+    cylinder(4 mm, 0.5 mm)
+    |> pattern_radial(18, 65 mm)
+    |> translate(0 mm, 0 mm, 11 mm)
+}
+
+part liner {
+    material "Inconel 718"
+    color "#283748"
+    revolve([(48 mm, 9 mm), (51 mm, 9 mm), (51 mm, 51 mm), (55 mm, 58 mm), (58 mm, 61 mm), (56 mm, 64 mm), (50 mm, 60 mm), (45 mm, 52 mm), (45 mm, 17 mm)], 360 deg)
+}
+
+part lox_wrap {
+    material "Copper"
+    color "#f5a65f"
+    sweep_helix(radius: 54 mm, pitch: 10 mm, turns: 4, wire_d: 4 mm, segments_per_turn: 36)
+    |> translate(0 mm, 0 mm, 12 mm)
+}
+
+part rp1_wrap {
+    material "Copper"
+    color "#d97736"
+    sweep_helix(radius: 54 mm, pitch: 10 mm, turns: 4, wire_d: 4 mm, segments_per_turn: 36)
+    |> rotate(0 deg, 0 deg, 180 deg)
+    |> translate(0 mm, 0 mm, 12 mm)
+}
+
+part jacket_ribs {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    box(5 mm, 4 mm, 45 mm) |> fillet(1 mm)
+    |> pattern_radial(12, 58 mm)
+    |> translate(0 mm, 0 mm, 9 mm)
+}
+
+part collector {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(121 mm) - circle(108 mm), 5 mm)
+    |> translate(0 mm, 0 mm, 54 mm)
+}
+
+part lip {
+    material "Copper"
+    color "#d97736"
+    torus(114 mm, 4 mm)
+    |> translate(0 mm, 0 mm, 63 mm)
+}
+
+part spike {
+    material "Inconel 718"
+    color "#becbd4"
+    revolve([(16 mm, 9 mm), (39 mm, 9 mm), (39 mm, 49 mm), (42 mm, 59 mm), (36 mm, 70 mm), (28 mm, 89 mm), (21 mm, 110 mm), (15 mm, 136 mm), (13 mm, 151 mm), (9 mm, 151 mm), (11 mm, 135 mm), (17 mm, 109 mm), (24 mm, 87 mm), (32 mm, 67 mm), (37 mm, 58 mm), (34 mm, 49 mm), (34 mm, 15 mm), (16 mm, 15 mm)], 360 deg)
+}
+
+part base_bleed {
+    material "Copper"
+    color "#d97736"
+    extrude(circle(26 mm) - circle(12 mm), 4 mm)
+    |> translate(0 mm, 0 mm, 151 mm)
+}
+
+part throat {
+    material "Zirconia"
+    color "#e5e7eb"
+    torus(83 mm, 3 mm)
+    |> translate(0 mm, 0 mm, 58 mm)
+}
+
+part injector_vanes {
+    material "Copper"
+    color "#b75827"
+    box(2 mm, 6 mm, 9 mm)
+    |> pattern_radial(24, 42 mm)
+    |> translate(0 mm, 0 mm, 9 mm)
+}
+
+part fin {
+    process: cnc
+    material "6061-T6 Aluminum"
+    color "#8293a5"
+    box(1.6 mm, 10 mm, 14 mm)
+    |> pattern_radial(12, 65 mm)
+    |> translate(0 mm, 0 mm, -14 mm)
+}
+
+heat 12 W on injector.top
+cam { post: grbl, stock_margin: 3 mm, vise_jaw: 8 mm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(injector, spike, liner)
+must keep injector.top below 85 C

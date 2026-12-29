@@ -1,0 +1,7 @@
+# Default CLI calibration is a PETG comparison corner. Supply a measured Ti profile for qualification.
+suite "Selene | thermal corners and cleat stock"
+target "lunar-wheel.parts"
+matrix temp_c = [-100, 20, 100]
+sweep param cleat_h = [5 mm, 7 mm]
+assert max_mass_g <= 2300
+assert min_wall_mm >= 0.70

@@ -1,8 +1,8 @@
 # `parts` Master Plan & Engineering Specifications
 
-Date: 2026-12-28
-Status: Approved architectural baseline — ready for Phase 0 implementation
-License target: `MIT OR Apache-2.0` (clean-room)
+Date: 2026-12-29
+Status: v4.0.0 — Universal Physical Product Compiler
+License: `Apache-2.0` (clean-room)
 Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d4824) (background research: `GIN-5817`)
 
 ## Reading Order
@@ -19,6 +19,8 @@ Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d48
 | 8 | [08-vertical-integration-scenarios.md](08-vertical-integration-scenarios.md) | Concrete real-world scenarios, advantages, and honest trade-offs of a 100% pure-Rust vertical stack vs. glued external toolchains. |
 | 9 | [09-hardware-ci-with-bowerbird.md](09-hardware-ci-with-bowerbird.md) | Hardware CI/CD examples combining `parts` with Bowerbird Ruby v2.1 (`ci/hardware-pr`, `factory/repair-part`, `ci/printer-matrix`, `release/pilot-print`) plus concrete `parts` self-CI oracles. |
 | 10 | [10-physics-roadmap-and-multiphysics.md](10-physics-roadmap-and-multiphysics.md) | Phase 5 (`v2.0` / `M5`) multi-physics roadmap: toolpath-exact FEA, spool strength calibration, nonlinear/hyperelastic/contact, adjoint gradients & topology opt, `wgpu` LBM CFD + CHT + magnetics, GPU modal vibration & drop-test impact. |
+| 11 | [11-v3-hardware-factory.md](11-v3-hardware-factory.md) | Phase 8 (`v3.0` / `M8`) hardware factory: 3-axis/3+2 CNC CAM & dexel simulation, Altintas chatter, KiCad ECAD–MCAD, 3D wire harnesses, `parts solve`, TPMS lattices, STEP decompiler, and `std/*` packs. |
+| 12 | [12-v4-universal-product-compiler.md](12-v4-universal-product-compiler.md) | Phase 10 (`v4.0` / `M10`) universal product compiler: exact curved B-rep, physical metrology & `.parttest` TDD, 5-axis CAM / lathe / injection molds, circuits & Featherstone multibody, GPU aero/RF/optics, factory costing, and spatial PR packs. |
 
 ## Visual Mockups & Overview (`docs/mockups/`)
 

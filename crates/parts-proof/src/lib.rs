@@ -7,9 +7,11 @@ pub mod calibration;
 pub mod cnc;
 pub mod islands;
 pub mod iso286;
+pub mod metrology;
 pub mod montecarlo;
 pub mod retention;
 pub mod strength_cal;
+pub mod testbench;
 
 mod clearance;
 mod electrical;
@@ -45,6 +47,7 @@ pub use iso286::{
     Iso286Limits, Iso286Zone, check_machined_fit, diameter_step_index, evaluate_iso286_fit,
     evaluate_iso286_zone, parse_iso286_fit, parse_iso286_zone, standard_tolerance_um,
 };
+pub use metrology::*;
 pub use montecarlo::{
     CTE_ALUMINUM_PER_K, CTE_PETG_PER_K, CTE_STEEL_PER_K, DEFAULT_MONTE_CARLO_SEED,
     MonteCarloReport, MonteCarloStackSpec, SplitMix64, ToleranceContributor,
@@ -59,6 +62,7 @@ pub use strength_cal::{
     fit_spool_strength, load_strength_calibration, save_strength_calibration,
     strength_calibration_to_check_item,
 };
+pub use testbench::*;
 
 use parts_geom::SceneMesh;
 use parts_lang::{ModelKind, PartDoc};
@@ -84,6 +88,11 @@ pub enum DiagnosticCode {
     Gouge,
     Clamp,
     Chatter,
+    Metrology,
+    Draft,
+    Ampacity,
+    RfBlocked,
+    FovClip,
 }
 
 impl DiagnosticCode {
@@ -106,6 +115,11 @@ impl DiagnosticCode {
             Self::Gouge => "#GOUGE!",
             Self::Clamp => "#CLAMP!",
             Self::Chatter => "#CHATTER!",
+            Self::Metrology => "#METROLOGY!",
+            Self::Draft => "#DRAFT!",
+            Self::Ampacity => "#AMPACITY!",
+            Self::RfBlocked => "#RF_BLOCKED!",
+            Self::FovClip => "#FOV_CLIP!",
         }
     }
 }

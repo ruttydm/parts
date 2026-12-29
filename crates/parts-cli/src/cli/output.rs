@@ -212,6 +212,11 @@ pub(crate) fn classify_error_code(msg: &str) -> &'static str {
         "#GOUGE!",
         "#CLAMP!",
         "#CHATTER!",
+        "#DRAFT!",
+        "#METROLOGY!",
+        "#AMPACITY!",
+        "#RF_BLOCKED!",
+        "#FOV_CLIP!",
         "#PARSE!",
         "#IO!",
         "#USAGE!",
@@ -352,6 +357,11 @@ pub(crate) fn build_next_actions_for_checks(
         }
         match c.code {
             DiagnosticCode::Cal => needs_cal = true,
+            DiagnosticCode::Metrology => push(&mut actions, "parts schema scan-diff --json".into()),
+            DiagnosticCode::Draft => push(&mut actions, format!("parts mold {q} --json")),
+            DiagnosticCode::Ampacity => push(&mut actions, format!("parts circuit {q} --json")),
+            DiagnosticCode::RfBlocked => push(&mut actions, format!("parts rf {q} --json")),
+            DiagnosticCode::FovClip => push(&mut actions, format!("parts optics {q} --json")),
             DiagnosticCode::Fit
             | DiagnosticCode::Wall
             | DiagnosticCode::Clash

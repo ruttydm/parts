@@ -4,17 +4,20 @@ pub mod ast;
 pub mod dag;
 pub mod decompile;
 pub mod eval;
+pub mod factory;
 pub mod hardware;
 pub mod modules;
 pub mod partdown;
 pub mod stdlib;
 pub mod units;
+pub mod v4_dsl;
 
 pub use ast::{FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl};
 pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode};
 pub use decompile::{
     DecompileOptions, DecompileReport, decompile_step_features, decompile_step_file,
 };
+pub use factory::*;
 pub use hardware::{HardwareSpec, all_hardware_specs, lookup_sku};
 pub use modules::{
     BoardDecl, CamDecl, HardwarePackItem, HardwarePackManifest, LatticeDecl, ResolvedProject,
@@ -27,6 +30,7 @@ pub use stdlib::{
     StdHardwareCatalog, StdMatingFrame, StdPartSpec, list_std_parts, resolve_std_part,
 };
 pub use units::{Quantity, UnitDim, UnitEnv, closest_match, eval_expr, levenshtein};
+pub use v4_dsl::*;
 
 use parts_geom::SceneMesh;
 use serde::{Deserialize, Serialize};

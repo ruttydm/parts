@@ -16,15 +16,20 @@ use rune::{El, Shape, canvas, el, row, text};
 
 pub(super) const MODEL_SWITCHER: &str = "model_switcher";
 
-/// The samples that ship with the studio, in the order [`AppState::switch_model`] numbers them.
-const SAMPLES: [(&str, &str); 7] = [
-    ("608-2RS Bearing Block", "bearing-block.parts"),
-    ("PETG Desk Cable Clip", "cable-clip.parts"),
-    ("ESP32 Sensor Enclosure", "electronics-enclosure.parts"),
-    ("Geared Compliant Latch", "geared-latch.parts"),
-    ("Precision CNC Servo Bracket", "servo-bracket.parts"),
-    ("Forced-Air Robotic Actuator Pod", "actuator-pod.parts"),
-    ("Rover Joint Actuator v3", "rover-actuator.parts"),
+/// Where [`AppState::switch_model`] keeps the file someone opened, between the samples.
+const OPENED_FILE: usize = 7;
+
+/// The samples that ship with the studio: the number [`AppState::switch_model`] knows each by, its
+/// name, and its file.
+const SAMPLES: [(usize, &str, &str); 8] = [
+    (0, "608-2RS Bearing Block", "bearing-block.parts"),
+    (1, "PETG Desk Cable Clip", "cable-clip.parts"),
+    (2, "ESP32 Sensor Enclosure", "electronics-enclosure.parts"),
+    (3, "Geared Compliant Latch", "geared-latch.parts"),
+    (4, "Precision CNC Servo Bracket", "servo-bracket.parts"),
+    (5, "Forced-Air Robotic Actuator Pod", "actuator-pod.parts"),
+    (6, "Rover Joint Actuator v3", "rover-actuator.parts"),
+    (8, "Quad Drone Pod v4", "quad-drone-pod.parts"),
 ];
 
 pub(super) fn top_bar(s: &AppState, p: &Palette, frame: Frame) -> El {
@@ -127,20 +132,21 @@ fn model_switcher(s: &AppState, p: &Palette) -> El {
 
 /// The samples and the opened file, one line each: its name, and what it is called on disk.
 pub(super) fn model_menu(s: &AppState, p: &Palette, frame: Frame) -> El {
-    let mut models: Vec<(String, String)> = SAMPLES
+    let mut models: Vec<(usize, String, String)> = SAMPLES
         .iter()
-        .map(|(title, file)| (title.to_string(), file.to_string()))
+        .map(|(idx, title, file)| (*idx, title.to_string(), file.to_string()))
         .collect();
     if let Some(path) = &s.external_path {
         let name = path.file_name().and_then(|n| n.to_str());
         models.push((
+            OPENED_FILE,
             name.unwrap_or("model.parts").to_string(),
             "Opened file".to_string(),
         ));
     }
     let width = if frame.compact { 384.0 } else { 400.0 };
     let mut list = menu("model_menu", MODEL_SWITCHER, width, p);
-    for (idx, (title, file)) in models.into_iter().enumerate() {
+    for (idx, title, file) in models {
         let active = s.active_sample == idx;
         list = list.child(
             list_row(format!("model_pick_{idx}"), active, p)
@@ -235,9 +241,10 @@ fn proof_pill(s: &AppState, p: &Palette) -> El {
 /// The last thing that happened, unless a readout over the model is saying it already.
 fn footer_toast(s: &AppState) -> Option<&str> {
     let toast = s.status_toast.as_deref()?;
-    let told = s.tab == Tab::TryIt
-        && (field_readout(s).is_some_and(|readout| readout.figures == toast)
-            || s.solve_summary().is_some_and(|summary| summary == toast));
+    let told = s.tab == Tab::View && s.preview_error.as_deref() == Some(toast)
+        || s.tab == Tab::TryIt
+            && (field_readout(s).is_some_and(|readout| readout.figures == toast)
+                || s.solve_summary().is_some_and(|summary| summary == toast));
     (!told).then_some(toast)
 }
 

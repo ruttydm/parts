@@ -449,9 +449,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
         .collect();
     assert_eq!(lines.len(), 4);
 
-    // 1. tools/list returns all 18 verbs including v3.1 agent-first tools
+    // 1. tools/list returns all 24 verbs including v3.1 agent-first tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 24);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -473,7 +473,13 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
             "parts_decompile",
             "parts_board",
             "parts_review",
-            "parts_set"
+            "parts_set",
+            "parts_mold",
+            "parts_scan_diff",
+            "parts_circuit",
+            "parts_sim",
+            "parts_factory",
+            "parts_pr_pack"
         ]
     );
 

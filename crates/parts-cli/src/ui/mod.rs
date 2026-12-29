@@ -68,6 +68,8 @@ const TOP_BAR_H: f32 = 42.0;
 const STATUS_BAR_H: f32 = 26.0;
 /// What the fullest test bench needs, from its title down to the scale under both safety factors.
 const BENCH_H: f32 = 548.0;
+/// What the power line adds to it, for a model with a circuit.
+const POWER_LINE_H: f32 = 21.0;
 /// Label column shared by the slicer settings, so their controls start on one line.
 const SETTING_LABEL_W: f32 = 66.0;
 /// Advance of one monospace character as a fraction of its size, for fit decisions made before
@@ -112,10 +114,12 @@ impl Frame {
 
     /// Height the proof audit may take in the Try It tab. Its rows scroll, so it gives way until
     /// the bench beside the viewport shows both safety factors and the physics under them.
-    fn audit_h(self) -> f32 {
+    fn audit_h(self, bench_h: f32) -> f32 {
         let h = self.content_h();
         let most = h * if self.compact { 0.40 } else { 0.46 };
-        (h - BENCH_H).clamp(h * 0.25, most)
+        // A power line takes its room from the audit, even where that is at its shortest.
+        let least = h * 0.25 - (bench_h - BENCH_H);
+        (h - bench_h).clamp(least, most)
     }
 
     fn bench_w(self) -> f32 {

@@ -198,6 +198,14 @@ impl AppState {
 
     /// Drops every multi-physics result; the solid they were solved on is gone.
     pub(super) fn clear_physics_reports(&mut self) {
+        self.v4_scan_report = None;
+        self.v4_mold_report = None;
+        self.v4_optics_reports.clear();
+        self.v4_rf_reports.clear();
+        self.circuit_cache.take();
+        self.factory_cache.take();
+        self.declared_cache.take();
+        self.preview_error = None;
         self.cht_report = None;
         self.cfd_report = None;
         self.modal_report = None;
@@ -811,4 +819,160 @@ pub fn compute_declared_hold_verdicts(
             (spec.raw, verdict)
         })
         .collect()
+}
+
+/// Vertex fields are projected from the nearest sample on the same face (scan)
+/// or in the selected cavity (fill). Median splits avoid quadratic projection.
+type Sample = ([f32; 3], f32);
+fn partition(samples: &mut [Sample], axis: usize) {
+    if samples.len() < 2 {
+        return;
+    }
+    let (a, _, b) =
+        samples.select_nth_unstable_by(samples.len() / 2, |x, y| x.0[axis].total_cmp(&y.0[axis]));
+    partition(a, (axis + 1) % 3);
+    partition(b, (axis + 1) % 3);
+}
+fn nearest(samples: &[Sample], point: [f32; 3], axis: usize, best: &mut (f32, f32)) {
+    if samples.is_empty() {
+        return;
+    }
+    let (a, b) = samples.split_at(samples.len() / 2);
+    let (p, v) = b[0];
+    let d = parts_geom::Vec3::from_array(p)
+        .sub(parts_geom::Vec3::from_array(point))
+        .len_sq();
+    if d < best.0 {
+        *best = (d, v)
+    }
+    let delta = point[axis] - p[axis];
+    let (near, far) = if delta < 0. {
+        (a, &b[1..])
+    } else {
+        (&b[1..], a)
+    };
+    nearest(near, point, (axis + 1) % 3, best);
+    if delta * delta < best.0 {
+        nearest(far, point, (axis + 1) % 3, best)
+    }
+}
+
+pub(crate) fn project(
+    mesh: &SceneMesh,
+    mut groups: BTreeMap<u32, Vec<Sample>>,
+    by_face: bool,
+) -> Vec<f32> {
+    for samples in groups.values_mut() {
+        partition(samples, 0)
+    }
+    mesh.vertices
+        .iter()
+        .map(|v| {
+            let key = if by_face { v.face_id } else { v.part_id };
+            let mut best = (f32::INFINITY, if by_face { 0.5 } else { 0. });
+            if let Some(samples) = groups.get(&key) {
+                nearest(samples, v.pos, 0, &mut best)
+            }
+            best.1.clamp(0., 1.)
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct V4Preview {
+    pub values: Vec<f32>,
+    pub rays: Vec<parts_view::RaySegment>,
+    pub cone: Option<parts_view::ClearanceCone>,
+    pub scan: Option<parts_proof::ScanDiffReport>,
+    pub mold: Option<parts_fab::MoldToolingResult>,
+    pub optics: Vec<parts_view::OpticsReport>,
+    pub rf: Vec<parts_view::RfKeepoutReport>,
+}
+impl V4Preview {
+    pub fn compute(mode: RenderMode, doc: &PartDoc, mesh: &SceneMesh) -> Result<Self, String> {
+        use crate::cli::{V4Args, lab_sim_v4, physics_factory_v4};
+        let mut preview = Self::default();
+        match mode {
+            RenderMode::MetrologyDev => {
+                let r = lab_sim_v4::synthetic(mesh, 0.10);
+                if r.points.is_empty() {
+                    return Err(format!("#METROLOGY! {:?}", r.diagnostics));
+                }
+                let mut groups = BTreeMap::<_, Vec<_>>::new();
+                for p in &r.points {
+                    groups
+                        .entry(p.face_id)
+                        .or_default()
+                        .push((p.nominal.to_array(), 0.5 + p.signed_dev_mm / 0.2));
+                }
+                preview.values = project(mesh, groups, true);
+                preview.scan = Some(r);
+            }
+            RenderMode::MoldFill => return super::fab::mold_preview(doc, mesh),
+            RenderMode::OpticsRf => {
+                let args = V4Args::default();
+                for s in physics_factory_v4::sensors(&args, doc, mesh)? {
+                    preview.cone.get_or_insert(s.cone);
+                    preview.rays.extend(s.report.ray_overlay());
+                    preview.optics.push(s.report);
+                }
+                for (_, _, r) in physics_factory_v4::antennas(&args, doc, mesh)? {
+                    preview.rays.extend_from_slice(&r.rays);
+                    preview.rf.push(r);
+                }
+            }
+            _ => return Err("unsupported preview mode".into()),
+        }
+        Ok(preview)
+    }
+}
+
+impl AppState {
+    /// The `mold`, `circuit`, `optics`, `rf` and `factory` blocks of the file, read once per build.
+    pub fn v4_declarations(&self) -> &parts_lang::V4Declarations {
+        self.declared_cache
+            .get_or_init(|| parts_lang::parse_v4_declarations(&self.doc.source))
+    }
+    fn circuit_result(&self) -> &Result<parts_sim::CircuitPowerReport, String> {
+        self.circuit_cache.get_or_init(|| {
+            crate::cli::lab_sim_v4::power(&Default::default(), &self.doc, &self.mesh)
+        })
+    }
+    pub fn v4_circuit_report(&self) -> Option<&parts_sim::CircuitPowerReport> {
+        self.circuit_result().as_ref().ok()
+    }
+    /// Why the circuit could not be solved, so that a declared one never goes quiet.
+    pub fn v4_circuit_error(&self) -> Option<&str> {
+        self.circuit_result().as_ref().err().map(String::as_str)
+    }
+    pub fn run_v4_metrology_preview(&mut self) {
+        self.set_render_mode(RenderMode::MetrologyDev);
+    }
+    pub fn run_v4_optics_rf_preview(&mut self) {
+        self.set_render_mode(RenderMode::OpticsRf);
+    }
+    pub(super) fn refresh_v4(&mut self, mode: RenderMode) {
+        self.preview_error = None;
+        let p = match V4Preview::compute(mode, &self.doc, &self.mesh) {
+            Ok(p) => p,
+            Err(e) => {
+                self.preview_error = Some(e.clone());
+                self.status_toast = Some(e);
+                V4Preview::default()
+            }
+        };
+        if let Ok(mut vp) = self.viewport.lock() {
+            vp.clear_cam_stock_preview();
+            vp.set_custom_vertex_scalars(&p.values);
+            vp.set_ray_overlay(&p.rays);
+            vp.set_clearance_cone(p.cone);
+            if p.cone.is_some() {
+                vp.fit_clearance(parts_view::ViewPreset::Iso);
+            }
+        }
+        self.v4_scan_report = p.scan;
+        self.v4_mold_report = p.mold;
+        self.v4_optics_reports = p.optics;
+        self.v4_rf_reports = p.rf;
+    }
 }

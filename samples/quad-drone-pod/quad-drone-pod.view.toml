@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.58
+pitch = 0.55
+distance = 212.0
+
+[[pins]]
+id = "pin-1"
+face = "pod_shell.a_top"
+author = "Tooling review"
+text = "Check the rim against the frame at the largest draft angle. Measure the wall at the floor transition before cutting the core."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "fc.usb_c"
+author = "Electronics review"
+text = "Insert a USB-C cable from −Y. Check the plug overmould against the frame with the 8 mm standoffs installed."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "gimbal.bridge.yaw_seat"
+author = "Machining review"
+text = "Gauge the 28.015 mm bore after unclamping. Measure the sleeve OD and check the 608 fit before installation."
+resolved = false

@@ -3,8 +3,8 @@
 # Binary package variant name: `parts-bin` (conflicts/provides `parts`).
 
 pkgname=parts
-_pkgver=3.1.0
-pkgver=3.1.0
+_pkgver=4.0.0
+pkgver=4.0.0
 pkgrel=1
 pkgdesc="Calm native 3D CAD compiler, multi-physics verifier, direct B-rep slicer, and review studio"
 arch=('x86_64' 'aarch64')

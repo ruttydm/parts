@@ -1,0 +1,39 @@
+# Illustrative local prototype shop. All rates in EUR per machine hour.
+schema = "parts.factory/v1"
+region = "EU"
+provider = "offline"
+quantities = [1, 10, 100, 1000, 10000]
+
+[vendor]
+name = "EU prototype workshop"
+setup_multiplier = 1.0
+material_multiplier = 1.0
+hours_per_day = 8.0
+transit_days = 2
+
+[vendor.hourly_rates_eur]
+fdm = 8.0
+sla = 14.0
+mjf = 45.0
+cnc_3_axis = 65.0
+cnc_5_axis = 105.0
+sheet_metal = 55.0
+pcba = 75.0
+injection_mold = 85.0
+
+[diymapper_sku_eur]
+"amass/xt60-m" = 0.85
+"skf/608-2rs" = 2.40
+
+"STM32H743VIT6" = 12.50
+# The importer models the two pin rows as separate solids included with U1.
+"U1-PINS" = 0.0
+"USB-C" = 0.70
+"XT60_6S_IN" = 1.10
+"JST-GH_LiDAR_Camera" = 0.65
+"MOSFET_N_40V" = 0.42
+
+[quote]
+assembly = "quad-drone-pod.parts"
+quantity = 100
+abundance_route = "regional/eu"

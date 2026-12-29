@@ -1,0 +1,428 @@
+parts 4
+part "Chirality | Tendon hand, right side"
+material = "7075-T6 Aluminum"
+
+# Fingers extend along +Y. The palmar tendon and sensor lead share an envelope.
+# Link limits describe flexion from the open pose. Opposition turns about Z.
+
+part palm {
+    process: cnc
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(84 mm, 78 mm, 11 mm) |> fillet(13 mm)
+}
+
+part dorsal {
+    material "PA12-CF"
+    color "#283748"
+    nurbs_canopy(w: 78 mm, d: 70 mm, crown_h: 12 mm, thickness: 2 mm)
+    |> translate(0 mm, 0 mm, 11 mm)
+}
+
+part wrist {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    extrude(circle(38 mm) - circle(23 mm), 21 mm)
+    |> rotate(90 deg, 0 deg, 0 deg)
+    |> translate(0 mm, -39 mm, 6 mm)
+}
+
+part guide {
+    material "Ti-6Al-4V Titanium"
+    color "#eab308"
+    box(7 mm, 7 mm, 7 mm)
+    |> translate(-10 mm, 26 mm, 17 mm)
+}
+
+# index finger
+
+part index_mcp {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 29 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-30 mm, 55.5 mm, 1 mm)
+}
+
+part index_mcp_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38 mm, 39 mm, 5.5 mm)
+}
+
+part index_mcp_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38.5 mm, 39 mm, 5.5 mm)
+}
+
+part index_pip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 19 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-30 mm, 83.5 mm, 1 mm)
+}
+
+part index_pip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38 mm, 72 mm, 5.5 mm)
+}
+
+part index_pip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38.5 mm, 72 mm, 5.5 mm)
+}
+
+part index_dip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 14 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-30 mm, 104 mm, 1 mm)
+}
+
+part index_dip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38 mm, 95 mm, 5.5 mm)
+}
+
+part index_dip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-38.5 mm, 95 mm, 5.5 mm)
+}
+
+part index_pad {
+    process: print
+    material "TPU"
+    color "#278e92"
+    draft(rect(2.9 mm, 13 mm), 4 mm, -3 deg)
+    |> pattern_linear(4, 3.6 mm, 0 mm, 0 mm)
+    |> translate(-5.4 mm, 0 mm, 0 mm)
+    |> translate(-30 mm, 104 mm, 10 mm)
+}
+
+# middle finger
+
+part middle_mcp {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 34 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-10 mm, 58 mm, 1 mm)
+}
+
+part middle_mcp_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18 mm, 39 mm, 5.5 mm)
+}
+
+part middle_mcp_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18.5 mm, 39 mm, 5.5 mm)
+}
+
+part middle_pip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 22 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-10 mm, 90 mm, 1 mm)
+}
+
+part middle_pip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18 mm, 77 mm, 5.5 mm)
+}
+
+part middle_pip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18.5 mm, 77 mm, 5.5 mm)
+}
+
+part middle_dip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 16 mm, 9 mm) |> fillet(4 mm)
+    |> translate(-10 mm, 113 mm, 1 mm)
+}
+
+part middle_dip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18 mm, 103 mm, 5.5 mm)
+}
+
+part middle_dip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(-18.5 mm, 103 mm, 5.5 mm)
+}
+
+part middle_pad {
+    process: print
+    material "TPU"
+    color "#278e92"
+    draft(rect(2.9 mm, 15 mm), 4 mm, -3 deg)
+    |> pattern_linear(4, 3.6 mm, 0 mm, 0 mm)
+    |> translate(-5.4 mm, 0 mm, 0 mm)
+    |> translate(-10 mm, 113 mm, 10 mm)
+}
+
+# ring finger
+
+part ring_mcp {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 31 mm, 9 mm) |> fillet(4 mm)
+    |> translate(10 mm, 56.5 mm, 1 mm)
+}
+
+part ring_mcp_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(2 mm, 39 mm, 5.5 mm)
+}
+
+part ring_mcp_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(1.5 mm, 39 mm, 5.5 mm)
+}
+
+part ring_pip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 20 mm, 9 mm) |> fillet(4 mm)
+    |> translate(10 mm, 86 mm, 1 mm)
+}
+
+part ring_pip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(2 mm, 74 mm, 5.5 mm)
+}
+
+part ring_pip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(1.5 mm, 74 mm, 5.5 mm)
+}
+
+part ring_dip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 14 mm, 9 mm) |> fillet(4 mm)
+    |> translate(10 mm, 107 mm, 1 mm)
+}
+
+part ring_dip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(2 mm, 98 mm, 5.5 mm)
+}
+
+part ring_dip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(1.5 mm, 98 mm, 5.5 mm)
+}
+
+part ring_pad {
+    process: print
+    material "TPU"
+    color "#278e92"
+    draft(rect(2.9 mm, 13 mm), 4 mm, -3 deg)
+    |> pattern_linear(4, 3.6 mm, 0 mm, 0 mm)
+    |> translate(-5.4 mm, 0 mm, 0 mm)
+    |> translate(10 mm, 107 mm, 10 mm)
+}
+
+# little finger
+
+part little_mcp {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 24 mm, 9 mm) |> fillet(4 mm)
+    |> translate(30 mm, 53 mm, 1 mm)
+}
+
+part little_mcp_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(22 mm, 39 mm, 5.5 mm)
+}
+
+part little_mcp_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(21.5 mm, 39 mm, 5.5 mm)
+}
+
+part little_pip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 17 mm, 9 mm) |> fillet(4 mm)
+    |> translate(30 mm, 77.5 mm, 1 mm)
+}
+
+part little_pip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(22 mm, 67 mm, 5.5 mm)
+}
+
+part little_pip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(21.5 mm, 67 mm, 5.5 mm)
+}
+
+part little_dip {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(15 mm, 12 mm, 9 mm) |> fillet(4 mm)
+    |> translate(30 mm, 96 mm, 1 mm)
+}
+
+part little_dip_pulley {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    extrude(circle(11 mm) - circle(4 mm), 16 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(22 mm, 88 mm, 5.5 mm)
+}
+
+part little_dip_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(4 mm, 17 mm)
+    |> rotate(0 deg, 90 deg, 0 deg)
+    |> translate(21.5 mm, 88 mm, 5.5 mm)
+}
+
+part little_pad {
+    process: print
+    material "TPU"
+    color "#278e92"
+    draft(rect(2.9 mm, 11 mm), 4 mm, -3 deg)
+    |> pattern_linear(4, 3.6 mm, 0 mm, 0 mm)
+    |> translate(-5.4 mm, 0 mm, 0 mm)
+    |> translate(30 mm, 96 mm, 10 mm)
+}
+
+part thumb_base {
+    material "7075-T6 Aluminum"
+    color "#8293a5"
+    box(19 mm, 39 mm, 13 mm) |> fillet(6 mm)
+    |> rotate(0 deg, 0 deg, 45 deg)
+    |> translate(-53 mm, -3 mm, 0 mm)
+}
+
+part thumb {
+    material "7075-T6 Aluminum"
+    color "#e5e7eb"
+    box(17 mm, 34 mm, 11 mm) |> fillet(6 mm)
+    |> rotate(0 deg, 0 deg, 18 deg)
+    |> translate(-72 mm, 26 mm, 1 mm)
+}
+
+part thumb_pad {
+    material "TPU"
+    color "#278e92"
+    box(16 mm, 21 mm, 5 mm) |> fillet(4 mm)
+    |> rotate(0 deg, 0 deg, 18 deg)
+    |> translate(-74 mm, 31 mm, 12 mm)
+}
+
+part thenar {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    cylinder(18 mm, 16 mm)
+    |> translate(-40 mm, -17 mm, -1 mm)
+}
+
+part thumb_hall {
+    material "Copper"
+    color "#d97736"
+    cylinder(9 mm, 17 mm)
+    |> translate(-67 mm, 11 mm, -1 mm)
+}
+
+joint index_mcp_axis = revolute(palm, index_mcp, axis: x, origin: (-30 mm, 39 mm, 5.5 mm), range: 0 deg..80 deg)
+joint index_pip_axis = revolute(index_mcp, index_pip, axis: x, origin: (-30 mm, 72 mm, 5.5 mm), range: 0 deg..105 deg)
+joint index_dip_axis = revolute(index_pip, index_dip, axis: x, origin: (-30 mm, 95 mm, 5.5 mm), range: 0 deg..80 deg)
+joint middle_mcp_axis = revolute(palm, middle_mcp, axis: x, origin: (-10 mm, 39 mm, 5.5 mm), range: 0 deg..80 deg)
+joint middle_pip_axis = revolute(middle_mcp, middle_pip, axis: x, origin: (-10 mm, 77 mm, 5.5 mm), range: 0 deg..105 deg)
+joint middle_dip_axis = revolute(middle_pip, middle_dip, axis: x, origin: (-10 mm, 103 mm, 5.5 mm), range: 0 deg..80 deg)
+joint ring_mcp_axis = revolute(palm, ring_mcp, axis: x, origin: (10 mm, 39 mm, 5.5 mm), range: 0 deg..80 deg)
+joint ring_pip_axis = revolute(ring_mcp, ring_pip, axis: x, origin: (10 mm, 74 mm, 5.5 mm), range: 0 deg..105 deg)
+joint ring_dip_axis = revolute(ring_pip, ring_dip, axis: x, origin: (10 mm, 98 mm, 5.5 mm), range: 0 deg..80 deg)
+joint little_mcp_axis = revolute(palm, little_mcp, axis: x, origin: (30 mm, 39 mm, 5.5 mm), range: 0 deg..80 deg)
+joint little_pip_axis = revolute(little_mcp, little_pip, axis: x, origin: (30 mm, 67 mm, 5.5 mm), range: 0 deg..105 deg)
+joint little_dip_axis = revolute(little_pip, little_dip, axis: x, origin: (30 mm, 88 mm, 5.5 mm), range: 0 deg..80 deg)
+joint oppose = revolute(palm, thumb_base, axis: z, origin: (-40 mm, -17 mm, 6 mm), range: -20 deg..55 deg)
+joint pinch = revolute(thumb_base, thumb, axis: z, origin: (-67 mm, 11 mm, 6 mm), range: 0 deg..70 deg)
+
+part ferrule {
+    material "Copper"
+    color "#d97736"
+    box(6 mm, 4 mm, 10 mm) |> translate(-10 mm, 111 mm, 14 mm)
+}
+
+route wire "tendon" from guide.back to ferrule.front, gauge: 24 AWG, min_bend: 16 mm, color: "#eb354e"
+controller { mode: pid, kp: 0.001, ki: 0.0001, kd: 0.00001, dt: 1 ms, duration: 0.08 s }
+mold { pull: +Z, min_draft: 2 deg, polymer: "TPU", steel: "P20", cavities: 1 }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(palm, dorsal, middle_pad_0, thumb)
+must draft >= 2 deg
+must keep bend_radius above 12 mm

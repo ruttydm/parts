@@ -86,11 +86,16 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
     };
 
     let mut check_env = UnitEnv::new();
+    let mut v4 = crate::v4_dsl::V4Declarations::default();
 
     for stmt in &stmts[idx..] {
         let text = stmt.text.trim();
         let line = stmt.line;
         if text.is_empty() {
+            continue;
+        }
+
+        if v4.consume(text, line)? {
             continue;
         }
 

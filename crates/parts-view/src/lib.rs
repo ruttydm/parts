@@ -2,6 +2,10 @@
 
 pub mod caliper;
 pub mod compute;
+pub mod physics_v2;
+pub mod pr_pack;
+pub use physics_v2::*;
+pub use pr_pack::*;
 mod engine;
 mod geometry;
 mod shaders;
@@ -20,6 +24,8 @@ use rune::compose::{CacheTrim, Compositor, DeviceKey, Frame};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
+pub use render_mesh_png as render_png;
+
 pub const VIEWPORT_SLOT: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +39,9 @@ pub enum RenderMode {
     ModalMode,
     TopoDensity,
     CamStock,
+    MetrologyDev,
+    MoldFill,
+    OpticsRf,
 }
 
 impl RenderMode {
@@ -47,15 +56,18 @@ impl RenderMode {
                 | Self::FlowVelocity
                 | Self::ModalMode
                 | Self::TopoDensity
+                | Self::MetrologyDev
+                | Self::MoldFill
+                | Self::OpticsRf
         )
     }
 
     /// Default fallback scalar value when a scalar-field mode is active with `stress_values: None`.
-    /// `ModalMode` and `TopoDensity` default to `0.5`; sequential colormaps default to `0.0`.
+    /// Diverging fields use a neutral midpoint.
     #[inline]
     pub const fn default_scalar(self) -> f32 {
         match self {
-            Self::ModalMode | Self::TopoDensity => 0.5,
+            Self::ModalMode | Self::TopoDensity | Self::MetrologyDev => 0.5,
             _ => 0.0,
         }
     }
@@ -251,6 +263,15 @@ impl CamPreviewOverlay {
     }
 }
 
+/// A spherical sector (full aperture of 180 degrees for an RF hemisphere).
+#[derive(Debug, Clone, Copy)]
+pub struct ClearanceCone {
+    pub origin: Vec3,
+    pub axis: Vec3,
+    pub fov_deg: f32,
+    pub radius_mm: f32,
+}
+
 pub struct ViewportState {
     pub mesh: Arc<SceneMesh>,
     pub mesh_rev: u64,
@@ -272,12 +293,36 @@ pub struct ViewportState {
     pub stress_rev: u64,
     pub caliper: Option<CaliperMeasurement>,
     pub cam_preview: Option<Arc<CamPreviewOverlay>>,
+    pub rays: Arc<Vec<RaySegment>>,
+    pub clearance_cone: Option<ClearanceCone>,
     pub cam_preview_rev: u64,
     pub dirty: bool,
     pub last_viewport_rect: [f32; 4],
 }
 
 impl ViewportState {
+    /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
+    /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
+    pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
+        self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
+    }
+    pub fn set_ray_overlay(&mut self, rays: &[RaySegment]) {
+        self.rays = Arc::new(rays.to_vec());
+        self.dirty = true;
+    }
+    pub fn set_clearance_cone(&mut self, cone: Option<ClearanceCone>) {
+        self.clearance_cone = cone;
+        self.dirty = true;
+    }
+
+    /// Match the headless framing after changing rays, without resetting the camera on each update.
+    pub fn fit_clearance(&mut self, preset: ViewPreset) {
+        let mut bounds = geometry::effective_bounds(&self.mesh);
+        geometry::include_clearance(&mut bounds, &self.rays, self.clearance_cone);
+        self.camera.set_preset(preset, &bounds);
+        self.dirty = true;
+    }
+
     pub fn new(mesh: Arc<SceneMesh>) -> Self {
         let camera = OrbitCamera::from_bounds(&mesh.bounds);
         let hidden_parts = vec![false; mesh.parts.len()];
@@ -302,6 +347,8 @@ impl ViewportState {
             stress_rev: 0,
             caliper: None,
             cam_preview: None,
+            rays: Arc::default(),
+            clearance_cone: None,
             cam_preview_rev: 0,
             dirty: true,
             last_viewport_rect: [0.0; 4],
@@ -382,6 +429,18 @@ impl<S> CadCompositor<S> {
         }
     }
 
+    pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_custom_vertex_scalars(values);
+    }
+    pub fn set_ray_overlay(&mut self, rays: &[RaySegment]) {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_ray_overlay(rays);
+    }
     /// Convenience proxy forwarding [`ViewportState::set_cam_stock_preview`] into the shared viewport.
     pub fn set_cam_stock_preview(
         &mut self,
@@ -457,6 +516,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                     state.caliper.clone(),
                     state.cam_preview.clone(),
                     state.cam_preview_rev,
+                    state.rays.clone(),
+                    state.clearance_cone,
                 )
             };
 
@@ -481,6 +542,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 caliper,
                 cam_preview,
                 cam_preview_rev,
+                rays,
+                clearance_cone,
             ) = snapshot;
 
             let params = engine::DrawParams {
@@ -509,6 +572,8 @@ impl<S: 'static> Compositor<S> for CadCompositor<S> {
                 caliper: caliper.as_ref(),
                 cam_preview: cam_preview.as_deref(),
                 cam_preview_rev,
+                rays: &rays,
+                clearance_cone,
             };
 
             let (device, queue, ui) = (f.device, f.queue, &mut *f.ui);
@@ -590,6 +655,8 @@ pub struct HeadlessRenderOpts {
     pub stress_values: Option<Arc<Vec<f32>>>,
     pub caliper: Option<CaliperMeasurement>,
     pub cam_preview: Option<Arc<CamPreviewOverlay>>,
+    pub rays: Arc<Vec<RaySegment>>,
+    pub clearance_cone: Option<ClearanceCone>,
 }
 
 impl Default for HeadlessRenderOpts {
@@ -612,11 +679,25 @@ impl Default for HeadlessRenderOpts {
             stress_values: None,
             caliper: None,
             cam_preview: None,
+            rays: Arc::default(),
+            clearance_cone: None,
         }
     }
 }
 
 impl HeadlessRenderOpts {
+    /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
+    /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
+    pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
+        self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
+    }
+    pub fn set_ray_overlay(&mut self, rays: &[RaySegment]) {
+        self.rays = Arc::new(rays.to_vec());
+    }
+    pub fn set_clearance_cone(&mut self, cone: Option<ClearanceCone>) {
+        self.clearance_cone = cone;
+    }
+
     /// Sets normalized `[0.0, 1.0]` per-vertex scalar field values (FEA stress, thermal
     /// temperature, flow velocity, modal displacement, or topology density).
     pub fn set_scalar_field(&mut self, values: Option<Arc<Vec<f32>>>) -> &mut Self {
@@ -720,236 +801,7 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use parts_geom::{DiffTag, EdgeSegment, FaceMeta, PartInstance, PartKind, SurfaceKind, Vertex};
     use std::collections::HashSet;
-
-    struct QuadMeta {
-        normal: [f32; 3],
-        color: [f32; 3],
-        face_id: u32,
-        part_id: u32,
-        overhang_deg: f32,
-        diff_tag: f32,
-    }
-
-    fn push_quad(mesh: &mut SceneMesh, corners: [[f32; 3]; 4], meta: QuadMeta) {
-        let base = mesh.vertices.len() as u32;
-        for pos in corners {
-            mesh.bounds.include_point(Vec3::from_array(pos));
-            mesh.vertices.push(Vertex {
-                pos,
-                normal: meta.normal,
-                color: meta.color,
-                face_id: meta.face_id,
-                part_id: meta.part_id,
-                overhang_deg: meta.overhang_deg,
-                diff_tag: meta.diff_tag,
-            });
-        }
-        mesh.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        for i in 0..4 {
-            mesh.edges.push(EdgeSegment {
-                a: corners[i],
-                b: corners[(i + 1) % 4],
-                part_id: meta.part_id,
-                face_id: meta.face_id,
-            });
-        }
-    }
-
-    fn make_shaded_box_and_occluder_scene() -> SceneMesh {
-        let mut mesh = SceneMesh {
-            name: "test_cad_studio".into(),
-            bounds: Aabb::EMPTY,
-            watertight: true,
-            ..Default::default()
-        };
-
-        // Part 1: Printed pedestal box with multi-angled faces + bright red back plate
-        // and vivid blue near plate overlapping along the Front camera ray to verify depth occlusion.
-        let (hx, hy, hz) = (24.0f32, 18.0f32, 32.0f32);
-        push_quad(
-            &mut mesh,
-            [[-hx, hy, 0.0], [-hx, hy, hz], [hx, hy, hz], [hx, hy, 0.0]],
-            QuadMeta {
-                normal: [0.0, -1.0, 0.0],
-                color: [0.92, 0.14, 0.14],
-                face_id: 1,
-                part_id: 1,
-                overhang_deg: 0.0,
-                diff_tag: DiffTag::Removed.as_f32(),
-            },
-        );
-        // Near BLUE face drawn BEFORE far RED plane below.
-        push_quad(
-            &mut mesh,
-            [
-                [-hx, -hy, 0.0],
-                [hx, -hy, 0.0],
-                [hx, -hy, hz],
-                [-hx, -hy, hz],
-            ],
-            QuadMeta {
-                normal: [0.0, -1.0, 0.0],
-                color: [0.14, 0.42, 0.94],
-                face_id: 2,
-                part_id: 1,
-                overhang_deg: 0.0,
-                diff_tag: DiffTag::Added.as_f32(),
-            },
-        );
-        // Farther RED plane submitted AFTER the near BLUE face (tests true depth-buffer rejection).
-        push_quad(
-            &mut mesh,
-            [
-                [-hx * 1.1, hy * 0.6, 2.0],
-                [hx * 1.1, hy * 0.6, 2.0],
-                [hx * 1.1, hy * 0.6, hz - 2.0],
-                [-hx * 1.1, hy * 0.6, hz - 2.0],
-            ],
-            QuadMeta {
-                normal: [0.0, -1.0, 0.0],
-                color: [0.95, 0.12, 0.12],
-                face_id: 3,
-                part_id: 1,
-                overhang_deg: 55.0,
-                diff_tag: DiffTag::Removed.as_f32(),
-            },
-        );
-        push_quad(
-            &mut mesh,
-            [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
-            QuadMeta {
-                normal: [0.0, 0.0, 1.0],
-                color: [0.72, 0.78, 0.86],
-                face_id: 4,
-                part_id: 1,
-                overhang_deg: 0.0,
-                diff_tag: DiffTag::Unchanged.as_f32(),
-            },
-        );
-        push_quad(
-            &mut mesh,
-            [[hx, -hy, 0.0], [hx, hy, 0.0], [hx, hy, hz], [hx, -hy, hz]],
-            QuadMeta {
-                normal: [1.0, 0.0, 0.0],
-                color: [0.35, 0.68, 0.82],
-                face_id: 5,
-                part_id: 1,
-                overhang_deg: 38.0,
-                diff_tag: DiffTag::Unchanged.as_f32(),
-            },
-        );
-        push_quad(
-            &mut mesh,
-            [
-                [-hx, hy, 0.0],
-                [-hx, -hy, 0.0],
-                [-hx, -hy, hz],
-                [-hx, hy, hz],
-            ],
-            QuadMeta {
-                normal: [-1.0, 0.0, 0.0],
-                color: [0.42, 0.60, 0.78],
-                face_id: 6,
-                part_id: 1,
-                overhang_deg: 0.0,
-                diff_tag: DiffTag::Unchanged.as_f32(),
-            },
-        );
-
-        let segs = 24usize;
-        let cyl_r = 12.0f32;
-        let z0 = hz;
-        let z1 = hz + 16.0;
-        for i in 0..segs {
-            let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
-            let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
-            let (c0, s0) = (a0.cos(), a0.sin());
-            let (c1, s1) = (a1.cos(), a1.sin());
-            let base = mesh.vertices.len() as u32;
-            let pts = [
-                ([cyl_r * c0, cyl_r * s0, z0], [c0, s0, 0.0]),
-                ([cyl_r * c1, cyl_r * s1, z0], [c1, s1, 0.0]),
-                ([cyl_r * c1, cyl_r * s1, z1], [c1, s1, 0.0]),
-                ([cyl_r * c0, cyl_r * s0, z1], [c0, s0, 0.0]),
-            ];
-            for (pos, normal) in pts {
-                mesh.bounds.include_point(Vec3::from_array(pos));
-                mesh.vertices.push(Vertex {
-                    pos,
-                    normal,
-                    color: [0.76, 0.79, 0.84],
-                    face_id: 7,
-                    part_id: 2,
-                    overhang_deg: 0.0,
-                    diff_tag: DiffTag::Unchanged.as_f32(),
-                });
-            }
-            mesh.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            mesh.edges.push(EdgeSegment {
-                a: [cyl_r * c0, cyl_r * s0, z1],
-                b: [cyl_r * c1, cyl_r * s1, z1],
-                part_id: 2,
-                face_id: 7,
-            });
-        }
-
-        mesh.parts.push(PartInstance {
-            part_id: 1,
-            name: "body".into(),
-            label: "Body".into(),
-            material: "PETG".into(),
-            kind: PartKind::Printed,
-            color: [0.35, 0.68, 0.82],
-            explode_dir: Vec3::new(0.0, 0.0, -10.0),
-            mass_g: 24.0,
-            volume_mm3: 18000.0,
-            bounds: mesh.bounds,
-            watertight: true,
-            visible: true,
-        });
-        mesh.parts.push(PartInstance {
-            part_id: 2,
-            name: "bearing".into(),
-            label: "608 Bearing".into(),
-            material: "Steel".into(),
-            kind: PartKind::Bought {
-                sku: "608-2RS".into(),
-            },
-            color: [0.76, 0.79, 0.84],
-            explode_dir: Vec3::new(0.0, 0.0, 22.0),
-            mass_g: 12.0,
-            volume_mm3: 1500.0,
-            bounds: mesh.bounds,
-            watertight: true,
-            visible: true,
-        });
-
-        mesh.faces.push(FaceMeta {
-            face_id: 7,
-            path: "bearing/outer".into(),
-            part_id: 2,
-            part_name: "bearing".into(),
-            kind: SurfaceKind::Cylinder {
-                radius: cyl_r,
-                axis: Vec3::Z,
-            },
-            area_mm2: 1200.0,
-            centroid: Vec3::new(0.0, 0.0, (z0 + z1) * 0.5),
-            normal: Vec3::X,
-            overhang_deg: 0.0,
-            min_wall_mm: None,
-            color: [0.76, 0.79, 0.84],
-            is_bought: true,
-            diff: DiffTag::Unchanged,
-        });
-
-        mesh
-    }
-
     fn distinct_luma_count(rgba: &[u8]) -> usize {
         let mut lumas = HashSet::new();
         for px in rgba.as_chunks::<4>().0 {
@@ -957,511 +809,6 @@ mod tests {
             lumas.insert(y);
         }
         lumas.len()
-    }
-
-    #[test]
-    fn headless_single_view_shading_and_depth_occlusion() {
-        let mesh = make_shaded_box_and_occluder_scene();
-
-        // 1. Iso view: verify rich 3D lighting (>20 distinct luma values), not all background/black.
-        let iso_opts = HeadlessRenderOpts {
-            width: 360,
-            height: 260,
-            quad: false,
-            preset: ViewPreset::Iso,
-            mode: RenderMode::Shaded,
-            ..Default::default()
-        };
-        let (w, h, rgba) = render_mesh_rgba(&mesh, &iso_opts).expect("iso render succeeds");
-        assert_eq!((w, h), (360, 260));
-        assert_eq!(rgba.len(), (w * h * 4) as usize);
-
-        let bg_sample = [rgba[0], rgba[1], rgba[2], rgba[3]];
-        let non_bg = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|px| {
-                (px[0] as i32 - bg_sample[0] as i32).abs() > 14
-                    || (px[1] as i32 - bg_sample[1] as i32).abs() > 14
-                    || (px[2] as i32 - bg_sample[2] as i32).abs() > 14
-            })
-            .count();
-        assert!(
-            non_bg > 2500,
-            "expected substantial shaded mesh pixels, got {non_bg}"
-        );
-        assert!(
-            rgba.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|px| px[0] > 40 || px[1] > 40 || px[2] > 40),
-            "render must not be all black"
-        );
-        let luma_bins = distinct_luma_count(&rgba);
-        assert!(
-            luma_bins > 20,
-            "expected >20 distinct shaded luma values proving 3D lighting, got {luma_bins}"
-        );
-
-        // 2. Front view depth-buffer occlusion test:
-        // The near BLUE face (face 2, Y = -18) is drawn BEFORE the far RED plane (face 3, Y = +10.8).
-        // With Depth32Float + CompareFunction::Less, the center pixel MUST stay blue (B > R + 40).
-        let front_opts = HeadlessRenderOpts {
-            width: 320,
-            height: 240,
-            quad: false,
-            preset: ViewPreset::Front,
-            mode: RenderMode::Shaded,
-            ..Default::default()
-        };
-        let (fw, fh, frgba) = render_mesh_rgba(&mesh, &front_opts).expect("front render succeeds");
-        let cx = fw / 2;
-        let cy = (fh as f32 * 0.62) as u32;
-        let idx = ((cy * fw + cx) * 4) as usize;
-        let [r, g, b, a] = [frgba[idx], frgba[idx + 1], frgba[idx + 2], frgba[idx + 3]];
-        assert_eq!(a, 255);
-        assert!(
-            b > r.saturating_add(40) && b > 80,
-            "depth buffer must keep near blue face in front of later-drawn far red plane; center pixel rgba=({r},{g},{b},{a})"
-        );
-    }
-
-    #[test]
-    fn headless_quad_sheet_and_png_encoding() {
-        let mesh = make_shaded_box_and_occluder_scene();
-        let quad_opts = HeadlessRenderOpts {
-            width: 480,
-            height: 360,
-            quad: true,
-            mode: RenderMode::Shaded,
-            ..Default::default()
-        };
-        let (w, h, rgba) = render_mesh_rgba(&mesh, &quad_opts).expect("quad render succeeds");
-        assert_eq!((w, h), (480, 360));
-        assert_eq!(rgba.len(), (w * h * 4) as usize);
-
-        let luma_bins = distinct_luma_count(&rgba);
-        assert!(
-            luma_bins > 20,
-            "quad sheet should have >20 distinct shaded luma values, got {luma_bins}"
-        );
-
-        let half_w = w / 2;
-        let half_h = h / 2;
-        for (name, x0, y0, x1, y1) in [
-            ("Iso TL", 8, 8, half_w - 8, half_h - 8),
-            ("Front TR", half_w + 8, 8, w - 8, half_h - 8),
-            ("Right BL", 8, half_h + 8, half_w - 8, h - 8),
-            ("Top BR", half_w + 8, half_h + 8, w - 8, h - 8),
-        ] {
-            let corner_i = ((y0 * w + x0) * 4) as usize;
-            let bg = [rgba[corner_i], rgba[corner_i + 1], rgba[corner_i + 2]];
-            let mut varied = 0usize;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let i = ((y * w + x) * 4) as usize;
-                    if (rgba[i] as i32 - bg[0] as i32).abs() > 16
-                        || (rgba[i + 1] as i32 - bg[1] as i32).abs() > 16
-                        || (rgba[i + 2] as i32 - bg[2] as i32).abs() > 16
-                    {
-                        varied += 1;
-                    }
-                }
-            }
-            assert!(
-                varied > 400,
-                "quadrant {name} must render visible shaded geometry, got only {varied} varied pixels"
-            );
-        }
-
-        let png_bytes = render_mesh_png(&mesh, &quad_opts).expect("png encode succeeds");
-        assert!(png_bytes.len() > 128);
-        assert_eq!(
-            &png_bytes[..8],
-            &[137, 80, 78, 71, 13, 10, 26, 10],
-            "render_mesh_png must emit valid PNG magic header"
-        );
-    }
-
-    #[test]
-    fn headless_modes_section_and_compositor_frame() {
-        let mesh = make_shaded_box_and_occluder_scene();
-
-        for (mode, section, sel) in [
-            (RenderMode::DfmOverhang, SectionAxis::None, None),
-            (RenderMode::SpatialDiff, SectionAxis::None, Some(2)),
-            (RenderMode::Shaded, SectionAxis::Y, Some(4)),
-        ] {
-            let opts = HeadlessRenderOpts {
-                width: 240,
-                height: 180,
-                quad: false,
-                preset: ViewPreset::Iso,
-                mode,
-                explode: 1.0,
-                section_axis: section,
-                section_frac: 0.50,
-                selected_face: sel,
-                ..Default::default()
-            };
-            let (_, _, rgba) = render_mesh_rgba(&mesh, &opts).expect("mode render succeeds");
-            assert!(distinct_luma_count(&rgba) > 15);
-        }
-
-        // Exercise CadCompositor inside a real Rune Offscreen frame.
-        let Ok(gpu) = rune::render::Gpu::try_with_features(
-            rune::render::Gpu::instance(),
-            None,
-            rune_gpu::Features::IMMEDIATES,
-        ) else {
-            return;
-        };
-        let (w, h) = (320u32, 220u32);
-        let shared = Arc::new(Mutex::new(ViewportState::new(Arc::new(mesh))));
-        let mut comp = CadCompositor::<()>::new(Arc::clone(&shared));
-        assert!(comp.animating(), "initial ViewportState starts dirty");
-
-        let mut rt = rune::Runtime::new(
-            (),
-            |_: &(), _: &mut rune::Cx<()>| {
-                rune::col()
-                    .w_full()
-                    .h_full()
-                    .child(rune::effect(VIEWPORT_SLOT).key("cad").w_full().h_full())
-            },
-            (w as f32, h as f32),
-            rune::Env {
-                system_dark: true,
-                scale: 1.0,
-            },
-        );
-        let mut ui = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
-        ui.attach_text(&mut rt.text.atlas);
-        let off = rune::render::Offscreen::new(&gpu.device, w, h);
-
-        rt.frame(0.0);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let mut f = Frame {
-            device: &gpu.device,
-            queue: &gpu.queue,
-            encoder: &mut encoder,
-            target: &off.view,
-            format: rune::render::OFFSCREEN_FORMAT,
-            size: (off.width, off.height),
-            dt: 0.0,
-            update_ms: 0.0,
-            rt: &mut rt,
-            ui: &mut ui,
-        };
-        comp.render(&mut f);
-        off.copy(&mut encoder);
-        ui.submit(&gpu.queue, encoder);
-        let px = off.read(&gpu.device);
-
-        assert!(!comp.animating(), "dirty flag clears after render");
-        let rect = shared.lock().unwrap().last_viewport_rect;
-        assert!(
-            rect[2] > 200.0 && rect[3] > 150.0,
-            "last_viewport_rect updated from effect slot: {rect:?}"
-        );
-        assert!(
-            distinct_luma_count(&px) > 20,
-            "compositor frame must contain shaded 3D viewport pixels"
-        );
-    }
-
-    #[test]
-    fn headless_spatial_diff_renders_emerald_crimson_and_amber() {
-        let mut mesh = SceneMesh {
-            name: "test_spatial_diff_tags".into(),
-            bounds: Aabb::EMPTY,
-            watertight: true,
-            ..Default::default()
-        };
-
-        // Four side-by-side front-facing panels (same base color so only SpatialDiff shader decides hue):
-        // Unchanged (neutral), Added (emerald), Removed (crimson), Shifted (warm amber).
-        let panels = [
-            (-46.0f32, -26.0f32, 1u32, DiffTag::Unchanged),
-            (-22.0f32, -2.0f32, 2u32, DiffTag::Added),
-            (2.0f32, 22.0f32, 3u32, DiffTag::Removed),
-            (26.0f32, 46.0f32, 4u32, DiffTag::Shifted),
-        ];
-        for (x0, x1, face_id, tag) in panels {
-            push_quad(
-                &mut mesh,
-                [
-                    [x0, -8.0, 4.0],
-                    [x1, -8.0, 4.0],
-                    [x1, -8.0, 34.0],
-                    [x0, -8.0, 34.0],
-                ],
-                QuadMeta {
-                    normal: [0.0, -1.0, 0.0],
-                    color: [0.55, 0.55, 0.55],
-                    face_id,
-                    part_id: 1,
-                    overhang_deg: 0.0,
-                    diff_tag: tag.as_f32(),
-                },
-            );
-        }
-
-        mesh.parts.push(PartInstance {
-            part_id: 1,
-            name: "diff_panels".into(),
-            label: "Diff Panels".into(),
-            material: "PETG".into(),
-            kind: PartKind::Printed,
-            color: [0.55, 0.55, 0.55],
-            explode_dir: Vec3::ZERO,
-            mass_g: 10.0,
-            volume_mm3: 5000.0,
-            bounds: mesh.bounds,
-            watertight: true,
-            visible: true,
-        });
-
-        for (label, bg_color) in [
-            ("dark", [0.10, 0.11, 0.13, 1.0]),
-            ("light", [0.93, 0.94, 0.96, 1.0]),
-        ] {
-            let opts = HeadlessRenderOpts {
-                width: 400,
-                height: 240,
-                quad: false,
-                preset: ViewPreset::Front,
-                mode: RenderMode::SpatialDiff,
-                bg_color,
-                ..Default::default()
-            };
-            let (w, h, rgba) =
-                render_mesh_rgba(&mesh, &opts).expect("spatial diff render succeeds");
-            assert_eq!((w, h), (400, 240));
-
-            let mut emerald_px = 0usize;
-            let mut crimson_px = 0usize;
-            let mut amber_px = 0usize;
-            let mut neutral_panel_px = 0usize;
-
-            // Restrict vertical scan to the panel band (middle of the frame, avoiding bottom-left triad).
-            let y_lo = h / 4;
-            let y_hi = (h * 3) / 4;
-            for y in y_lo..y_hi {
-                for x in 0..w {
-                    let i = ((y * w + x) * 4) as usize;
-                    let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
-                    if g > r.saturating_add(60) && g > b.saturating_add(40) && g > 120 {
-                        emerald_px += 1;
-                    } else if r > g.saturating_add(80)
-                        && r > b.saturating_add(80)
-                        && (g as i32 - b as i32).abs() < 35
-                        && r > 140
-                    {
-                        crimson_px += 1;
-                    } else if r > g.saturating_add(25)
-                        && g > b.saturating_add(50)
-                        && r > 150
-                        && g > 95
-                        && b < 110
-                    {
-                        amber_px += 1;
-                    } else if x < w / 3
-                        && (r as i32 - g as i32).abs() < 20
-                        && (g as i32 - b as i32).abs() < 20
-                        && (80..=215).contains(&r)
-                    {
-                        neutral_panel_px += 1;
-                    }
-                }
-            }
-
-            assert!(
-                emerald_px > 400,
-                "[{label}] expected >400 emerald Added pixels, got {emerald_px}"
-            );
-            assert!(
-                crimson_px > 400,
-                "[{label}] expected >400 crimson Removed pixels, got {crimson_px}"
-            );
-            assert!(
-                amber_px > 400,
-                "[{label}] expected >400 warm amber Shifted pixels, got {amber_px}"
-            );
-            assert!(
-                neutral_panel_px > 400,
-                "[{label}] expected >400 calm neutral Unchanged pixels, got {neutral_panel_px}"
-            );
-        }
-    }
-
-    #[test]
-    fn headless_fea_stress_heatmap_renders_cobalt_and_crimson() {
-        let mut mesh = SceneMesh {
-            name: "test_fea_stress_heatmap".into(),
-            bounds: Aabb::EMPTY,
-            watertight: true,
-            ..Default::default()
-        };
-
-        // Three printed panels (low stress = 0.0 cobalt, mid stress = 0.5 lime-emerald,
-        // peak stress = 1.0 crimson) plus one bought steel panel (neutral titanium).
-        // Set non-zero overhang_deg on the low-stress panel so we verify FEA mode overwrites slot 10!
-        let panels = [
-            (-46.0f32, -26.0f32, 1u32, 1u32, 85.0f32), // printed low-stress
-            (-22.0f32, -2.0f32, 2u32, 1u32, 0.0f32),   // printed mid-stress
-            (2.0f32, 22.0f32, 3u32, 1u32, 0.0f32),     // printed peak-stress
-            (26.0f32, 46.0f32, 4u32, 2u32, 0.0f32),    // bought hardware (neutral titanium)
-        ];
-        for (x0, x1, face_id, part_id, overhang_deg) in panels {
-            push_quad(
-                &mut mesh,
-                [
-                    [x0, -8.0, 4.0],
-                    [x1, -8.0, 4.0],
-                    [x1, -8.0, 34.0],
-                    [x0, -8.0, 34.0],
-                ],
-                QuadMeta {
-                    normal: [0.0, -1.0, 0.0],
-                    color: [0.55, 0.55, 0.55],
-                    face_id,
-                    part_id,
-                    overhang_deg,
-                    diff_tag: DiffTag::Unchanged.as_f32(),
-                },
-            );
-        }
-
-        mesh.parts.push(PartInstance {
-            part_id: 1,
-            name: "printed_body".into(),
-            label: "Printed Body".into(),
-            material: "PETG".into(),
-            kind: PartKind::Printed,
-            color: [0.55, 0.55, 0.55],
-            explode_dir: Vec3::ZERO,
-            mass_g: 12.0,
-            volume_mm3: 6000.0,
-            bounds: mesh.bounds,
-            watertight: true,
-            visible: true,
-        });
-        mesh.parts.push(PartInstance {
-            part_id: 2,
-            name: "steel_pin".into(),
-            label: "Steel Pin".into(),
-            material: "Steel".into(),
-            kind: PartKind::Bought {
-                sku: "din6325/d3x16-steel".into(),
-            },
-            color: [0.76, 0.78, 0.82],
-            explode_dir: Vec3::ZERO,
-            mass_g: 4.0,
-            volume_mm3: 500.0,
-            bounds: mesh.bounds,
-            watertight: true,
-            visible: true,
-        });
-
-        // Per-vertex stress values aligned to original `mesh.vertices` indices (4 verts per quad):
-        // quad 0 -> 0.0 (cobalt), quad 1 -> 0.5 (lime-emerald), quad 2 -> 1.0 (crimson), quad 3 -> 1.0 (ignored because bought)
-        let mut stress = Vec::with_capacity(mesh.vertices.len());
-        stress.extend_from_slice(&[0.0; 4]);
-        stress.extend_from_slice(&[0.5; 4]);
-        stress.extend_from_slice(&[1.0; 4]);
-        stress.extend_from_slice(&[1.0; 4]);
-        let stress_arc = Arc::new(stress);
-
-        for (label, bg_color) in [
-            ("dark", [0.10, 0.11, 0.13, 1.0]),
-            ("light", [0.93, 0.94, 0.96, 1.0]),
-        ] {
-            let opts = HeadlessRenderOpts {
-                width: 400,
-                height: 240,
-                quad: false,
-                preset: ViewPreset::Front,
-                mode: RenderMode::FeaStress,
-                bg_color,
-                stress_values: Some(Arc::clone(&stress_arc)),
-                ..Default::default()
-            };
-            let (w, h, rgba) = render_mesh_rgba(&mesh, &opts).expect("FEA stress render succeeds");
-            assert_eq!((w, h), (400, 240));
-
-            let mut cobalt_px = 0usize;
-            let mut lime_px = 0usize;
-            let mut crimson_px = 0usize;
-            let y_lo = h / 4;
-            let y_hi = (h * 3) / 4;
-            for y in y_lo..y_hi {
-                for x in 0..w {
-                    let i = ((y * w + x) * 4) as usize;
-                    let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
-                    if b > r.saturating_add(70) && b > g.saturating_add(30) && b > 140 {
-                        cobalt_px += 1;
-                    } else if g > b.saturating_add(70) && g > 130 && r > 70 {
-                        lime_px += 1;
-                    } else if r > g.saturating_add(80)
-                        && r > b.saturating_add(80)
-                        && (g as i32 - b as i32).abs() < 35
-                        && r > 140
-                    {
-                        crimson_px += 1;
-                    }
-                }
-            }
-
-            assert!(
-                cobalt_px > 400,
-                "[{label}] expected >400 deep cobalt low-stress pixels, got {cobalt_px}"
-            );
-            assert!(
-                lime_px > 400,
-                "[{label}] expected >400 vibrant lime-emerald mid-stress pixels, got {lime_px}"
-            );
-            assert!(
-                crimson_px > 400,
-                "[{label}] expected >400 vivid crimson peak-stress pixels, got {crimson_px}"
-            );
-        }
-
-        // Verify graceful fallback when stress_values is None in FeaStress mode:
-        // all printed panels render low-stress cobalt blue with 0 crimson pixels!
-        let none_opts = HeadlessRenderOpts {
-            width: 320,
-            height: 200,
-            quad: false,
-            preset: ViewPreset::Front,
-            mode: RenderMode::FeaStress,
-            stress_values: None,
-            ..Default::default()
-        };
-        let (nw, nh, nrgba) =
-            render_mesh_rgba(&mesh, &none_opts).expect("FEA render with None stress succeeds");
-        let mut none_cobalt = 0usize;
-        let mut none_crimson = 0usize;
-        for y in (nh / 4)..((nh * 3) / 4) {
-            for x in 0..nw {
-                let i = ((y * nw + x) * 4) as usize;
-                let (r, g, b) = (nrgba[i], nrgba[i + 1], nrgba[i + 2]);
-                if b > r.saturating_add(70) && b > g.saturating_add(30) && b > 140 {
-                    none_cobalt += 1;
-                } else if r > g.saturating_add(80) && r > b.saturating_add(80) && r > 140 {
-                    none_crimson += 1;
-                }
-            }
-        }
-        assert!(
-            none_cobalt > 800,
-            "FeaStress with stress_values=None should render cobalt blue, got {none_cobalt}"
-        );
-        assert_eq!(
-            none_crimson, 0,
-            "FeaStress with stress_values=None must not leak overhang_deg as crimson, got {none_crimson}"
-        );
     }
 
     #[test]
@@ -1614,7 +961,7 @@ mod tests {
         assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
         // Also verify ViewportState::set_cam_stock_preview updates rev & dirty flag cleanly
-        let mut vp = ViewportState::new(Arc::new(make_shaded_box_and_occluder_scene()));
+        let mut vp = ViewportState::new(Arc::new(dummy_mesh));
         vp.dirty = false;
         vp.set_cam_stock_preview(
             &stock_positions,

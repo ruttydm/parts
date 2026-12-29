@@ -555,10 +555,10 @@ fn gate_5_render_cam_sim_and_16_tool_mcp_stdio() {
         .collect();
     assert_eq!(lines.len(), 6, "expected 6 JSON-RPC responses");
 
-    assert_eq!(lines[0]["result"]["serverInfo"]["version"], "3.1.0");
+    assert_eq!(lines[0]["result"]["serverInfo"]["version"], "4.0.0");
 
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18, "expected exact 18 MCP tools");
+    assert_eq!(tools.len(), 24, "expected exact 24 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in ["parts_cam", "parts_solve", "parts_decompile", "parts_board"] {
         assert!(names.contains(expected), "missing v3.0 MCP tool {expected}");

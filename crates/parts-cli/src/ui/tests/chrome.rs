@@ -36,7 +36,7 @@ fn assert_hangs(rt: &Runtime<AppState>, menu: &str, button: &str, size: (f32, f3
 #[test]
 fn the_top_bar_never_crowds() {
     // The longest title, and the widest verdict.
-    for sample in [POD, ROVER] {
+    for sample in [POD, ROVER, QUAD] {
         let state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         every_desk(state, |rt, _, context| {
             assert_no_overlap(rt, "top_bar", context);
@@ -59,7 +59,7 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
     state.model_menu_open = true;
     every_desk(state, |rt, size, context| {
         assert_hangs(rt, "model_menu", "model_switcher", size, context);
-        for idx in 0..7 {
+        for idx in (0..7).chain([QUAD]) {
             let row = format!("model_pick_{idx}");
             assert!(inside(rt, &row, "model_menu"), "{row}: {context}");
             assert!(
@@ -67,6 +67,7 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
                 "{row} names its file"
             );
         }
+        assert!(says(rt, "model_pick_8", "Quad Drone Pod v4"), "{context}");
         assert!(gone(rt, "model_pick_7"), "no file was opened: {context}");
     });
 
@@ -77,6 +78,10 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
     assert_eq!(rt.state.active_sample, 3);
     assert!(!rt.state.model_menu_open && gone(&rt, "model_menu"));
     assert!(says(&rt, "model_switcher", "Geared Compliant Latch"));
+    press(&mut rt, "model_switcher");
+    press(&mut rt, "model_pick_8");
+    assert_eq!(rt.state.active_sample, QUAD);
+    assert!(says(&rt, "model_switcher", "Quad drone | 6S sensor pod"));
 }
 
 #[test]
@@ -141,23 +146,39 @@ fn the_overlay_menu_offers_only_what_applies() {
         let state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         lenses(&state).into_iter().map(|lens| lens.label).collect()
     };
-    let always = ["Overhang", "FEA", "Modal", "Topo"];
+    let printed = ["Overhang", "FEA", "Modal", "Topo", "Mold fill", "Metrology"];
     for sample in 0..4 {
-        assert_eq!(offered(sample), always, "sample {sample}");
+        assert_eq!(offered(sample), printed, "sample {sample}");
     }
-    assert_eq!(offered(4), ["Overhang", "FEA", "Modal", "Topo", "CAM"]);
-    // Both carry a circuit board that has to stay cool.
-    for sample in [POD, ROVER] {
-        assert_eq!(
-            offered(sample),
-            ["Overhang", "FEA", "Thermal", "Flow", "Modal", "Topo", "CAM"]
-        );
+    let with = |extra: &[&'static str]| -> Vec<&'static str> {
+        let all = [
+            "Overhang",
+            "FEA",
+            "Thermal",
+            "Flow",
+            "Modal",
+            "Topo",
+            "CAM",
+            "Mold fill",
+            "Optics & RF",
+            "Metrology",
+        ];
+        let keep = |label: &&str| printed.contains(label) || extra.contains(label);
+        all.into_iter().filter(keep).collect()
+    };
+    assert_eq!(offered(4), with(&["CAM"]));
+    // Hot electronics have to stay cool, and a KiCad board also has something to receive.
+    assert_eq!(offered(POD), with(&["Thermal", "Flow", "CAM"]));
+    for sample in [ROVER, QUAD] {
+        let all = with(&["Thermal", "Flow", "CAM", "Optics & RF"]);
+        assert_eq!(offered(sample), all, "sample {sample}");
     }
 }
 
 #[test]
 fn the_overlay_menu_names_the_lens_in_use_and_switches_it_off() {
-    let mut state = AppState::new_with_sample(POD, ThemePreset::Graphite);
+    // The longest list there is.
+    let mut state = AppState::new_with_sample(QUAD, ThemePreset::Graphite);
     state.lens_menu_open = true;
     every_desk(state, |rt, size, context| {
         assert_hangs(rt, "lens_menu", "btn_overlay", size, context);

@@ -5,19 +5,22 @@ mod build_it;
 mod chrome;
 mod code;
 mod try_it;
+mod v4;
 mod view;
 
-use super::build_it::{bom_spec, chatter_words, export_formats, orientation_advice};
+use super::build_it::{
+    batch_points, batch_size, bom_spec, chatter_words, export_formats, orientation_advice,
+    turning_point,
+};
 use super::code::{
     edited_range, must_result, parse_safety_factor, reveal_code_line, reveal_face_row,
     tokenize_parts_line,
 };
 use super::controls::{SOLID_ALPHA, step_decimals};
-use super::overlays::{caliper_figures, change_figures};
+use super::overlays::{caliper_figures, change_figures, lab_readout};
 use super::plate::{Detail, chain_loops, plate_shape};
 use super::sidebar::{Process, check_order, part_row_name, part_rows, pattern_stem};
-use super::try_it::bench_verdict;
-use super::try_it::sim_target;
+use super::try_it::{bench_verdict, power_reading, sim_target};
 use super::viewport::fit_label;
 use super::words::{
     Reading, check_label, face_title, failing_measure, fit_measure, leading_quantity,
@@ -148,6 +151,7 @@ const BRACKET_DESKS: [(f32, f32); 3] = [(1280.0, 800.0), (1100.0, 720.0), (960.0
 
 const POD: usize = 5;
 const ROVER: usize = 6;
+const QUAD: usize = 8;
 
 /// Every sample in every theme at the three window sizes, one sample to a test so they run
 /// side by side.
@@ -581,6 +585,11 @@ fn servo_bracket_sidebar_stays_readable() {
 #[test]
 fn actuator_pod_sidebar_stays_readable() {
     sidebar_stays_readable(POD);
+}
+
+#[test]
+fn quad_drone_sidebar_stays_readable() {
+    sidebar_stays_readable(QUAD);
 }
 
 #[test]

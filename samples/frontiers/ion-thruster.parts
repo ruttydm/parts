@@ -1,0 +1,169 @@
+parts 4
+part "Mistral | Hall discharge head and gimbal"
+material = "Ti-6Al-4V Titanium"
+
+# The HV board is a spacing coupon. A 12S upstream pack feeds an isolated 300 V PPU.
+# The two domains are simulated separately. The cyan insert marks the discharge plane.
+
+part yoke {
+    process: cnc
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    extrude(circle(162 mm) - circle(146 mm), 11 mm)
+    |> translate(0 mm, 0 mm, -3 mm)
+}
+
+part pivot {
+    material "Stainless steel"
+    color "#becbd4"
+    cylinder(16 mm, 22 mm)
+    |> rotate(-90 deg, 0 deg, 0 deg)
+    |> pattern_radial(2, 63 mm)
+    |> translate(0 mm, 0 mm, 2 mm)
+}
+
+part back_iron {
+    material "Stainless steel"
+    color "#283748"
+    cylinder(126 mm, 9 mm)
+    |> translate(0 mm, 0 mm, -4 mm)
+}
+
+part pole {
+    material "Stainless steel"
+    color "#8293a5"
+    revolve([(0 mm, 5 mm), (20 mm, 5 mm), (20 mm, 32 mm), (25 mm, 34 mm), (25 mm, 41 mm), (15 mm, 45 mm), (8 mm, 45 mm), (8 mm, 47 mm), (0 mm, 47 mm)], 360 deg)
+}
+
+part inner_coil {
+    material "Copper"
+    color "#d97736"
+    sweep_helix(radius: 24 mm, pitch: 4 mm, turns: 6, wire_d: 3.5 mm, segments_per_turn: 36)
+    |> translate(0 mm, 0 mm, 7 mm)
+}
+
+part outer_coil {
+    material "Copper"
+    color "#d97736"
+    sweep_helix(radius: 59 mm, pitch: 4.5 mm, turns: 6, wire_d: 4 mm, segments_per_turn: 36)
+    |> translate(0 mm, 0 mm, 8 mm)
+}
+
+part ties {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    box(6 mm, 3 mm, 32 mm) |> fillet(1 mm)
+    |> pattern_radial(12, 62.5 mm)
+    |> translate(0 mm, 0 mm, 5 mm)
+}
+
+part anode {
+    material "Copper"
+    color "#eab308"
+    extrude(circle(111 mm) - circle(55 mm), 6 mm)
+    |> translate(0 mm, 0 mm, 5 mm)
+}
+
+part inner_wall {
+    material "Boron nitride"
+    color "#e5e7eb"
+    extrude(circle(68 mm) - circle(55 mm), 31 mm)
+    |> translate(0 mm, 0 mm, 11 mm)
+}
+
+part outer_wall {
+    material "Boron nitride"
+    color "#e5e7eb"
+    extrude(circle(109 mm) - circle(96 mm), 31 mm)
+    |> translate(0 mm, 0 mm, 11 mm)
+}
+
+part plasma {
+    material "Glass"
+    color "#29e6ff"
+    extrude(circle(95 mm) - circle(69 mm), 2 mm)
+    |> translate(0 mm, 0 mm, 34 mm)
+}
+
+part outer_pole {
+    material "Stainless steel"
+    color "#8293a5"
+    extrude(circle(131 mm) - circle(110 mm), 5 mm)
+    |> translate(0 mm, 0 mm, 37 mm)
+}
+
+part screws {
+    material "Stainless steel"
+    color "#283748"
+    cylinder(5 mm, 2 mm)
+    |> pattern_radial(16, 60 mm)
+    |> translate(0 mm, 0 mm, 42 mm)
+}
+
+part keeper {
+    material "Copper"
+    color "#d97736"
+    extrude(circle(30 mm) - circle(18 mm), 3 mm)
+    |> translate(0 mm, 0 mm, 45 mm)
+}
+
+part cathode {
+    material "Ti-6Al-4V Titanium"
+    color "#becbd4"
+    extrude(circle(10 mm) - circle(6 mm), 33 mm)
+    |> translate(71 mm, 0 mm, 8 mm)
+}
+
+part emitter {
+    material "Boron nitride"
+    color "#e5e7eb"
+    extrude(circle(15 mm) - circle(10 mm), 16 mm)
+    |> translate(71 mm, 0 mm, 24 mm)
+}
+
+part bridge {
+    material "Ti-6Al-4V Titanium"
+    color "#283748"
+    box(26 mm, 16 mm, 5 mm) |> fillet(2 mm)
+    |> translate(69 mm, 0 mm, 3 mm)
+}
+
+part converter {
+    material "7075-T6 Aluminum"
+    color "#283748"
+    box(66 mm, 48 mm, 5 mm) |> fillet(3 mm)
+    |> translate(0 mm, 0 mm, -41 mm)
+}
+
+part posts {
+    material "Ti-6Al-4V Titanium"
+    color "#8293a5"
+    cylinder(4 mm, 32 mm)
+    |> pattern_linear(2, 56 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 39 mm, 0 mm)
+    |> translate(-28 mm, -19.5 mm, -36 mm)
+}
+
+part supply {
+    material "PA12-CF"
+    color "#eb354e"
+    box(9 mm, 10 mm, 10 mm) |> fillet(1 mm)
+    |> translate(-63 mm, 0 mm, -36 mm)
+}
+
+# Illustrative offline BOM allowances in EUR. Lead frames are included in each package.
+buy jack = "XT60" x 1 @ 1.20 "Power input"
+buy mcu = "STM32G4" x 1 @ 4.50 "Control IC"
+buy switch_pkg = "MOSFET" x 1 @ 2.40 "Power switch envelope"
+buy ic_leads = "U1-PINS" x 2 @ 0.00 "Included with U1"
+buy fet_leads = "Q1-PINS" x 2 @ 0.00 "Included with Q1"
+
+board "ppu.kicad_pcb" as ppu, at: (0, 0, -36 mm), heat: 3 W
+route wire "supply" from supply.right to ppu.vin, gauge: 16 AWG, min_bend: 10 mm, color: "#eb354e"
+circuit { battery: "12S 5000mAh", bus_v: 300 V, max_current: 1.5 A, mosfet_rds: 16 mOhm }
+
+factory { quantities: [1, 10, 100], region: "EU", provider: "offline" }
+
+must watertight(yoke, inner_wall, outer_wall, cathode)
+must keep creepage above 8 mm
+must keep ampacity

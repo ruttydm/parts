@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Eighteen-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! 24-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
 //! `parts_measure`, `parts_drawing`, `parts_cam`, `parts_solve`, `parts_decompile`,
-//! `parts_board`, `parts_review`, and `parts_set` directly over newline-delimited
+//! `parts_board`, `parts_review`, `parts_set` and six v4 tools directly over newline-delimited
 //! stdin/stdout with zero external transport dependencies.
 
 use crate::cli::agent::{build_review_payload, execute_set_params, parse_set_assignment};
@@ -146,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 18 MCP verbs.
+/// Returns the JSON Schema definitions for all 24 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -154,7 +154,7 @@ pub fn tool_definitions() -> Value {
         "additionalProperties": { "type": "number" }
     });
 
-    json!([
+    let mut tools = json!([
         {
             "name": "parts_check",
             "description": "Compile a `.parts` (or external CAD) file and run calibrated physical proofs (#SOLID!, #CAL!, #FIT!, #WALL!, #CLASH!, #OVERHANG!).",
@@ -792,7 +792,80 @@ pub fn tool_definitions() -> Value {
                 "additionalProperties": false
             }
         }
-    ])
+    ]);
+    let list = tools.as_array_mut().unwrap();
+    for (name, verb) in V4_TOOLS {
+        let spec = crate::cli::schema::v4_command(verb).unwrap();
+        let mut properties =
+            json!({"file":{"type":"string","description":"Design path or sample alias"}});
+        if verb == "scan-diff" {
+            properties["scan"] = json!({"type":"string","description":"PLY, STL or XYZ path, required unless synthetic is true"});
+        }
+        for &(flag, description) in spec.flags {
+            let key = flag.trim_start_matches('-').replace('-', "_");
+            properties[&key] = match key.as_str() {
+                "qty" => {
+                    json!({"oneOf":[{"type":"array","items":{"type":"integer","minimum":1}},{"type":"string"}],"description":"Batch sizes"})
+                }
+                _ => json!({"type":v4_type(&key),"description":description}),
+            };
+        }
+        list.push(json!({"name":name,"description":spec.summary,"inputSchema":{
+            "type":"object","properties":properties,"required":["file"],"additionalProperties":false
+        }}));
+    }
+    tools
+}
+
+const V4_TOOLS: [(&str, &str); 6] = [
+    ("parts_mold", "mold"),
+    ("parts_scan_diff", "scan-diff"),
+    ("parts_circuit", "circuit"),
+    ("parts_sim", "sim"),
+    ("parts_factory", "factory"),
+    ("parts_pr_pack", "pr-pack"),
+];
+fn v4_type(key: &str) -> &'static str {
+    match key {
+        "min_draft" | "tol" | "capacity_mah" | "current_a" | "duration" => "number",
+        "synthetic" => "boolean",
+        _ => "string",
+    }
+}
+
+fn call_v4(verb: &str, args: &Map<String, Value>) -> Result<Value, Value> {
+    let spec = crate::cli::schema::v4_command(verb).unwrap();
+    let mut tail = vec![require_str(args, "file")?];
+    if verb == "scan-diff"
+        && let Some(scan) = optional_str(args, "scan")?
+    {
+        tail.push(scan)
+    }
+    for (key, value) in args {
+        if key == "file" || (key == "scan" && verb == "scan-diff") {
+            continue;
+        }
+        let flag = format!("--{}", key.replace('_', "-"));
+        if key.contains('-') || !spec.flags.iter().any(|(f, _)| *f == flag) {
+            return Err(err_json(format!("unknown argument {key}")));
+        }
+        let raw = match (v4_type(key), value) {
+            ("boolean", Value::Bool(b)) => {
+                if *b {
+                    tail.push(flag)
+                }
+                continue;
+            }
+            ("number", Value::Number(n)) => n.to_string(),
+            ("string", Value::String(s)) => s.clone(),
+            (_, Value::Array(a)) if key == "qty" => {
+                a.iter().map(Value::to_string).collect::<Vec<_>>().join(",")
+            }
+            _ => return Err(err_json(format!("invalid type for {key}"))),
+        };
+        tail.push(format!("{flag}={raw}"));
+    }
+    crate::cli::v4_payload(spec, &tail).map_err(err_json)
 }
 
 fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
@@ -835,7 +908,10 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_review" => call_parts_review(args),
         "parts_set" => call_parts_set(args),
         other => {
-            return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
+            let Some((_, verb)) = V4_TOOLS.iter().find(|(name, _)| *name == other) else {
+                return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
+            };
+            call_v4(verb, args)
         }
     };
 
@@ -1132,6 +1208,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::ModalMode => "modal",
         RenderMode::TopoDensity => "topo",
         RenderMode::CamStock => "cam",
+        RenderMode::MetrologyDev => "metrology-sim",
+        RenderMode::MoldFill => "mold-fill",
+        RenderMode::OpticsRf => "optics-rf",
     };
 
     Ok(json!({
@@ -2445,7 +2524,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 18 verbs
+        // tools/list returns exact 24 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -2469,7 +2548,13 @@ mod tests {
                 "parts_decompile",
                 "parts_board",
                 "parts_review",
-                "parts_set"
+                "parts_set",
+                "parts_mold",
+                "parts_scan_diff",
+                "parts_circuit",
+                "parts_sim",
+                "parts_factory",
+                "parts_pr_pack"
             ]
         );
     }
