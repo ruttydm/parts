@@ -35,7 +35,10 @@ fn orthotropic_stiffness_matrices_are_spd_and_h8_rigid_modes_vanish() {
             PrintOrientation::FlatOnSideY,
         ] {
             let c = orthotropic_stiffness_matrix(props, ori);
-            assert!(is_stiffness_spd(&c), "{mat} / {ori} stiffness matrix must be SPD");
+            assert!(
+                is_stiffness_spd(&c),
+                "{mat} / {ori} stiffness matrix must be SPD"
+            );
 
             let ke = h8_element_stiffness(2.5, 3.0, 2.0, &c);
             // Symmetry check
@@ -70,10 +73,38 @@ fn orthotropic_stiffness_matrices_are_spd_and_h8_rigid_modes_vanish() {
 #[test]
 fn analytical_uniaxial_bar_tension_within_half_percent() {
     let cases = [
-        (FilamentKind::Pla, PrintOrientation::UprightZ, 60.0, 12.0, 12.0, 180.0),
-        (FilamentKind::Petg, PrintOrientation::UprightZ, 50.0, 10.0, 10.0, 120.0),
-        (FilamentKind::Asa, PrintOrientation::FlatOnSideX, 48.0, 12.0, 8.0, 96.0),
-        (FilamentKind::Pa12Cf, PrintOrientation::FlatOnSideX, 70.0, 14.0, 10.0, 280.0),
+        (
+            FilamentKind::Pla,
+            PrintOrientation::UprightZ,
+            60.0,
+            12.0,
+            12.0,
+            180.0,
+        ),
+        (
+            FilamentKind::Petg,
+            PrintOrientation::UprightZ,
+            50.0,
+            10.0,
+            10.0,
+            120.0,
+        ),
+        (
+            FilamentKind::Asa,
+            PrintOrientation::FlatOnSideX,
+            48.0,
+            12.0,
+            8.0,
+            96.0,
+        ),
+        (
+            FilamentKind::Pa12Cf,
+            PrintOrientation::FlatOnSideX,
+            70.0,
+            14.0,
+            10.0,
+            280.0,
+        ),
     ];
 
     for (mat, ori, l, w, h, load_n) in cases {
@@ -115,10 +146,42 @@ fn analytical_uniaxial_bar_tension_within_half_percent() {
 #[test]
 fn analytical_cantilever_beam_timoshenko_within_five_percent() {
     let cases = [
-        ("slender_petg_upright", FilamentKind::Petg, PrintOrientation::UprightZ, 80.0, 12.0, 8.0, 12.0),
-        ("medium_pla_upright", FilamentKind::Pla, PrintOrientation::UprightZ, 50.0, 14.0, 10.0, 25.0),
-        ("slender_pa12cf_flat_y", FilamentKind::Pa12Cf, PrintOrientation::FlatOnSideY, 96.0, 14.0, 10.0, 30.0),
-        ("medium_asa_flat_x", FilamentKind::Asa, PrintOrientation::FlatOnSideX, 48.0, 12.0, 10.0, 18.0),
+        (
+            "slender_petg_upright",
+            FilamentKind::Petg,
+            PrintOrientation::UprightZ,
+            80.0,
+            12.0,
+            8.0,
+            12.0,
+        ),
+        (
+            "medium_pla_upright",
+            FilamentKind::Pla,
+            PrintOrientation::UprightZ,
+            50.0,
+            14.0,
+            10.0,
+            25.0,
+        ),
+        (
+            "slender_pa12cf_flat_y",
+            FilamentKind::Pa12Cf,
+            PrintOrientation::FlatOnSideY,
+            96.0,
+            14.0,
+            10.0,
+            30.0,
+        ),
+        (
+            "medium_asa_flat_x",
+            FilamentKind::Asa,
+            PrintOrientation::FlatOnSideX,
+            48.0,
+            12.0,
+            10.0,
+            18.0,
+        ),
     ];
 
     for (label, mat, ori, l, w, h, load_n) in cases {
@@ -137,17 +200,22 @@ fn analytical_cantilever_beam_timoshenko_within_five_percent() {
         let area = f64::from(w) * f64::from(h);
         let ref_defl = (f64::from(load_n) * f64::from(l).powi(3)) / (3.0 * ec.e1 * i_sec)
             + (f64::from(load_n) * f64::from(l)) / ((5.0 / 6.0) * ec.g13 * area);
-        let ref_stress = (6.0 * f64::from(load_n) * f64::from(l)) / (f64::from(w) * f64::from(h).powi(2));
+        let ref_stress =
+            (6.0 * f64::from(load_n) * f64::from(l)) / (f64::from(w) * f64::from(h).powi(2));
 
-        let defl_err_pct =
-            ((f64::from(res.max_deflection_mm) - ref_defl).abs() / ref_defl) * 100.0;
+        let defl_err_pct = ((f64::from(res.max_deflection_mm) - ref_defl).abs() / ref_defl) * 100.0;
         let stress_err_pct =
             ((f64::from(res.peak_von_mises_mpa) - ref_stress).abs() / ref_stress) * 100.0;
 
         println!(
             "Cantilever {label}: elems={} dofs={} iters={} sim_d={:.4} ref_d={:.4} ({defl_err_pct:.2}%), sim_s={:.2} ref_s={:.2} ({stress_err_pct:.2}%)",
-            res.element_count, res.dof_count, res.pcg_iterations,
-            res.max_deflection_mm, ref_defl, res.peak_von_mises_mpa, ref_stress
+            res.element_count,
+            res.dof_count,
+            res.pcg_iterations,
+            res.max_deflection_mm,
+            ref_defl,
+            res.peak_von_mises_mpa,
+            ref_stress
         );
         assert!(
             defl_err_pct < 5.0,
@@ -235,7 +303,8 @@ part bracket {
         "StressField must identify localized high-stress hotspot zones"
     );
     assert!(
-        upright.stress_field.zones[0].z_tension_ratio > flat_y.stress_field.zones[0].z_tension_ratio,
+        upright.stress_field.zones[0].z_tension_ratio
+            > flat_y.stress_field.zones[0].z_tension_ratio,
         "UprightZ hotspot must show much higher Z-tension delamination ratio than FlatOnSideY"
     );
 }
@@ -293,28 +362,228 @@ fn twenty_part_calculix_fea_oracle_corpus() {
 
     let cases = [
         // 4 Uniaxial bars across all 4 filaments & orientations
-        CorpusCase { name: "01_uniaxial_pla_z", kind: "uniaxial_bar", l: 60.0, w: 12.0, h: 12.0, wall: None, load_n: 200.0, mat: FilamentKind::Pla, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "02_uniaxial_petg_x", kind: "uniaxial_bar", l: 50.0, w: 10.0, h: 10.0, wall: None, load_n: 120.0, mat: FilamentKind::Petg, ori: PrintOrientation::FlatOnSideX },
-        CorpusCase { name: "03_uniaxial_asa_y", kind: "uniaxial_bar", l: 64.0, w: 14.0, h: 10.0, wall: None, load_n: 140.0, mat: FilamentKind::Asa, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "04_uniaxial_pa12cf_x", kind: "uniaxial_bar", l: 72.0, w: 12.0, h: 10.0, wall: None, load_n: 260.0, mat: FilamentKind::Pa12Cf, ori: PrintOrientation::FlatOnSideX },
+        CorpusCase {
+            name: "01_uniaxial_pla_z",
+            kind: "uniaxial_bar",
+            l: 60.0,
+            w: 12.0,
+            h: 12.0,
+            wall: None,
+            load_n: 200.0,
+            mat: FilamentKind::Pla,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "02_uniaxial_petg_x",
+            kind: "uniaxial_bar",
+            l: 50.0,
+            w: 10.0,
+            h: 10.0,
+            wall: None,
+            load_n: 120.0,
+            mat: FilamentKind::Petg,
+            ori: PrintOrientation::FlatOnSideX,
+        },
+        CorpusCase {
+            name: "03_uniaxial_asa_y",
+            kind: "uniaxial_bar",
+            l: 64.0,
+            w: 14.0,
+            h: 10.0,
+            wall: None,
+            load_n: 140.0,
+            mat: FilamentKind::Asa,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "04_uniaxial_pa12cf_x",
+            kind: "uniaxial_bar",
+            l: 72.0,
+            w: 12.0,
+            h: 10.0,
+            wall: None,
+            load_n: 260.0,
+            mat: FilamentKind::Pa12Cf,
+            ori: PrintOrientation::FlatOnSideX,
+        },
         // 12 Solid cantilevers, bracket arms, and enclosure ribs across aspect ratios & orientations
-        CorpusCase { name: "05_slender_petg_z", kind: "cantilever_beam", l: 80.0, w: 12.0, h: 8.0, wall: None, load_n: 10.0, mat: FilamentKind::Petg, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "06_slender_pla_y", kind: "cantilever_beam", l: 76.0, w: 10.0, h: 8.0, wall: None, load_n: 12.0, mat: FilamentKind::Pla, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "07_slender_asa_x", kind: "cantilever_beam", l: 72.0, w: 12.0, h: 8.0, wall: None, load_n: 8.0, mat: FilamentKind::Asa, ori: PrintOrientation::FlatOnSideX },
-        CorpusCase { name: "08_slender_pa12cf_z", kind: "cantilever_beam", l: 96.0, w: 14.0, h: 10.0, wall: None, load_n: 30.0, mat: FilamentKind::Pa12Cf, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "09_bracket_arm_petg_z", kind: "cantilever_beam", l: 54.0, w: 14.0, h: 10.0, wall: None, load_n: 22.0, mat: FilamentKind::Petg, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "10_bracket_arm_pla_x", kind: "cantilever_beam", l: 52.0, w: 16.0, h: 10.0, wall: None, load_n: 20.0, mat: FilamentKind::Pla, ori: PrintOrientation::FlatOnSideX },
-        CorpusCase { name: "11_bracket_arm_asa_y", kind: "cantilever_beam", l: 58.0, w: 12.0, h: 9.0, wall: None, load_n: 16.0, mat: FilamentKind::Asa, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "12_bracket_arm_pa12cf_y", kind: "cantilever_beam", l: 64.0, w: 15.0, h: 10.0, wall: None, load_n: 35.0, mat: FilamentKind::Pa12Cf, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "13_enclosure_rib_petg_z", kind: "cantilever_beam", l: 42.0, w: 8.0, h: 6.0, wall: None, load_n: 9.0, mat: FilamentKind::Petg, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "14_enclosure_rib_pla_y", kind: "cantilever_beam", l: 48.0, w: 10.0, h: 7.0, wall: None, load_n: 14.0, mat: FilamentKind::Pla, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "15_enclosure_rib_asa_z", kind: "cantilever_beam", l: 45.0, w: 9.0, h: 7.0, wall: None, load_n: 11.0, mat: FilamentKind::Asa, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "16_enclosure_rib_pa12cf_x", kind: "cantilever_beam", l: 50.0, w: 10.0, h: 8.0, wall: None, load_n: 18.0, mat: FilamentKind::Pa12Cf, ori: PrintOrientation::FlatOnSideX },
+        CorpusCase {
+            name: "05_slender_petg_z",
+            kind: "cantilever_beam",
+            l: 80.0,
+            w: 12.0,
+            h: 8.0,
+            wall: None,
+            load_n: 10.0,
+            mat: FilamentKind::Petg,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "06_slender_pla_y",
+            kind: "cantilever_beam",
+            l: 76.0,
+            w: 10.0,
+            h: 8.0,
+            wall: None,
+            load_n: 12.0,
+            mat: FilamentKind::Pla,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "07_slender_asa_x",
+            kind: "cantilever_beam",
+            l: 72.0,
+            w: 12.0,
+            h: 8.0,
+            wall: None,
+            load_n: 8.0,
+            mat: FilamentKind::Asa,
+            ori: PrintOrientation::FlatOnSideX,
+        },
+        CorpusCase {
+            name: "08_slender_pa12cf_z",
+            kind: "cantilever_beam",
+            l: 96.0,
+            w: 14.0,
+            h: 10.0,
+            wall: None,
+            load_n: 30.0,
+            mat: FilamentKind::Pa12Cf,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "09_bracket_arm_petg_z",
+            kind: "cantilever_beam",
+            l: 54.0,
+            w: 14.0,
+            h: 10.0,
+            wall: None,
+            load_n: 22.0,
+            mat: FilamentKind::Petg,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "10_bracket_arm_pla_x",
+            kind: "cantilever_beam",
+            l: 52.0,
+            w: 16.0,
+            h: 10.0,
+            wall: None,
+            load_n: 20.0,
+            mat: FilamentKind::Pla,
+            ori: PrintOrientation::FlatOnSideX,
+        },
+        CorpusCase {
+            name: "11_bracket_arm_asa_y",
+            kind: "cantilever_beam",
+            l: 58.0,
+            w: 12.0,
+            h: 9.0,
+            wall: None,
+            load_n: 16.0,
+            mat: FilamentKind::Asa,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "12_bracket_arm_pa12cf_y",
+            kind: "cantilever_beam",
+            l: 64.0,
+            w: 15.0,
+            h: 10.0,
+            wall: None,
+            load_n: 35.0,
+            mat: FilamentKind::Pa12Cf,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "13_enclosure_rib_petg_z",
+            kind: "cantilever_beam",
+            l: 42.0,
+            w: 8.0,
+            h: 6.0,
+            wall: None,
+            load_n: 9.0,
+            mat: FilamentKind::Petg,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "14_enclosure_rib_pla_y",
+            kind: "cantilever_beam",
+            l: 48.0,
+            w: 10.0,
+            h: 7.0,
+            wall: None,
+            load_n: 14.0,
+            mat: FilamentKind::Pla,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "15_enclosure_rib_asa_z",
+            kind: "cantilever_beam",
+            l: 45.0,
+            w: 9.0,
+            h: 7.0,
+            wall: None,
+            load_n: 11.0,
+            mat: FilamentKind::Asa,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "16_enclosure_rib_pa12cf_x",
+            kind: "cantilever_beam",
+            l: 50.0,
+            w: 10.0,
+            h: 8.0,
+            wall: None,
+            load_n: 18.0,
+            mat: FilamentKind::Pa12Cf,
+            ori: PrintOrientation::FlatOnSideX,
+        },
         // 4 Hollow rectangular box-beams (slender L/W >= 8, wall = W/6 = H/6 for exact voxel section)
-        CorpusCase { name: "17_hollow_tube_petg_z", kind: "hollow_box_beam", l: 108.0, w: 12.0, h: 12.0, wall: Some(2.0), load_n: 14.0, mat: FilamentKind::Petg, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "18_hollow_tube_pla_y", kind: "hollow_box_beam", l: 120.0, w: 15.0, h: 15.0, wall: Some(2.5), load_n: 26.0, mat: FilamentKind::Pla, ori: PrintOrientation::FlatOnSideY },
-        CorpusCase { name: "19_hollow_tube_asa_z", kind: "hollow_box_beam", l: 96.0, w: 12.0, h: 12.0, wall: Some(2.0), load_n: 12.0, mat: FilamentKind::Asa, ori: PrintOrientation::UprightZ },
-        CorpusCase { name: "20_hollow_tube_pa12cf_y", kind: "hollow_box_beam", l: 132.0, w: 15.0, h: 15.0, wall: Some(2.5), load_n: 36.0, mat: FilamentKind::Pa12Cf, ori: PrintOrientation::FlatOnSideY },
+        CorpusCase {
+            name: "17_hollow_tube_petg_z",
+            kind: "hollow_box_beam",
+            l: 108.0,
+            w: 12.0,
+            h: 12.0,
+            wall: Some(2.0),
+            load_n: 14.0,
+            mat: FilamentKind::Petg,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "18_hollow_tube_pla_y",
+            kind: "hollow_box_beam",
+            l: 120.0,
+            w: 15.0,
+            h: 15.0,
+            wall: Some(2.5),
+            load_n: 26.0,
+            mat: FilamentKind::Pla,
+            ori: PrintOrientation::FlatOnSideY,
+        },
+        CorpusCase {
+            name: "19_hollow_tube_asa_z",
+            kind: "hollow_box_beam",
+            l: 96.0,
+            w: 12.0,
+            h: 12.0,
+            wall: Some(2.0),
+            load_n: 12.0,
+            mat: FilamentKind::Asa,
+            ori: PrintOrientation::UprightZ,
+        },
+        CorpusCase {
+            name: "20_hollow_tube_pa12cf_y",
+            kind: "hollow_box_beam",
+            l: 132.0,
+            w: 15.0,
+            h: 15.0,
+            wall: Some(2.5),
+            load_n: 36.0,
+            mat: FilamentKind::Pa12Cf,
+            ori: PrintOrientation::FlatOnSideY,
+        },
     ];
     assert_eq!(cases.len(), 20);
 
@@ -433,10 +702,16 @@ fn mesh_fea_on_bearing_block_and_enclosure_produces_stress_field() {
             target_voxels_longest: 16,
         },
     );
-    assert!(bres.element_count > 50, "expected voxelized housing elements");
+    assert!(
+        bres.element_count > 50,
+        "expected voxelized housing elements"
+    );
     assert!(bres.peak_von_mises_mpa > 0.1);
     assert!(bres.max_deflection_mm > 0.0);
-    assert_eq!(bres.stress_field.vertex_stress_01.len(), bmesh.vertices.len());
+    assert_eq!(
+        bres.stress_field.vertex_stress_01.len(),
+        bmesh.vertices.len()
+    );
     assert!(!bres.stress_field.zones.is_empty());
 
     let edoc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
@@ -455,7 +730,10 @@ fn mesh_fea_on_bearing_block_and_enclosure_produces_stress_field() {
         },
     );
     assert!(eres.element_count > 50);
-    assert_eq!(eres.stress_field.vertex_stress_01.len(), emesh.vertices.len());
+    assert_eq!(
+        eres.stress_field.vertex_stress_01.len(),
+        emesh.vertices.len()
+    );
 }
 
 #[test]
@@ -484,7 +762,11 @@ fn kinematics_sweep_tipping_snap_fit_and_xpbd_try_it_suite() {
         16,
     );
     println!("CableClip latch-vs-pin 0..115 sweep: {}", pin_sweep.note);
-    assert!(pin_sweep.clear, "expected latch-vs-pin 0..115 deg clear: {}", pin_sweep.note);
+    assert!(
+        pin_sweep.clear,
+        "expected latch-vs-pin 0..115 deg clear: {}",
+        pin_sweep.note
+    );
     assert!(pin_sweep.min_clearance_mm > 0.05);
 
     // 1b. Declarative two-part hinged arm & base stop: clear 0..90 deg, collides swinging -25 deg!
@@ -519,7 +801,11 @@ part arm {
         14,
     );
     println!("Hinged arm upward sweep: {}", rev_clear.note);
-    assert!(rev_clear.clear, "upward swing must stay collision-free: {}", rev_clear.note);
+    assert!(
+        rev_clear.clear,
+        "upward swing must stay collision-free: {}",
+        rev_clear.note
+    );
     assert!(rev_clear.min_clearance_mm > 1.0);
 
     let rev_clash = check_joint_sweep(
@@ -556,7 +842,11 @@ part arm {
         },
         8,
     );
-    assert!(pris_clear.clear, "prismatic lift must clear: {}", pris_clear.note);
+    assert!(
+        pris_clear.clear,
+        "prismatic lift must clear: {}",
+        pris_clear.note
+    );
 
     let pris_clash = check_joint_sweep(
         &hinge_mesh,
@@ -589,7 +879,11 @@ part arm {
         },
         10,
     );
-    assert!(helical_clear.clear, "upward helix must clear: {}", helical_clear.note);
+    assert!(
+        helical_clear.clear,
+        "upward helix must clear: {}",
+        helical_clear.note
+    );
 
     let cyl_clear = check_joint_sweep(
         &hinge_mesh,
@@ -606,7 +900,11 @@ part arm {
         },
         9,
     );
-    assert!(cyl_clear.clear, "cylindrical lift+rotate must clear: {}", cyl_clear.note);
+    assert!(
+        cyl_clear.clear,
+        "cylindrical lift+rotate must clear: {}",
+        cyl_clear.note
+    );
 
     // 2. Tipping stability: wide bearing block stable vs narrow tall column under lateral push tips
     let bdoc = parse_parts(sample_bearing_block_source(), None).unwrap();
@@ -625,7 +923,10 @@ part arm {
     let tall_mesh = build_scene_for_doc(&tall_doc, &BTreeMap::new(), 0.0).unwrap();
     let tip_tall = check_tipping_stability(&tall_mesh, 15.0, None);
     println!("TallTower tipping: {}", tip_tall.note);
-    assert!(!tip_tall.stable_at_tilt, "80mm tall x 10mm wide tower must tip before 15 deg");
+    assert!(
+        !tip_tall.stable_at_tilt,
+        "80mm tall x 10mm wide tower must tip before 15 deg"
+    );
     assert!(tip_tall.critical_tilt_deg < 8.0);
 
     let tip_pushed = check_tipping_stability(
@@ -633,7 +934,10 @@ part arm {
         0.0,
         Some((Vec3::new(0.0, 0.0, 40.0), Vec3::new(20.0, 0.0, 0.0))),
     );
-    assert!(!tip_pushed.stable_at_tilt, "20 N side push at z=40 mm must tip 50g part");
+    assert!(
+        !tip_pushed.stable_at_tilt,
+        "20 N side push at z=40 mm must tip 50g part"
+    );
 
     // 3. Tapered cantilever snap-fit curves: tapered beam reduces strain vs uniform beam
     let uniform_spec = SnapFitSpec {
@@ -656,16 +960,28 @@ part arm {
     let rep_tapered = compute_snap_fit_curve(&tapered_spec);
     println!(
         "SnapFit PLA uniform: strain={:.2}% (allow {:.1}%, pass={}), insert={:.1} N, hold={:.1} N",
-        rep_uniform.max_strain_pct, rep_uniform.allowable_strain_pct, rep_uniform.passes_strain,
-        rep_uniform.peak_insertion_n, rep_uniform.retention_n
+        rep_uniform.max_strain_pct,
+        rep_uniform.allowable_strain_pct,
+        rep_uniform.passes_strain,
+        rep_uniform.peak_insertion_n,
+        rep_uniform.retention_n
     );
     println!(
         "SnapFit PETG tapered: strain={:.2}% (allow {:.1}%, pass={}), insert={:.1} N, hold={:.1} N",
-        rep_tapered.max_strain_pct, rep_tapered.allowable_strain_pct, rep_tapered.passes_strain,
-        rep_tapered.peak_insertion_n, rep_tapered.retention_n
+        rep_tapered.max_strain_pct,
+        rep_tapered.allowable_strain_pct,
+        rep_tapered.passes_strain,
+        rep_tapered.peak_insertion_n,
+        rep_tapered.retention_n
     );
-    assert!(!rep_uniform.passes_strain, "stiff uniform PLA snap should exceed 2.0% strain");
-    assert!(rep_tapered.passes_strain, "tapered PETG snap should stay safely below 3.5% strain");
+    assert!(
+        !rep_uniform.passes_strain,
+        "stiff uniform PLA snap should exceed 2.0% strain"
+    );
+    assert!(
+        rep_tapered.passes_strain,
+        "tapered PETG snap should stay safely below 3.5% strain"
+    );
     assert!(rep_tapered.max_strain_pct < rep_uniform.max_strain_pct);
     assert!(rep_tapered.retention_n > rep_tapered.peak_insertion_n);
     assert_eq!(rep_tapered.curve.len(), 25);
@@ -693,14 +1009,19 @@ part arm {
     );
     assert_eq!(try_clip_a.dt_hz, 120);
     assert_eq!(try_clip_a.frames_simulated, 120);
-    assert!(try_clip_a.passed, "CableClip Try-It should pass: {:?}", try_clip_a.assertions);
+    assert!(
+        try_clip_a.passed,
+        "CableClip Try-It should pass: {:?}",
+        try_clip_a.assertions
+    );
     // Bit-for-bit determinism check
     assert_eq!(
         try_clip_a.final_angles_deg, try_clip_b.final_angles_deg,
         "120 Hz XPBD solver must be bit-for-bit deterministic"
     );
 
-    let try_bearing = run_try_it_suite(&bdoc, &bmesh, &bdoc.current_params(), &SimInputs::default());
+    let try_bearing =
+        run_try_it_suite(&bdoc, &bmesh, &bdoc.current_params(), &SimInputs::default());
     assert!(
         try_bearing.passed,
         "BearingBlock Try-It should pass: {:?}",
@@ -728,9 +1049,24 @@ part arm {
         "Geared Snap Latch Try-It should pass: {:?}",
         try_gear.assertions
     );
-    assert!(try_gear.assertions.iter().any(|a| a.name == "expect_gear_turns_freely" && a.passed));
-    assert!(try_gear.assertions.iter().any(|a| a.name == "expect_latch_latches" && a.passed));
-    assert!(try_gear.assertions.iter().any(|a| a.name == "expect_snap_strain_safe" && a.passed));
+    assert!(
+        try_gear
+            .assertions
+            .iter()
+            .any(|a| a.name == "expect_gear_turns_freely" && a.passed)
+    );
+    assert!(
+        try_gear
+            .assertions
+            .iter()
+            .any(|a| a.name == "expect_latch_latches" && a.passed)
+    );
+    assert!(
+        try_gear
+            .assertions
+            .iter()
+            .any(|a| a.name == "expect_snap_strain_safe" && a.passed)
+    );
 }
 
 #[test]
@@ -847,7 +1183,8 @@ fn xpbd_featherstone_gear_inertia_detent_and_limits() {
 fn adaptive_h8_refinement_on_geared_latch_converges_with_beam_theory_and_declared_load() {
     let gdoc = parse_parts(sample_geared_latch_source(), None).expect("parse geared latch");
     let gparams = gdoc.current_params();
-    let mesh45 = build_scene_for_doc(&gdoc, &BTreeMap::new(), 45.0).expect("build geared latch 45°");
+    let mesh45 =
+        build_scene_for_doc(&gdoc, &BTreeMap::new(), 45.0).expect("build geared latch 45°");
 
     // 1. At 35 N overload / 45° latch angle: adaptive L2 H8 FEA must trigger and agree closely
     //    with analytical beam-theory hook-root stress (eliminating the old coarse 6.0x vs 1.2x gap!).
@@ -992,7 +1329,10 @@ fn adaptive_h8_refinement_on_geared_latch_converges_with_beam_theory_and_declare
 
     let v24 = evaluate_declared_load(&gdoc, &mesh45, 24.0, 1.8, 45.0);
     println!("evaluate_declared_load 24 N: {v24:?}");
-    assert!(!v24.passed && v24.warn, "24 N should warn (above 1.5 floor, below 1.8 target)");
+    assert!(
+        !v24.passed && v24.warn,
+        "24 N should warn (above 1.5 floor, below 1.8 target)"
+    );
 
     let v35 = evaluate_declared_load(&gdoc, &mesh45, 35.0, 1.8, 45.0);
     println!("evaluate_declared_load 35 N: {v35:?}");

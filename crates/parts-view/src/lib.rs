@@ -819,12 +819,7 @@ mod tests {
         );
         push_quad(
             &mut mesh,
-            [
-                [-hx, -hy, hz],
-                [hx, -hy, hz],
-                [hx, hy, hz],
-                [-hx, hy, hz],
-            ],
+            [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
             QuadMeta {
                 normal: [0.0, 0.0, 1.0],
                 color: [0.72, 0.78, 0.86],
@@ -1241,7 +1236,8 @@ mod tests {
                 bg_color,
                 ..Default::default()
             };
-            let (w, h, rgba) = render_mesh_rgba(&mesh, &opts).expect("spatial diff render succeeds");
+            let (w, h, rgba) =
+                render_mesh_rgba(&mesh, &opts).expect("spatial diff render succeeds");
             assert_eq!((w, h), (400, 240));
 
             let mut emerald_px = 0usize;
@@ -1474,35 +1470,36 @@ mod tests {
         let mut stock_colors: Vec<[f32; 3]> = Vec::new();
         let mut stock_indices: Vec<u32> = Vec::new();
 
-        let mut push_stock_box = |x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, rgb: [f32; 3]| {
-            let faces = [
-                // Top (+Z)
-                [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
-                // Front (-Y)
-                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
-                // Right (+X)
-                [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
-                // Back (+Y)
-                [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
-                // Left (-X)
-                [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
-                // Bottom (-Z)
-                [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
-            ];
-            for quad in faces {
-                let base = stock_positions.len() as u32;
-                stock_positions.extend_from_slice(&quad);
-                stock_colors.extend_from_slice(&[rgb; 4]);
-                stock_indices.extend_from_slice(&[
-                    base,
-                    base + 1,
-                    base + 2,
-                    base,
-                    base + 2,
-                    base + 3,
-                ]);
-            }
-        };
+        let mut push_stock_box =
+            |x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32, rgb: [f32; 3]| {
+                let faces = [
+                    // Top (+Z)
+                    [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                    // Front (-Y)
+                    [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                    // Right (+X)
+                    [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+                    // Back (+Y)
+                    [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+                    // Left (-X)
+                    [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+                    // Bottom (-Z)
+                    [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+                ];
+                for quad in faces {
+                    let base = stock_positions.len() as u32;
+                    stock_positions.extend_from_slice(&quad);
+                    stock_colors.extend_from_slice(&[rgb; 4]);
+                    stock_indices.extend_from_slice(&[
+                        base,
+                        base + 1,
+                        base + 2,
+                        base,
+                        base + 2,
+                        base + 3,
+                    ]);
+                }
+            };
 
         // Four stepped CNC dexel stock regions:
         // Virgin aluminum, satin machined, amber rest material, and vivid red gouge.
@@ -1513,9 +1510,13 @@ mod tests {
 
         // Colored 3D CNC toolpath lines: teal rapid, cyan roughing, gold helical bore, red gouge.
         let mut toolpath_segments: Vec<([f32; 3], [f32; 3], [f32; 3])> = vec![
-            ([-32.0, -14.0, 28.0], [32.0, -14.0, 28.0], [0.08, 0.86, 0.82]), // teal rapid
-            ([-32.0, 0.0, 24.0], [14.0, 0.0, 24.0], [0.10, 0.58, 0.98]),     // cyan roughing
-            ([18.0, 4.0, 16.0], [34.0, 4.0, 16.0], [0.98, 0.16, 0.16]),      // red gouge move
+            (
+                [-32.0, -14.0, 28.0],
+                [32.0, -14.0, 28.0],
+                [0.08, 0.86, 0.82],
+            ), // teal rapid
+            ([-32.0, 0.0, 24.0], [14.0, 0.0, 24.0], [0.10, 0.58, 0.98]), // cyan roughing
+            ([18.0, 4.0, 16.0], [34.0, 4.0, 16.0], [0.98, 0.16, 0.16]),  // red gouge move
         ];
         // Gold helical bore descending into machined region
         let helix_steps = 16usize;

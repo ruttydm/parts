@@ -1,0 +1,1570 @@
+#![forbid(unsafe_code)]
+
+//! Offline CLI & diagnostic schema (`parts schema`) and verified `.parts` project scaffolding
+//! (`parts init`).
+
+use super::output::{
+    self, emit_cli_error, emit_json, emit_load_error, emit_usage_error, outln, shell_quote_arg,
+    suggest_closest,
+};
+use serde::Serialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+// ============================================================================
+// 3. `parts schema`
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+struct SchemaFlag {
+    flag: &'static str,
+    description: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SchemaCommand {
+    name: &'static str,
+    group: &'static str,
+    summary: &'static str,
+    synopsis: &'static str,
+    flags: Vec<SchemaFlag>,
+    exit_codes: BTreeMap<&'static str, &'static str>,
+    json_fields: Vec<&'static str>,
+    examples: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SchemaDiagnostic {
+    code: &'static str,
+    category: &'static str,
+    meaning: &'static str,
+    recovery: &'static str,
+}
+
+fn exit_map_check() -> BTreeMap<&'static str, &'static str> {
+    BTreeMap::from([
+        ("0", "all checks/proofs passed"),
+        ("1", "one or more physical proof or strict warning failures"),
+        ("2", "usage, syntax, I/O, or runtime error"),
+    ])
+}
+
+fn exit_map_standard() -> BTreeMap<&'static str, &'static str> {
+    BTreeMap::from([
+        ("0", "command completed successfully"),
+        ("1", "domain lookup or verification failed"),
+        ("2", "usage, syntax, I/O, or runtime error"),
+    ])
+}
+
+fn all_schema_commands() -> Vec<SchemaCommand> {
+    vec![
+        // Review & Inspect
+        SchemaCommand {
+            name: "review",
+            group: "Review & Inspect",
+            summary: "One-shot agent engineering briefing combining pins, checks, params, git diff, adjoint sensitivity levers, and next_actions.",
+            synopsis: "parts review <file> [--cal <cal.toml>] [--strict] [--param k=v ...] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--cal <path>",
+                    description: "Dated printer calibration TOML profile",
+                },
+                SchemaFlag {
+                    flag: "--strict",
+                    description: "Exit 1 on warnings in addition to failures",
+                },
+                SchemaFlag {
+                    flag: "--param k=v",
+                    description: "Temporary non-destructive parameter override",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit machine-readable JSON review payload",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "ok",
+                "file",
+                "title",
+                "material",
+                "passed",
+                "pass_count",
+                "warn_count",
+                "fail_count",
+                "summary",
+                "pins",
+                "issues",
+                "params",
+                "diff",
+                "levers",
+                "next_actions",
+            ],
+            examples: vec!["parts review samples/bearing-block.parts --json"],
+        },
+        SchemaCommand {
+            name: "inspect",
+            group: "Review & Inspect",
+            summary: "Inspect exact named semantic faces, bores, bounding box, mass, parts, and recognized CAD features.",
+            synopsis: "parts inspect <file> [face] [--features] [--param k=v ...] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--features",
+                    description: "Run automatic mechanical feature recognition",
+                },
+                SchemaFlag {
+                    flag: "--param k=v",
+                    description: "Override bounded parameter (repeatable)",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit JSON summary or single-face metadata",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "name",
+                "title",
+                "watertight",
+                "total_mass_g",
+                "bounds_mm",
+                "part_count",
+                "face_count",
+                "faces",
+                "recognized_features",
+            ],
+            examples: vec![
+                "parts inspect bearing-block --json",
+                "parts inspect bearing-block housing.seat --json",
+            ],
+        },
+        SchemaCommand {
+            name: "measure",
+            group: "Review & Inspect",
+            summary: "Measure exact 3D plane/cylinder/surface distance, pitch, coaxiality, and wall clearance between two semantic faces.",
+            synopsis: "parts measure <file> <face_a> <face_b> [-o <measure.png>] [--views iso|quad] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "-o <png>",
+                    description: "Render amber 3D caliper dimension overlay PNG",
+                },
+                SchemaFlag {
+                    flag: "--views <preset>",
+                    description: "Camera preset (iso|quad|front|right|top)",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit exact measurement JSON",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "face_a",
+                "face_b",
+                "kind",
+                "primary_mm",
+                "primary_label",
+                "angle_deg",
+                "wall_clearance_mm",
+                "min_surface_gap_mm",
+                "summary",
+                "agent_snippet",
+            ],
+            examples: vec![
+                "parts measure bearing-block housing.mounts[left] housing.mounts[right] --json",
+            ],
+        },
+        SchemaCommand {
+            name: "diff",
+            group: "Review & Inspect",
+            summary: "Compute 3D spatial face/bore/volume/mass diff against a baseline file, Git HEAD, or default parameters.",
+            synopsis: "parts diff <file> [--against <baseline|HEAD>] [--param k=v ...] [-o <diff.png>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--against <ref>",
+                    description: "Baseline file path or `HEAD`",
+                },
+                SchemaFlag {
+                    flag: "-o <png>",
+                    description: "Render green/red/amber spatial diff PNG",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit volumetric IoU, bore drifts, and face lists",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "file",
+                "baseline",
+                "volumetric_iou",
+                "volume_delta_mm3",
+                "mass_delta_g",
+                "bbox_delta_mm",
+                "shifted_faces",
+                "bore_drifts",
+            ],
+            examples: vec!["parts diff samples/bearing-block.parts --against HEAD --json"],
+        },
+        SchemaCommand {
+            name: "notes",
+            group: "Review & Inspect",
+            summary: "Read named-face 3D viewport review pins from the sidecar `<stem>.view.toml` file.",
+            synopsis: "parts notes <file> [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit review pins array as JSON",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["file", "title", "pins"],
+            examples: vec!["parts notes samples/bearing-block.parts --json"],
+        },
+        SchemaCommand {
+            name: "board",
+            group: "Review & Inspect",
+            summary: "Inspect KiCad `.kicad_pcb` or `.parts` `board` declarations, port cutouts, thermal ICs, and `#CREEPAGE!` compliance.",
+            synopsis: "parts board <file> [--min-creepage 2.5] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--min-creepage <mm>",
+                    description: "Minimum HV creepage clearance in mm",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit ECAD inspection report JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec!["passed", "boards"],
+            examples: vec!["parts board samples/rover-actuator/rover-actuator.parts --json"],
+        },
+        SchemaCommand {
+            name: "harness",
+            group: "Review & Inspect",
+            summary: "Evaluate 3D routed wire harnesses (`#BEND!`, obstacle clearance) and export cut-list CSV.",
+            synopsis: "parts harness <file> [--cut-list <wires.csv>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--cut-list <csv>",
+                    description: "Write wire harness cut-list CSV",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit wire lengths, bend radii, and BOM JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "all_ok",
+                "wire_count",
+                "total_length_mm",
+                "total_mass_g",
+                "wires",
+                "bom",
+            ],
+            examples: vec!["parts harness samples/rover-actuator/rover-actuator.parts --json"],
+        },
+        SchemaCommand {
+            name: "decompile",
+            group: "Review & Inspect",
+            summary: "Decompile external STEP AP214/AP242 geometry into clean parametric `.parts 3` source.",
+            synopsis: "parts decompile <file.step> [-o <out.parts>] [--title <name>] [--material <mat>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "-o <path>",
+                    description: "Write generated `.parts` source to disk",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit recognized features and verified compile status",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "file",
+                "verified_compile",
+                "envelope_mm",
+                "recognized_features",
+                "bores",
+                "bosses",
+                "pockets",
+                "param_count",
+                "source",
+            ],
+            examples: vec!["parts decompile bracket.step -o bracket.parts --json"],
+        },
+        // Safe Param Edits
+        SchemaCommand {
+            name: "set",
+            group: "Safe Param Edits",
+            summary: "Deterministically rewrite one or more `.parts` parameters with `#REF!`, `#UNIT!`, and `#RANGE!` validation (preserving comments).",
+            synopsis: "parts set <file> name=value [name2=value2 ...] [--force] [--check] [--cal <cal.toml>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--force",
+                    description: "Allow values outside declared `in min..max` range",
+                },
+                SchemaFlag {
+                    flag: "--check",
+                    description: "Run `parts check` before & after and report deltas",
+                },
+                SchemaFlag {
+                    flag: "--cal <path>",
+                    description: "Calibration profile used with `--check`",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit structured JSON change & proof delta report",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "ok",
+                "file",
+                "forced",
+                "changes",
+                "checked",
+                "before_passed",
+                "after_passed",
+                "before_fail_count",
+                "after_fail_count",
+                "mass_before_g",
+                "mass_after_g",
+                "next_actions",
+            ],
+            examples: vec!["parts set bracket.parts wall=5.5mm pitch=56mm --check --json"],
+        },
+        SchemaCommand {
+            name: "init",
+            group: "Safe Param Edits",
+            summary: "Scaffold a clean, idiomatic, compiling `.parts` template that passes `parts check` out of the box.",
+            synopsis: "parts init <path.parts> [--template bracket|enclosure|mechanism|cnc|mechatronic] [--force] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--template <name>",
+                    description: "Template: bracket (default), enclosure, mechanism, cnc, mechatronic",
+                },
+                SchemaFlag {
+                    flag: "--force",
+                    description: "Overwrite an existing file",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit created path, template, and next_actions JSON",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["ok", "file", "template", "title", "params", "next_actions"],
+            examples: vec!["parts init mount.parts --template bracket --json"],
+        },
+        // Verify & Simulate
+        SchemaCommand {
+            name: "check",
+            group: "Verify & Simulate",
+            summary: "Compile a `.parts` model and evaluate calibrated physical proofs (`#SOLID!`, `#FIT!`, `#CAL!`, `#WALL!`, `#CLASH!`, `#OVERHANG!`, ...).",
+            synopsis: "parts check <file> [--strict] [--cal <cal.toml>] [--require-exact] [--param k=v ...] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--strict",
+                    description: "Treat warnings as check failures (exit 1)",
+                },
+                SchemaFlag {
+                    flag: "--cal <path>",
+                    description: "Dated printer calibration TOML",
+                },
+                SchemaFlag {
+                    flag: "--require-exact",
+                    description: "Fail `#APPROX!` if any mesh solid lacks exact B-rep provenance",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit full ProofReport JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "model_name",
+                "passed",
+                "pass_count",
+                "warn_count",
+                "fail_count",
+                "checks",
+                "watertight",
+                "clash_count",
+            ],
+            examples: vec!["parts check samples/bearing-block.parts --strict --json"],
+        },
+        SchemaCommand {
+            name: "try",
+            group: "Verify & Simulate",
+            summary: "Run orthotropic H8 FEA, XPBD mechanism kinematics, adjoint gradients, thermal CHT, LBM CFD, magnetics, modal, drop, Monte Carlo, and warp physics.",
+            synopsis: "parts try <file> [--fea] [--gradients] [--thermal] [--cfd] [--modal] [--magnet] [--drop <m>] [--montecarlo <N>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--fea",
+                    description: "Run linear orthotropic H8 FEA",
+                },
+                SchemaFlag {
+                    flag: "--gradients",
+                    description: "Compute adjoint parametric sensitivities (dSF/dp, dMass/dp)",
+                },
+                SchemaFlag {
+                    flag: "--thermal / --cfd",
+                    description: "Run 3D CHT thermal and D3Q19 LBM CFD",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit simulation metrics JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec!["passed", "fea", "gradients", "thermal", "cfd", "modal"],
+            examples: vec!["parts try bearing-block --fea --gradients --json"],
+        },
+        SchemaCommand {
+            name: "optimize",
+            group: "Verify & Simulate",
+            summary: "Run overhang- or CNC-aware SIMP topology and graded-infill optimization.",
+            synopsis: "parts optimize <file> [--vol-frac 0.45] [--overhang 45|--cnc-3axis|--free] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--vol-frac <f>",
+                    description: "Target solid volume fraction (0.15..0.90)",
+                },
+                SchemaFlag {
+                    flag: "--overhang <deg>",
+                    description: "Self-supporting overhang angle filter",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit SIMP optimization report JSON",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "achieved_vol_frac",
+                "compliance_reduction_pct",
+                "recommendations",
+            ],
+            examples: vec!["parts optimize bearing-block --vol-frac 0.45 --json"],
+        },
+        SchemaCommand {
+            name: "solve",
+            group: "Verify & Simulate",
+            summary: "Autonomously optimize bounded `.parts` parameters against declared `must` proofs and mass/cost/SF objectives.",
+            synopsis: "parts solve <file> [--objective mass|cost|sf|balanced] [--max-evals N] [--write] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--objective <obj>",
+                    description: "mass | cost | sf | balanced",
+                },
+                SchemaFlag {
+                    flag: "--write",
+                    description: "Write winning parameters back into `<file>`",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit Pareto frontier and best_param_map JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "converged",
+                "best_param_map",
+                "mass_delta_pct",
+                "sf_delta_pct",
+                "pareto_frontier",
+            ],
+            examples: vec!["parts solve bearing-block --objective balanced --json"],
+        },
+        SchemaCommand {
+            name: "cnc",
+            group: "Verify & Simulate",
+            summary: "Evaluate 3-axis / 3+2 / 5-axis CNC tool accessibility, corner radii, pocket L/D reach, and ISO 286 fits.",
+            synopsis: "parts cnc <file> [--mode 3axis|3plus2|5axis] [--material al6061|...] [--tool-d 3.0] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--mode <m>",
+                    description: "3axis | 3axis-flip | 3plus2 | 5axis",
+                },
+                SchemaFlag {
+                    flag: "--material <mat>",
+                    description: "al6061 | al7075 | ss304 | steel1018 | brass360 | delrin",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit CNC DFM findings JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec!["passed", "findings", "fits"],
+            examples: vec!["parts cnc servo-bracket --mode 3plus2 --json"],
+        },
+        SchemaCommand {
+            name: "fit",
+            group: "Verify & Simulate",
+            summary: "Compute exact ISO 286-1/2 hole/shaft tolerance limits, clearance/interference class, and measured verdicts.",
+            synopsis: "parts fit <nominal_mm> <spec> [--hole <mm>] [--shaft <mm>] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit ISO 286 tolerance limits JSON",
+            }],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "nominal_mm",
+                "spec",
+                "fit_class",
+                "min_clearance_um",
+                "max_clearance_um",
+            ],
+            examples: vec!["parts fit 20 H7/g6 --json"],
+        },
+        SchemaCommand {
+            name: "calibrate",
+            group: "Verify & Simulate",
+            summary: "Generate dated metrology or spool-strength coupons, record caliper measurements, or inspect active calibration profiles.",
+            synopsis: "parts calibrate generate|record|show|strength [options]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit calibration profile JSON",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "printer",
+                "material",
+                "vertical_bore",
+                "horizontal_bore",
+                "calibrated_date",
+            ],
+            examples: vec![
+                "parts calibrate show --json",
+                "parts calibrate generate --format 3mf -o coupon.3mf",
+            ],
+        },
+        // Fabricate & Export
+        SchemaCommand {
+            name: "build",
+            group: "Fabricate & Export",
+            summary: "Export exact CAD/manufacturing artifacts (STEP AP214/AP242, 3MF, STL, DXF, Cut PDF, Shop Drawing, URDF, CAM).",
+            synopsis: "parts build <file> --format step|ap242|3mf|stl|dxf|cut-pdf|drawing|urdf|cam [-o <out>]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--format <fmt>",
+                    description: "Target manufacturing format",
+                },
+                SchemaFlag {
+                    flag: "-o <path>",
+                    description: "Output file or directory path",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["out", "format"],
+            examples: vec!["parts build bearing-block --format step -o bearing-block.step"],
+        },
+        SchemaCommand {
+            name: "drawing",
+            group: "Fabricate & Export",
+            summary: "Generate an ISO 128 / ASME Y14.5 2D dimensioned multi-view shop drawing PDF with hidden-line removal and GD&T.",
+            synopsis: "parts drawing <file> [--paper a3|a4] [--projection third|first] [-o <sheet.pdf>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--paper a3|a4",
+                    description: "Sheet size (default: a3)",
+                },
+                SchemaFlag {
+                    flag: "-o <pdf>",
+                    description: "Output PDF path",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit drawing stats JSON",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["out", "paper", "projection", "dimension_count"],
+            examples: vec!["parts drawing bearing-block -o bearing-block.pdf --json"],
+        },
+        SchemaCommand {
+            name: "cam",
+            group: "Fabricate & Export",
+            summary: "Plan CNC CAM toolpaths, verify dexel gouge/clamp collisions and Altintas-Budak milling chatter, and export G-code.",
+            synopsis: "parts cam <file> [--post grbl|linuxcnc|haas|fanuc] [--step 0.65] [--out <file.nc>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--post <post>",
+                    description: "grbl | linuxcnc | haas | fanuc",
+                },
+                SchemaFlag {
+                    flag: "--out <nc>",
+                    description: "Write CNC G-code file",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit CAM operations, gouge/clamp, and chatter JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "passed",
+                "gouge_count",
+                "clamp_collisions",
+                "operations",
+                "milling_physics",
+            ],
+            examples: vec!["parts cam servo-bracket --post grbl --json"],
+        },
+        SchemaCommand {
+            name: "slice",
+            group: "Fabricate & Export",
+            summary: "Slice printable parts to Bambu/Klipper G-code with bore compensation, gyroid infill, tree supports, scarf seams, and pre-warp.",
+            synopsis: "parts slice <file> [--infill gyroid|grid] [--support-style tree] [--seam-style scarf] [-o <out.gcode>] [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "-o <gcode>",
+                    description: "Output G-code path",
+                },
+                SchemaFlag {
+                    flag: "--json",
+                    description: "Emit print time, mass, and G-code oracle JSON",
+                },
+            ],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "layer_count",
+                "filament_grams",
+                "estimated_time_min",
+                "oracle_passed",
+            ],
+            examples: vec!["parts slice bearing-block --infill gyroid --json"],
+        },
+        SchemaCommand {
+            name: "unfold",
+            group: "Fabricate & Export",
+            summary: "Unfold sheet-metal flat patterns with K-factor bend deduction and export AutoCAD DXF R12 / 1:1 Cut PDF.",
+            synopsis: "parts unfold <file> [--format dxf|pdf|both] [-o <out>] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit flat pattern dimensions and bend table JSON",
+            }],
+            exit_codes: exit_map_check(),
+            json_fields: vec![
+                "flat_width_mm",
+                "flat_height_mm",
+                "bend_allowance_mm",
+                "outputs",
+            ],
+            examples: vec!["parts unfold servo-bracket --json"],
+        },
+        SchemaCommand {
+            name: "urdf",
+            group: "Fabricate & Export",
+            summary: "Export URDF robotics description with exact link inertial tensors, joints, and collision/visual meshes.",
+            synopsis: "parts urdf <file> [-o <dir>] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit URDF link/joint manifest JSON",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["out_dir", "links", "joints"],
+            examples: vec!["parts urdf servo-bracket -o urdf_out --json"],
+        },
+        SchemaCommand {
+            name: "guide",
+            group: "Fabricate & Export",
+            summary: "Generate illustrated step-by-step assembly instructions in Markdown or PDF.",
+            synopsis: "parts guide <file> [--format md|pdf] [-o <path>]",
+            flags: vec![SchemaFlag {
+                flag: "--format md|pdf",
+                description: "Output guide format",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![],
+            examples: vec!["parts guide bearing-block --format md -o guide.md"],
+        },
+        SchemaCommand {
+            name: "bom",
+            group: "Fabricate & Export",
+            summary: "Generate bill of materials (printed parts + bought SKUs + estimated costs) in TOML, CSV, or Markdown.",
+            synopsis: "parts bom <file> [--format toml|csv|md] [-o <path>]",
+            flags: vec![SchemaFlag {
+                flag: "--format toml|csv|md",
+                description: "BOM output format",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![],
+            examples: vec!["parts bom bearing-block --format md"],
+        },
+        SchemaCommand {
+            name: "dispatch",
+            group: "Fabricate & Export",
+            summary: "Slice and dispatch a print job to a Bambu Lab or Klipper/Moonraker printer (supports `--dry-run`).",
+            synopsis: "parts dispatch <file> (--bambu ... | --klipper ...) [--dry-run] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--dry-run",
+                description: "Validate and slice without transmitting",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["dry_run", "target", "status"],
+            examples: vec![
+                "parts dispatch bearing-block --klipper http://printer.local --dry-run --json",
+            ],
+        },
+        SchemaCommand {
+            name: "bundle",
+            group: "Fabricate & Export",
+            summary: "Package a release directory with STEP, 3MF, G-code, BOM, proof report, and calibration provenance.",
+            synopsis: "parts bundle <file> [-o <out_dir>] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit release bundle manifest JSON",
+            }],
+            exit_codes: exit_map_check(),
+            json_fields: vec!["out_dir", "files", "passed"],
+            examples: vec!["parts bundle bearing-block -o dist/ --json"],
+        },
+        SchemaCommand {
+            name: "packs",
+            group: "Fabricate & Export",
+            summary: "List installed hardware and module packs available to `use pack \"...\"`.",
+            synopsis: "parts packs [--dir <path>] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit discovered packs JSON",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["packs"],
+            examples: vec!["parts packs --json"],
+        },
+        // Agent & Studio
+        SchemaCommand {
+            name: "schema",
+            group: "Agent & Studio",
+            summary: "Offline self-describing catalog of every CLI verb, flag, exit code, JSON field, and physical diagnostic code.",
+            synopsis: "parts schema [command] [--json]",
+            flags: vec![SchemaFlag {
+                flag: "--json",
+                description: "Emit structured JSON schema",
+            }],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![
+                "ok",
+                "version",
+                "env_vars",
+                "commands",
+                "diagnostics",
+                "cli_error_codes",
+            ],
+            examples: vec!["parts schema --json", "parts schema set --json"],
+        },
+        SchemaCommand {
+            name: "render",
+            group: "Agent & Studio",
+            summary: "Render headless wgpu PNGs (single or 2x2 quad, DFM, spatial diff, FEA, thermal, flow, modal, topo, CAM sim, caliper).",
+            synopsis: "parts render <file> [--views iso|quad] [--changes] [--dfm] [--fea] -o <out.png>",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--views <preset>",
+                    description: "iso | front | right | top | quad",
+                },
+                SchemaFlag {
+                    flag: "--changes / --dfm / --fea",
+                    description: "Visual verification overlays",
+                },
+                SchemaFlag {
+                    flag: "-o <png>",
+                    description: "Output PNG path",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![],
+            examples: vec!["parts render bearing-block --views quad --changes -o diff.png"],
+        },
+        SchemaCommand {
+            name: "snap",
+            group: "Agent & Studio",
+            summary: "Capture a headless full-window Studio UI screenshot (View, Code, Try It, or Build It tab).",
+            synopsis: "parts snap [file] [--tab view|code|try|build] [--theme <preset>] -o <app.png>",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--tab <tab>",
+                    description: "view | code | try | build",
+                },
+                SchemaFlag {
+                    flag: "-o <png>",
+                    description: "Output screenshot PNG path",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec![],
+            examples: vec!["parts snap bearing-block --tab view -o app.png"],
+        },
+        SchemaCommand {
+            name: "skill",
+            group: "Agent & Studio",
+            summary: "Install, print, or measure the compact <2,000-token coding-agent SKILL.md.",
+            synopsis: "parts skill --install [--target repo|claude|codex|opencode|cursor|all] | --print | --tokens [--json]",
+            flags: vec![
+                SchemaFlag {
+                    flag: "--install",
+                    description: "Write skill files to harness directories",
+                },
+                SchemaFlag {
+                    flag: "--tokens",
+                    description: "Report conservative BPE token estimate",
+                },
+            ],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["target", "tokens_estimate", "within_budget", "installed"],
+            examples: vec![
+                "parts skill --tokens --json",
+                "parts skill --install --target repo",
+            ],
+        },
+        SchemaCommand {
+            name: "mcp",
+            group: "Agent & Studio",
+            summary: "Run the 18-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            synopsis: "parts mcp",
+            flags: vec![],
+            exit_codes: exit_map_standard(),
+            json_fields: vec!["jsonrpc", "id", "result"],
+            examples: vec!["parts mcp"],
+        },
+    ]
+}
+
+fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
+    vec![
+        SchemaDiagnostic {
+            code: "#UNIT!",
+            category: "syntax",
+            meaning: "Missing or incompatible physical unit on a dimension, angle, load, or parameter.",
+            recovery: "Add or match the declared unit (e.g. `mm`, `deg`, `N`, `MPa`, `C`, `Hz`) and re-run `parts check <file> --json`.",
+        },
+        SchemaDiagnostic {
+            code: "#REF!",
+            category: "syntax",
+            meaning: "Referenced semantic face path, part, SKU, or parameter name does not exist.",
+            recovery: "Run `parts inspect <file> --json` or `parts review <file> --json` to list exact valid face & parameter names.",
+        },
+        SchemaDiagnostic {
+            code: "#SOLID!",
+            category: "geometry",
+            meaning: "Solid is non-watertight, open-shell, self-intersecting, or degenerate zero-volume.",
+            recovery: "Run `parts inspect <file> --json` and verify Boolean overlap / closed profile geometry.",
+        },
+        SchemaDiagnostic {
+            code: "#FIT!",
+            category: "metrology",
+            meaning: "Calibrated printed or machined bore/shaft clearance falls outside the declared fit band.",
+            recovery: "Run `parts solve <file> --objective balanced --write` or adjust bore diameter via `parts set <file> <bore_param>=<val>mm --check`.",
+        },
+        SchemaDiagnostic {
+            code: "#CAL!",
+            category: "metrology",
+            meaning: "Missing, stale, or orientation-mismatched printer calibration coupon for a precision bore.",
+            recovery: "Run `parts calibrate generate --format 3mf -o coupon.3mf` and `parts calibrate record ... -o cal.toml`.",
+        },
+        SchemaDiagnostic {
+            code: "#CLASH!",
+            category: "geometry",
+            meaning: "BVH volumetric interference detected between two parts or hardware SKUs in an assembly.",
+            recovery: "Run `parts review <file> --json` to see clashing faces and increase spacing via `parts set <file> ... --check`.",
+        },
+        SchemaDiagnostic {
+            code: "#WALL!",
+            category: "manufacturing",
+            meaning: "Minimum local wall thickness violates the declared `must wall >= ...` or nozzle extrusion floor.",
+            recovery: "Increase wall thickness with `parts set <file> wall=<val>mm --check` or run `parts solve <file> --write`.",
+        },
+        SchemaDiagnostic {
+            code: "#OVERHANG!",
+            category: "manufacturing",
+            meaning: "Unsupported face overhang exceeds the printer's self-supporting angle or floating island bridge limit.",
+            recovery: "Run `parts render <file> --dfm -o dfm.png` to inspect steep overhangs or add chamfers/supports.",
+        },
+        SchemaDiagnostic {
+            code: "#RETAIN!",
+            category: "manufacturing",
+            meaning: "Hardware retention failure (insufficient heat-set insert boss meat, thread engagement, or fastener head access).",
+            recovery: "Increase boss diameter/depth or fastener clearance via `parts set <file> ... --check`.",
+        },
+        SchemaDiagnostic {
+            code: "#STALE!",
+            category: "provenance",
+            meaning: "Cached DAG build artifact hash does not match the current source graph.",
+            recovery: "Re-run `parts check <file> --json` or `parts build <file>` to regenerate fresh geometry.",
+        },
+        SchemaDiagnostic {
+            code: "#APPROX!",
+            category: "provenance",
+            meaning: "Strict exact-B-rep mode (`--require-exact`) flagged a faceted approximation lacking analytic B-rep topology.",
+            recovery: "Replace mesh-only imports with declarative B-rep operations or STEP AP214/AP242 geometry.",
+        },
+        SchemaDiagnostic {
+            code: "#BEND!",
+            category: "ecad",
+            meaning: "Routed wire harness violates its minimum bend radius (`min_bend`) or sheet-metal bend limit.",
+            recovery: "Run `parts harness <file> --json` or `parts unfold <file> --json` to inspect bend geometry.",
+        },
+        SchemaDiagnostic {
+            code: "#CREEPAGE!",
+            category: "ecad",
+            meaning: "High-voltage copper-to-copper or copper-to-chassis creepage/clearance is below safety threshold.",
+            recovery: "Run `parts board <file> --min-creepage 3.0 --json` to locate violating pads/nets.",
+        },
+        SchemaDiagnostic {
+            code: "#SKETCH!",
+            category: "geometry",
+            meaning: "2D parametric `sketch` constraint system is under-constrained, over-constrained, or failed to converge.",
+            recovery: "Add missing dimensional constraints or remove conflicting constraints in the `sketch { ... }` block.",
+        },
+        SchemaDiagnostic {
+            code: "#GOUGE!",
+            category: "cam",
+            meaning: "CNC dexel stock-removal simulation detected a tool gouge into finished part geometry.",
+            recovery: "Run `parts cam <file> --json` and adjust pocket radii, tool diameter, or stock margins.",
+        },
+        SchemaDiagnostic {
+            code: "#CLAMP!",
+            category: "cam",
+            meaning: "CNC toolpath collides with vise jaws, fixture clamps, or rapid clearance plane.",
+            recovery: "Run `parts cam <file> --json` and increase `vise_jaw` clearance or flip setup orientation.",
+        },
+        SchemaDiagnostic {
+            code: "#CHATTER!",
+            category: "cam",
+            meaning: "Altintas-Budak milling stability lobe check predicts regenerative chatter at the planned axial depth / RPM.",
+            recovery: "Run `parts cam <file> --json` and apply `milling_physics.recommended_rpm` or reduce axial depth.",
+        },
+    ]
+}
+
+fn cli_error_codes() -> Vec<SchemaDiagnostic> {
+    vec![
+        SchemaDiagnostic {
+            code: "#RANGE!",
+            category: "cli",
+            meaning: "Parameter value supplied to `parts set` lies outside the declared `in min..max` range.",
+            recovery: "Clamp value into the declared bounds or pass `--force` to override intentionally.",
+        },
+        SchemaDiagnostic {
+            code: "#PARSE!",
+            category: "cli",
+            meaning: "`.parts` syntax error or invalid numeric literal.",
+            recovery: "Inspect the reported `line` in the JSON error envelope and fix syntax.",
+        },
+        SchemaDiagnostic {
+            code: "#IO!",
+            category: "cli",
+            meaning: "Target file does not exist, cannot be read/written, or already exists without `--force`.",
+            recovery: "Verify the file path or run `parts init <file> --template bracket`.",
+        },
+        SchemaDiagnostic {
+            code: "#USAGE!",
+            category: "cli",
+            meaning: "Invalid CLI flag, missing required argument, or malformed assignment.",
+            recovery: "Run `parts schema <command> --json` for exact synopsis and flags.",
+        },
+    ]
+}
+
+pub(super) fn cmd_schema(args: &[String]) -> i32 {
+    let mut query: Option<String> = None;
+    let mut json = output::has_json_flag(args);
+
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                outln!("usage: parts schema [command] [--json]");
+                return 0;
+            }
+            "--json" => json = true,
+            a if a.starts_with('-') => {
+                return emit_usage_error(
+                    json,
+                    &format!("unknown option '{a}' for schema"),
+                    Some("parts schema [command] [--json]"),
+                );
+            }
+            pos => {
+                if query.is_none() {
+                    query = Some(pos.to_string());
+                } else {
+                    return emit_usage_error(
+                        json,
+                        &format!("unexpected argument '{pos}'"),
+                        Some("parts schema [command] [--json]"),
+                    );
+                }
+            }
+        }
+    }
+
+    let commands = all_schema_commands();
+    let diagnostics = all_schema_diagnostics();
+    let cli_errors = cli_error_codes();
+
+    if let Some(cmd_name) = query {
+        let lower = cmd_name.to_ascii_lowercase();
+        let Some(cmd) = commands.iter().find(|c| c.name == lower) else {
+            let candidates: Vec<&str> = commands.iter().map(|c| c.name).collect();
+            let suggestions = suggest_closest(&cmd_name, &candidates, 4);
+            return emit_cli_error(
+                json,
+                "#REF!",
+                &format!("unknown command '{cmd_name}'"),
+                None,
+                &suggestions,
+                &["parts schema --json".into()],
+            );
+        };
+
+        if json {
+            let payload = json!({
+                "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "command": cmd,
+                "error_envelope": {
+                    "ok": false,
+                    "error_code": "#REF!|#UNIT!|#RANGE!|#PARSE!|#IO!|#USAGE!",
+                    "message": "human-readable description",
+                    "line": "optional 1-based source line",
+                    "suggestions": ["closest valid matches"],
+                    "next_actions": ["copy-pasteable recovery commands"]
+                },
+                "cli_error_codes": cli_errors,
+            });
+            return emit_json(&payload);
+        }
+
+        outln!("parts {}  [{}]", cmd.name, cmd.group);
+        outln!("  {}", cmd.summary);
+        outln!("  Synopsis: {}", cmd.synopsis);
+        if !cmd.flags.is_empty() {
+            outln!("  Flags:");
+            for fl in &cmd.flags {
+                outln!("    {:<24} {}", fl.flag, fl.description);
+            }
+        }
+        outln!("  Exit codes:");
+        for (k, v) in &cmd.exit_codes {
+            outln!("    {k}: {v}");
+        }
+        if !cmd.json_fields.is_empty() {
+            outln!("  JSON fields: {}", cmd.json_fields.join(", "));
+        }
+        if !cmd.examples.is_empty() {
+            outln!("  Examples:");
+            for ex in &cmd.examples {
+                outln!("    $ {ex}");
+            }
+        }
+        return 0;
+    }
+
+    if json {
+        let payload = json!({
+            "ok": true,
+            "name": "parts",
+            "version": env!("CARGO_PKG_VERSION"),
+            "env_vars": [
+                {
+                    "name": "PARTS_JSON",
+                    "values": "1|true|yes|on",
+                    "description": "Auto-enable machine-readable JSON output and structured JSON error envelopes."
+                }
+            ],
+            "groups": [
+                "Review & Inspect",
+                "Safe Param Edits",
+                "Verify & Simulate",
+                "Fabricate & Export",
+                "Agent & Studio"
+            ],
+            "commands": commands,
+            "diagnostics": diagnostics,
+            "cli_error_codes": cli_errors,
+        });
+        return emit_json(&payload);
+    }
+
+    outln!(
+        "parts {} — Offline CLI & Physical Diagnostic Schema",
+        env!("CARGO_PKG_VERSION")
+    );
+    outln!("  Set PARTS_JSON=1 to auto-enable JSON output across commands.");
+    let groups = [
+        "Review & Inspect",
+        "Safe Param Edits",
+        "Verify & Simulate",
+        "Fabricate & Export",
+        "Agent & Studio",
+    ];
+    for group in groups {
+        outln!("\n{group}:");
+        for cmd in commands.iter().filter(|c| c.group == group) {
+            outln!("  {:<12} {}", cmd.name, cmd.summary);
+        }
+    }
+    outln!("\nPhysical Diagnostic Codes ({}):", diagnostics.len());
+    for d in &diagnostics {
+        outln!("  {:<11} {:<14} {}", d.code, d.category, d.meaning);
+    }
+    outln!("\nRun `parts schema <command> --json` for full flag & JSON field details.");
+    0
+}
+
+// ============================================================================
+// 4. `parts init`
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitTemplate {
+    Bracket,
+    Enclosure,
+    Mechanism,
+    Cnc,
+    Mechatronic,
+}
+
+impl InitTemplate {
+    const ALL_NAMES: &'static [&'static str] =
+        &["bracket", "enclosure", "mechanism", "cnc", "mechatronic"];
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bracket" => Some(Self::Bracket),
+            "enclosure" => Some(Self::Enclosure),
+            "mechanism" => Some(Self::Mechanism),
+            "cnc" => Some(Self::Cnc),
+            "mechatronic" => Some(Self::Mechatronic),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bracket => "bracket",
+            Self::Enclosure => "enclosure",
+            Self::Mechanism => "mechanism",
+            Self::Cnc => "cnc",
+            Self::Mechatronic => "mechatronic",
+        }
+    }
+
+    fn source(self, title: &str) -> String {
+        match self {
+            Self::Bracket => format!(
+                r##"parts 1
+
+# Calibrated PETG Mounting Bracket
+name     = "{title}"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+param width     = 64.0 mm in 48.0..96.0 step 2.0 "Bracket length"
+param depth     = 26.0 mm in 18.0..42.0 step 1.0 "Bracket width"
+param thickness = 10.0 mm in 6.0..18.0  step 0.5 "Plate thickness"
+param pitch     = 44.0 mm in 30.0..72.0 step 2.0 "Mounting hole pitch"
+
+part bracket {{
+  process = "print"
+  material = "PETG"
+  color = "#49708a"
+  made by print(walls: 4, infill: 40%, supports: false)
+  solid = extrude(rounded_rect(width, depth, 4 mm), thickness)
+    |> bore(8.0 mm, at: (0 mm, 0 mm), depth: through)
+    |> bore(4.4 mm, at: (-pitch / 2, 0 mm), depth: through)
+    |> bore(4.4 mm, at: ( pitch / 2, 0 mm), depth: through)
+  bed on bracket.bottom
+  seam away from bracket.outer[0]
+}}
+
+must watertight(bracket)
+must wall >= 2.0 mm
+must hold 25 N on bracket.top, safety_factor: 2.0
+"##
+            ),
+            Self::Enclosure => format!(
+                r##"parts 1
+
+# Two-Piece Parametric Electronics Enclosure
+name     = "{title}"
+printer  = "Bambu Lab P1S"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+param length = 84.0 mm in 60.0..140.0 step 2.0 "Outer length"
+param width  = 56.0 mm in 40.0..100.0 step 2.0 "Outer width"
+param height = 24.0 mm in 16.0..48.0  step 1.0 "Base shell height"
+param wall   = 3.0 mm  in 2.0..5.0    step 0.2 "Shell wall thickness"
+
+part base {{
+  process = "print"
+  material = "PETG"
+  color = "#3d5a80"
+  made by print(walls: 4, infill: 25%, supports: false)
+  solid = box(length, width, height)
+    |> shell(wall, wall)
+  bed on base.bottom
+}}
+
+part lid {{
+  process = "print"
+  material = "PETG"
+  color = "#548c7e"
+  made by print(walls: 3, infill: 25%, supports: false)
+  solid = extrude(rounded_rect(length, width, 3 mm), wall + 1.0 mm)
+    |> bore(3.4 mm, at: (-length / 2 + 7 mm, -width / 2 + 7 mm), depth: through)
+    |> bore(3.4 mm, at: ( length / 2 - 7 mm, -width / 2 + 7 mm), depth: through)
+    |> bore(3.4 mm, at: ( length / 2 - 7 mm,  width / 2 - 7 mm), depth: through)
+    |> bore(3.4 mm, at: (-length / 2 + 7 mm,  width / 2 - 7 mm), depth: through)
+  bed on lid.bottom
+}}
+
+assembly enclosure_asm {{
+  place base at (0 mm, 0 mm, 0 mm)
+  mate lid.bottom to base.rim gap: 0.25 mm
+}}
+
+must watertight(base, lid)
+must no_clash(enclosure_asm)
+must wall >= 2.0 mm
+"##
+            ),
+            Self::Mechanism => format!(
+                r##"parts 1
+
+# Parametric Involute Gear & Carrier Mechanism
+name     = "{title}"
+printer  = "Bambu Lab P1S"
+material = "PA12-CF"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+param carrier_d = 54.0 mm in 44.0..72.0 step 2.0 "Carrier plate diameter"
+param carrier_t = 6.0 mm  in 4.0..10.0  step 0.5 "Carrier plate thickness"
+param gear_h    = 10.0 mm in 6.0..16.0  step 1.0 "Gear face width"
+
+part carrier {{
+  process = "print"
+  material = "PA12-CF"
+  color = "#3b4754"
+  made by print(walls: 4, infill: 40%, supports: false)
+  solid = extrude(circle(carrier_d) - circle(6.4 mm), carrier_t)
+    |> bore(4.4 mm, at: (18 mm, 0 mm), depth: through)
+    |> bore(4.4 mm, at: (-9 mm, 15.588 mm), depth: through)
+    |> bore(4.4 mm, at: (-9 mm, -15.588 mm), depth: through)
+  bed on carrier.bottom
+}}
+
+part drive_gear {{
+  process = "sheet"
+  material = "5052-H32 Aluminum Sheet"
+  color = "#b5bec7"
+  solid = extrude(gear(teeth: 18, module: 1.5 mm, bore: 6 mm), gear_h)
+}}
+
+assembly mech_asm {{
+  place carrier at (0 mm, 0 mm, 0 mm)
+  mate drive_gear.bottom to carrier.top gap: 0.4 mm
+  joint drive = revolute(carrier, drive_gear, axis: z, origin: (0 mm, 0 mm, carrier_t), range: 0 deg..360 deg)
+}}
+
+must watertight(carrier, drive_gear)
+must no_clash(mech_asm)
+must wall >= 2.0 mm
+"##
+            ),
+            Self::Cnc => format!(
+                r##"parts 3
+
+# 3-Axis 6061-T6 Aluminum CNC Mounting Plate
+part "{title}"
+material = "6061-T6 Aluminum"
+printer  = "3-Axis CNC"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+param plate_w      = 96.0 mm in 72.0..140.0 step 2.0 "Plate length"
+param plate_d      = 48.0 mm in 36.0..72.0  step 2.0 "Plate width"
+param plate_t      = 10.0 mm in 8.0..18.0   step 1.0 "Plate thickness"
+param pocket_depth = 4.0 mm  in 2.0..6.0    step 0.5 "Weight-relief pocket depth"
+
+part cnc_plate {{
+  process: cnc
+  material "6061-T6 Aluminum"
+  color "#9aa7b4"
+  solid = extrude(rounded_rect(plate_w, plate_d, 6 mm), plate_t)
+    |> pocket(rounded_rect(26 mm, 18 mm, 4 mm) |> translate(-20 mm, 0 mm), depth: pocket_depth)
+    |> pocket(rounded_rect(26 mm, 18 mm, 4 mm) |> translate( 20 mm, 0 mm), depth: pocket_depth)
+    |> bore(4.5 mm, at: (-38 mm, -15 mm), depth: through)
+    |> bore(4.5 mm, at: ( 38 mm, -15 mm), depth: through)
+    |> bore(4.5 mm, at: ( 38 mm,  15 mm), depth: through)
+    |> bore(4.5 mm, at: (-38 mm,  15 mm), depth: through)
+}}
+
+cam {{ post: grbl, stock_margin: 2 mm, vise_jaw: 8 mm }}
+
+must watertight(cnc_plate)
+must wall >= 2.0 mm
+must pass cam
+must avoid gouge
+"##
+            ),
+            Self::Mechatronic => format!(
+                r##"parts 1
+
+# Forced-Air Mechatronic Controller Pod (Shell + PCB + CNC Heatsink)
+name     = "{title}"
+printer  = "Bambu Lab P1S + 3-Axis CNC"
+material = "PETG"
+nozzle   = 0.4 mm
+layer    = 0.20 mm
+
+param shell_w  = 92.0 mm in 76.0..120.0 step 2.0 "Pod outer length"
+param shell_d  = 64.0 mm in 52.0..88.0  step 2.0 "Pod outer width"
+param wall     = 3.0 mm  in 2.2..5.0    step 0.2 "Shell wall thickness"
+param sink_h   = 10.0 mm in 6.0..18.0   step 1.0 "Aluminum heatsink height"
+
+part pod_shell {{
+  process = "print"
+  material = "PETG"
+  color = "#49708a"
+  made by print(walls: 4, infill: 30%, supports: false)
+  solid = box(shell_w, shell_d, 24 mm)
+    |> shell(wall, wall)
+  bed on pod_shell.bottom
+}}
+
+part ctrl_pcb {{
+  process = "pcb"
+  color = "#2f7d4d"
+  solid = box(76 mm, 48 mm, 1.6 mm)
+}}
+
+part al_heatsink {{
+  process = "cnc"
+  material = "6061-T6 Aluminum"
+  color = "#b8c2cc"
+  solid = box(38 mm, 32 mm, sink_h)
+}}
+
+assembly pod_asm {{
+  place pod_shell at (0 mm, 0 mm, 0 mm)
+  place ctrl_pcb at (0 mm, 0 mm, 4.0 mm)
+  mate al_heatsink.bottom to ctrl_pcb.top gap: 0.4 mm
+}}
+
+heat 10 W on ctrl_pcb.top
+fan 4010 on pod_shell.front, flow: 6.0 cfm
+
+must watertight(pod_shell, ctrl_pcb, al_heatsink)
+must no_clash(pod_asm)
+must wall >= 2.0 mm
+must keep ctrl_pcb.top below 75 C
+"##
+            ),
+        }
+    }
+}
+
+fn title_from_path(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Part Design");
+    stem.split(['-', '_', ' '])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn cmd_init(args: &[String]) -> i32 {
+    let mut path_arg: Option<String> = None;
+    let mut template = InitTemplate::Bracket;
+    let mut force = false;
+    let mut json = output::has_json_flag(args);
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--template=") {
+            match InitTemplate::parse(val) {
+                Some(t) => template = t,
+                None => {
+                    let suggestions = suggest_closest(val, InitTemplate::ALL_NAMES, 3);
+                    return emit_cli_error(
+                        json,
+                        "#USAGE!",
+                        &format!(
+                            "unknown --template '{val}' (expected bracket|enclosure|mechanism|cnc|mechatronic)"
+                        ),
+                        None,
+                        &suggestions,
+                        &["parts schema init --json".into()],
+                    );
+                }
+            }
+            i += 1;
+            continue;
+        }
+        match arg {
+            "-h" | "--help" => {
+                outln!(
+                    "usage: parts init <path.parts> [--template bracket|enclosure|mechanism|cnc|mechatronic] [--force] [--json]"
+                );
+                return 0;
+            }
+            "--template" | "-t" => {
+                let Some(val) = args.get(i + 1) else {
+                    return emit_usage_error(
+                        json,
+                        "--template requires a value (bracket|enclosure|mechanism|cnc|mechatronic)",
+                        None,
+                    );
+                };
+                match InitTemplate::parse(val) {
+                    Some(t) => template = t,
+                    None => {
+                        let suggestions = suggest_closest(val, InitTemplate::ALL_NAMES, 3);
+                        return emit_cli_error(
+                            json,
+                            "#USAGE!",
+                            &format!(
+                                "unknown --template '{val}' (expected bracket|enclosure|mechanism|cnc|mechatronic)"
+                            ),
+                            None,
+                            &suggestions,
+                            &["parts schema init --json".into()],
+                        );
+                    }
+                }
+                i += 2;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            a if a.starts_with('-') => {
+                return emit_usage_error(
+                    json,
+                    &format!("unknown option '{a}' for init"),
+                    Some(
+                        "parts init <path.parts> [--template bracket|enclosure|mechanism|cnc|mechatronic] [--force] [--json]",
+                    ),
+                );
+            }
+            pos => {
+                if path_arg.is_none() {
+                    path_arg = Some(pos.to_string());
+                } else {
+                    return emit_usage_error(
+                        json,
+                        &format!("unexpected argument '{pos}'"),
+                        Some("parts init <path.parts> [--template ...] [--force] [--json]"),
+                    );
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let Some(path_str) = path_arg else {
+        return emit_usage_error(
+            json,
+            "missing required <path.parts> argument",
+            Some(
+                "parts init <path.parts> [--template bracket|enclosure|mechanism|cnc|mechatronic] [--force] [--json]",
+            ),
+        );
+    };
+
+    let dest = PathBuf::from(&path_str);
+    let q = shell_quote_arg(&path_str);
+    if dest.exists() && !force {
+        return emit_cli_error(
+            json,
+            "#IO!",
+            &format!(
+                "file already exists: {} (pass --force to overwrite)",
+                dest.display()
+            ),
+            None,
+            &[],
+            &[
+                format!("parts init {q} --template {} --force", template.as_str()),
+                format!("parts review {q} --json"),
+            ],
+        );
+    }
+
+    let title = title_from_path(&dest);
+    let source = template.source(&title);
+
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return emit_load_error(
+            json,
+            &path_str,
+            &format!("failed to create {}: {e}", parent.display()),
+        );
+    }
+    if let Err(e) = std::fs::write(&dest, source.as_bytes()) {
+        return emit_load_error(
+            json,
+            &path_str,
+            &format!("failed to write {}: {e}", dest.display()),
+        );
+    }
+
+    let params: Vec<String> = parts_lang::parse_parts(&source, Some(&dest))
+        .map(|d| d.params.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default();
+
+    let next_actions = vec![
+        format!("parts review {q} --json"),
+        format!("parts check {q} --strict --json"),
+        format!("parts render {q} --views quad -o preview.png"),
+    ];
+
+    if json {
+        let payload = json!({
+            "ok": true,
+            "file": path_str,
+            "template": template.as_str(),
+            "title": title,
+            "params": params,
+            "next_actions": next_actions,
+        });
+        return emit_json(&payload);
+    }
+
+    outln!(
+        "Created {} (template: {}, {} params)",
+        dest.display(),
+        template.as_str(),
+        params.len()
+    );
+    outln!("  Next: {}", next_actions[0]);
+    0
+}

@@ -26,10 +26,26 @@ pub struct Vec3d {
 }
 
 impl Vec3d {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
-    pub const X: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
-    pub const Y: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
-    pub const Z: Self = Self { x: 0.0, y: 0.0, z: 1.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const X: Self = Self {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const Y: Self = Self {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    pub const Z: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
 
     #[inline]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
@@ -38,7 +54,11 @@ impl Vec3d {
 
     #[inline]
     pub const fn from_array(a: [f64; 3]) -> Self {
-        Self { x: a[0], y: a[1], z: a[2] }
+        Self {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        }
     }
 
     #[inline]
@@ -287,11 +307,7 @@ fn ders_basis_funs_exact(
                 d = a[s2][0] * ndu[rk as usize][pk as usize];
             }
             let j1: usize = if rk >= -1 { 1 } else { (-rk) as usize };
-            let j2: usize = if (r as isize - 1) <= pk {
-                k - 1
-            } else {
-                p - r
-            };
+            let j2: usize = if (r as isize - 1) <= pk { k - 1 } else { p - r };
             for j in j1..=j2 {
                 let idx = (rk + j as isize) as usize;
                 let denom = ndu[(pk + 1) as usize][idx];
@@ -477,7 +493,11 @@ impl NurbsCurve {
             z += bw * cp[2];
             w_sum += bw;
         }
-        let inv = if w_sum.abs() > 1e-15 { 1.0 / w_sum } else { 1.0 };
+        let inv = if w_sum.abs() > 1e-15 {
+            1.0 / w_sum
+        } else {
+            1.0
+        };
         [x * inv, y * inv, z * inv]
     }
 
@@ -520,7 +540,9 @@ impl NurbsCurve {
     pub fn knot_insert(&self, u: f64) -> Result<Self, String> {
         let (u0, u1) = self.domain();
         if u < u0 - 1e-12 || u > u1 + 1e-12 {
-            return Err(format!("knot_insert parameter {u} outside domain [{u0}, {u1}]"));
+            return Err(format!(
+                "knot_insert parameter {u} outside domain [{u0}, {u1}]"
+            ));
         }
         let u = u.clamp(u0, u1);
         let p = self.degree;
@@ -670,7 +692,10 @@ impl NurbsCurve {
 
         let mut theta = end_angle - start_angle;
         if theta.abs() < 1e-12 {
-            let p = c.add(x.scale(radius * start_angle.cos())).add(y.scale(radius * start_angle.sin())).to_array();
+            let p = c
+                .add(x.scale(radius * start_angle.cos()))
+                .add(y.scale(radius * start_angle.sin()))
+                .to_array();
             return Self::line(p, p);
         }
         let dir = theta.signum();
@@ -686,9 +711,7 @@ impl NurbsCurve {
             c.add(x.scale(radius * ang.cos()))
                 .add(y.scale(radius * ang.sin()))
         };
-        let tan_at = |ang: f64| -> Vec3d {
-            x.scale(-ang.sin()).add(y.scale(ang.cos())).scale(dir)
-        };
+        let tan_at = |ang: f64| -> Vec3d { x.scale(-ang.sin()).add(y.scale(ang.cos())).scale(dir) };
 
         let p0 = pt_at(start_angle);
         cps.push(p0.to_array());
@@ -1033,7 +1056,11 @@ impl NurbsSurface {
                 w_sum += bw;
             }
         }
-        let inv = if w_sum.abs() > 1e-15 { 1.0 / w_sum } else { 1.0 };
+        let inv = if w_sum.abs() > 1e-15 {
+            1.0 / w_sum
+        } else {
+            1.0
+        };
         [x * inv, y * inv, z * inv]
     }
 
@@ -1042,11 +1069,7 @@ impl NurbsSurface {
         let h = self.eval_homog_ders(u, v, 1);
         let w = h[0][0][3];
         let inv_w = if w.abs() > 1e-15 { 1.0 / w } else { 1.0 };
-        let s = [
-            h[0][0][0] * inv_w,
-            h[0][0][1] * inv_w,
-            h[0][0][2] * inv_w,
-        ];
+        let s = [h[0][0][0] * inv_w, h[0][0][1] * inv_w, h[0][0][2] * inv_w];
         let wu = h[1][0][3];
         let wv = h[0][1][3];
         let du = [
@@ -1067,11 +1090,7 @@ impl NurbsSurface {
         let h = self.eval_homog_ders(u, v, 2);
         let w = h[0][0][3];
         let inv_w = if w.abs() > 1e-15 { 1.0 / w } else { 1.0 };
-        let pos = [
-            h[0][0][0] * inv_w,
-            h[0][0][1] * inv_w,
-            h[0][0][2] * inv_w,
-        ];
+        let pos = [h[0][0][0] * inv_w, h[0][0][1] * inv_w, h[0][0][2] * inv_w];
         let wu = h[1][0][3];
         let wv = h[0][1][3];
         let wuu = h[2][0][3];
@@ -1179,7 +1198,11 @@ impl NurbsSurface {
     /// Closest point on `self` to `target` via global grid seed (when `seed_uv` is `None`)
     /// followed by damped Newton-Raphson / Gauss-Newton with domain clamping.
     /// Returns `(uv, closest_point_3d, distance)`.
-    pub fn closest_point(&self, target: [f64; 3], seed_uv: Option<[f64; 2]>) -> ([f64; 2], [f64; 3], f64) {
+    pub fn closest_point(
+        &self,
+        target: [f64; 3],
+        seed_uv: Option<[f64; 2]>,
+    ) -> ([f64; 2], [f64; 3], f64) {
         let (u0, u1) = self.domain_u();
         let (v0, v1) = self.domain_v();
         let tgt = Vec3d::from_array(target);
@@ -1362,7 +1385,9 @@ impl NurbsSurface {
         Self {
             degree_u: 2,
             degree_v: 2,
-            knots_u: vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+            knots_u: vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
             knots_v: vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
             nu,
             nv,
@@ -1396,7 +1421,9 @@ impl NurbsSurface {
                 ws.push(wc[i] * wc[j]);
             }
         }
-        let k9 = vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+        let k9 = vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
         Self {
             degree_u: 2,
             degree_v: 2,
@@ -1458,7 +1485,8 @@ impl NurbsSurface {
             for i in 0..nu {
                 let col_pts: Vec<[f64; 3]> = compat.iter().map(|c| c.control_points[i]).collect();
                 let col_w: Vec<f64> = compat.iter().map(|c| c.weights[i]).collect();
-                let interp = NurbsCurve::interpolate_homogeneous(&col_pts, &col_w, &v_params, deg_v)?;
+                let interp =
+                    NurbsCurve::interpolate_homogeneous(&col_pts, &col_w, &v_params, deg_v)?;
                 for j in 0..nv {
                     control_points[i * nv + j] = interp.control_points[j];
                     weights[i * nv + j] = interp.weights[j];
@@ -1645,7 +1673,9 @@ fn make_curves_compatible(curves: &[NurbsCurve]) -> Result<Vec<NurbsCurve>, Stri
     for c in &norm {
         let pts: Vec<[f64; 3]> = us.iter().map(|&u| c.eval(u)).collect();
         let ws = vec![1.0; n_pts];
-        out.push(NurbsCurve::interpolate_homogeneous(&pts, &ws, &us, target_deg)?);
+        out.push(NurbsCurve::interpolate_homogeneous(
+            &pts, &ws, &us, target_deg,
+        )?);
     }
     Ok(out)
 }
@@ -1902,7 +1932,8 @@ impl TrimmedNurbsFace {
                 let b = lp.points_uv[(i + 1) % n];
                 let p_a = Vec3d::from_array(self.surface.eval(a[0], a[1]));
                 let p_b = Vec3d::from_array(self.surface.eval(b[0], b[1]));
-                let p_m = Vec3d::from_array(self.surface.eval(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])));
+                let p_m =
+                    Vec3d::from_array(self.surface.eval(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])));
                 let chord_err = p_m.dist(p_a.lerp(p_b, 0.5));
                 let len3d = p_a.dist(p_b);
                 let by_len = (len3d / target_seg_len.max(0.5)).ceil() as usize;
@@ -1956,7 +1987,8 @@ impl TrimmedNurbsFace {
 
         // Minimum UV clearance so interior Steiner points don't create sliver triangles next to trim edges
         let min_clear_norm = 0.018;
-        let to_norm = |uv: [f64; 2]| -> [f64; 2] { [(uv[0] - u0) / du_span, (uv[1] - v0) / dv_span] };
+        let to_norm =
+            |uv: [f64; 2]| -> [f64; 2] { [(uv[0] - u0) / du_span, (uv[1] - v0) / dv_span] };
 
         let mut norm_segs: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(constraints.len());
         for &(a, b) in &constraints {
@@ -2281,7 +2313,10 @@ pub fn intersect_surfaces(
     for seed in raw_seeds {
         if let Some((q, pt)) = ssi_project_point(s1, s2, &dom, seed, tol * 0.25) {
             // Quick seed cluster thinning to avoid redundant work
-            if converged_seeds.iter().all(|(_, p)| p.dist(pt) > step_init * 0.4) {
+            if converged_seeds
+                .iter()
+                .all(|(_, p)| p.dist(pt) > step_init * 0.4)
+            {
                 converged_seeds.push((q, pt));
             }
         }
@@ -2294,17 +2329,8 @@ pub fn intersect_surfaces(
             continue;
         }
         if let Some(curve) = ssi_trace_branch(
-            s1,
-            s2,
-            &dom,
-            seed_q,
-            step_init,
-            step_min,
-            step_max,
-            tol,
-            &curves,
-        )
-            && curve.points_3d.len() >= 3
+            s1, s2, &dom, seed_q, step_init, step_min, step_max, tol, &curves,
+        ) && curve.points_3d.len() >= 3
         {
             curves.push(curve);
         }
@@ -2485,10 +2511,8 @@ fn ssi_project_point(
         let mut m = [[0.0f64; 3]; 3];
         for r in 0..3 {
             for c in 0..3 {
-                m[r][c] = j[r][0] * j[c][0]
-                    + j[r][1] * j[c][1]
-                    + j[r][2] * j[c][2]
-                    + j[r][3] * j[c][3];
+                m[r][c] =
+                    j[r][0] * j[c][0] + j[r][1] * j[c][1] + j[r][2] * j[c][2] + j[r][3] * j[c][3];
             }
             m[r][r] += lambda;
         }
@@ -2664,17 +2688,7 @@ fn ssi_trace_branch(
         .lerp(Vec3d::from_array(s2.eval(seed_q[2], seed_q[3])), 0.5);
 
     let (fwd_pts, fwd_qs, is_closed) = ssi_march_one_way(
-        s1,
-        s2,
-        dom,
-        seed_q,
-        seed_p,
-        1.0,
-        step_init,
-        step_min,
-        step_max,
-        tol,
-        existing,
+        s1, s2, dom, seed_q, seed_p, 1.0, step_init, step_min, step_max, tol, existing,
     );
 
     if is_closed {
@@ -2690,17 +2704,7 @@ fn ssi_trace_branch(
     }
 
     let (bwd_pts, bwd_qs, _) = ssi_march_one_way(
-        s1,
-        s2,
-        dom,
-        seed_q,
-        seed_p,
-        -1.0,
-        step_init,
-        step_min,
-        step_max,
-        tol,
-        existing,
+        s1, s2, dom, seed_q, seed_p, -1.0, step_init, step_min, step_max, tol, existing,
     );
 
     // Combine backward (reversed, excluding duplicate seed) + forward
@@ -2946,14 +2950,7 @@ pub fn rolling_ball_variable_fillet(
     type FilletStationSol = ([f64; 4], Vec3d, Vec3d, Vec3d);
     let mut solved: Vec<Option<FilletStationSol>> = vec![None; n_st];
     solved[mid_idx] = Some(solve_fillet_station(
-        s1,
-        s2,
-        side1,
-        side2,
-        q_mid,
-        t_mid,
-        r_mid,
-        seed_q_mid,
+        s1, s2, side1, side2, q_mid, t_mid, r_mid, seed_q_mid,
     )?);
 
     // Forward continuation mid_idx + 1 .. n_st
@@ -3012,12 +3009,8 @@ pub fn rolling_ball_variable_fillet(
     let deg_u = (n_st - 1).min(3);
     let ones = vec![1.0; n_st];
     let c_r1 = NurbsCurve::interpolate_homogeneous(&rail1_points, &ones, &u_params, deg_u)?;
-    let c_m = NurbsCurve::interpolate_homogeneous(
-        &shoulder_points,
-        &shoulder_weights,
-        &u_params,
-        deg_u,
-    )?;
+    let c_m =
+        NurbsCurve::interpolate_homogeneous(&shoulder_points, &shoulder_weights, &u_params, deg_u)?;
     let c_r2 = NurbsCurve::interpolate_homogeneous(&rail2_points, &ones, &u_params, deg_u)?;
 
     let nu = c_r1.control_points.len();
@@ -3131,8 +3124,9 @@ fn select_fillet_sides(
         }
     }
 
-    best.map(|(_, s1s, s2s, q)| (s1s, s2s, q))
-        .ok_or_else(|| "rolling_ball_variable_fillet: failed to find valid offset contact quadrant".into())
+    best.map(|(_, s1s, s2s, q)| (s1s, s2s, q)).ok_or_else(|| {
+        "rolling_ball_variable_fillet: failed to find valid offset contact quadrant".into()
+    })
 }
 
 fn interior_margin(val: f64, lo: f64, hi: f64) -> f64 {
@@ -3201,14 +3195,8 @@ fn solve_fillet_station(
             let h = h_steps[col];
             let mut qp = q;
             let mut qm = q;
-            qp[col] = (q[col] + h).clamp(
-                [u1a, v1a, u2a, v2a][col],
-                [u1b, v1b, u2b, v2b][col],
-            );
-            qm[col] = (q[col] - h).clamp(
-                [u1a, v1a, u2a, v2a][col],
-                [u1b, v1b, u2b, v2b][col],
-            );
+            qp[col] = (q[col] + h).clamp([u1a, v1a, u2a, v2a][col], [u1b, v1b, u2b, v2b][col]);
+            qm[col] = (q[col] - h).clamp([u1a, v1a, u2a, v2a][col], [u1b, v1b, u2b, v2b][col]);
             let dh = (qp[col] - qm[col]).max(1e-12);
             let (fp, _, _, _) = residual(qp);
             let (fm, _, _, _) = residual(qm);
@@ -3249,7 +3237,9 @@ fn solve_fillet_station(
     if err < 1e-3 {
         Ok((q, center, p1, p2))
     } else {
-        Err(format!("rolling-ball fillet station failed to converge (err={err:.5})"))
+        Err(format!(
+            "rolling-ball fillet station failed to converge (err={err:.5})"
+        ))
     }
 }
 
@@ -3299,7 +3289,13 @@ pub fn corner_blend_patch(
     // Build exact boundary-conforming Coons patch (handles both rational and non-rational rails!)
     let mut patch = NurbsSurface::coons_patch(&r1, &top_deg, &r3, &r2).unwrap_or_else(|_| {
         // Fallback bilinear patch if curves were degenerate
-        NurbsSurface::plane(a.to_array(), b.sub(a).to_array(), c.sub(a).to_array(), 1.0, 1.0)
+        NurbsSurface::plane(
+            a.to_array(),
+            b.sub(a).to_array(),
+            c.sub(a).to_array(),
+            1.0,
+            1.0,
+        )
     });
 
     // Apply smooth interior-only bubble shaping toward the rolling-corner sphere around `apex`
@@ -3321,7 +3317,8 @@ pub fn corner_blend_patch(
                 for (j, &vj) in g_v.iter().enumerate().take(patch.nv - 1).skip(1) {
                     let bub = 16.0 * ui * (1.0 - ui) * vj * (1.0 - vj);
                     let idx = i * patch.nv + j;
-                    let p = Vec3d::from_array(patch.control_points[idx]).add(dir.scale(bulge * bub));
+                    let p =
+                        Vec3d::from_array(patch.control_points[idx]).add(dir.scale(bulge * bub));
                     patch.control_points[idx] = p.to_array();
                 }
             }
@@ -3549,8 +3546,7 @@ fn in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
     let by = b[1] - p[1];
     let cx = c[0] - p[0];
     let cy = c[1] - p[1];
-    let det = (ax * ax + ay * ay) * (bx * cy - cx * by)
-        - (bx * bx + by * by) * (ax * cy - cx * ay)
+    let det = (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay)
         + (cx * cx + cy * cy) * (ax * by - bx * ay);
     det > 1e-13
 }
@@ -3655,7 +3651,11 @@ fn enforce_edge_constraint(pts: &[[f64; 2]], tris: &mut [[usize; 3]], ca: usize,
         let m = tris.len();
         'search: for i in 0..m {
             let ti = tris[i];
-            let edges_i = [(ti[0], ti[1], ti[2]), (ti[1], ti[2], ti[0]), (ti[2], ti[0], ti[1])];
+            let edges_i = [
+                (ti[0], ti[1], ti[2]),
+                (ti[1], ti[2], ti[0]),
+                (ti[2], ti[0], ti[1]),
+            ];
             for (u, v, opp_i) in edges_i {
                 if u == ca || u == cb || v == ca || v == cb {
                     continue;
@@ -3717,7 +3717,11 @@ mod tests {
             let u = k as f64 / 100.0;
             let p = Vec3d::from_array(c.eval(u));
             let r = (p.x - 1.0).hypot(p.y + 2.0);
-            assert!((r - 10.0).abs() < 1e-12, "circle radial error = {}", (r - 10.0).abs());
+            assert!(
+                (r - 10.0).abs() < 1e-12,
+                "circle radial error = {}",
+                (r - 10.0).abs()
+            );
             assert!((p.z - 3.0).abs() < 1e-12);
         }
         let len = c.arc_length(64);
@@ -3735,8 +3739,16 @@ mod tests {
     fn sphere_cylinder_torus_curvatures_and_closest_point() {
         let sph = NurbsSurface::sphere([0.0, 0.0, 0.0], 12.0);
         let curv = sph.curvature(0.31, 0.52);
-        assert!((curv.gaussian - 1.0 / 144.0).abs() < 1e-6, "K={}", curv.gaussian);
-        assert!((curv.mean.abs() - 1.0 / 12.0).abs() < 1e-6, "H={}", curv.mean);
+        assert!(
+            (curv.gaussian - 1.0 / 144.0).abs() < 1e-6,
+            "K={}",
+            curv.gaussian
+        );
+        assert!(
+            (curv.mean.abs() - 1.0 / 12.0).abs() < 1e-6,
+            "H={}",
+            curv.mean
+        );
 
         let cyl = NurbsSurface::cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 8.0, 20.0);
         let c_curv = cyl.curvature(0.2, 0.5);
@@ -3750,7 +3762,13 @@ mod tests {
 
     #[test]
     fn trimmed_nurbs_face_excludes_hole_and_tessellates_cleanly() {
-        let surf = NurbsSurface::plane([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0, 40.0);
+        let surf = NurbsSurface::plane(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            40.0,
+            40.0,
+        );
         let face = TrimmedNurbsFace {
             face_path: "test.skin".into(),
             surface: surf,
@@ -3771,23 +3789,50 @@ mod tests {
             let cx = (pa.x + pb.x + pc.x) / 3.0;
             let cy = (pa.y + pb.y + pc.y) / 3.0;
             let r = (cx - 20.0).hypot(cy - 20.0);
-            assert!(r >= 7.8, "triangle centroid leaked into cutout hole at r={r}");
+            assert!(
+                r >= 7.8,
+                "triangle centroid leaked into cutout hole at r={r}"
+            );
         }
     }
 
     #[test]
     fn coons_patch_matches_all_four_boundaries() {
-        let c_u0 = NurbsCurve::interpolate_points(&[[0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [20.0, 0.0, 0.0]], 2).unwrap();
-        let c_u1 = NurbsCurve::interpolate_points(&[[0.0, 20.0, 1.0], [10.0, 20.0, 4.0], [20.0, 20.0, 1.0]], 2).unwrap();
-        let c_v0 = NurbsCurve::interpolate_points(&[[0.0, 0.0, 0.0], [0.0, 10.0, 3.0], [0.0, 20.0, 1.0]], 2).unwrap();
-        let c_v1 = NurbsCurve::interpolate_points(&[[20.0, 0.0, 0.0], [20.0, 10.0, -1.0], [20.0, 20.0, 1.0]], 2).unwrap();
+        let c_u0 = NurbsCurve::interpolate_points(
+            &[[0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [20.0, 0.0, 0.0]],
+            2,
+        )
+        .unwrap();
+        let c_u1 = NurbsCurve::interpolate_points(
+            &[[0.0, 20.0, 1.0], [10.0, 20.0, 4.0], [20.0, 20.0, 1.0]],
+            2,
+        )
+        .unwrap();
+        let c_v0 = NurbsCurve::interpolate_points(
+            &[[0.0, 0.0, 0.0], [0.0, 10.0, 3.0], [0.0, 20.0, 1.0]],
+            2,
+        )
+        .unwrap();
+        let c_v1 = NurbsCurve::interpolate_points(
+            &[[20.0, 0.0, 0.0], [20.0, 10.0, -1.0], [20.0, 20.0, 1.0]],
+            2,
+        )
+        .unwrap();
         let patch = NurbsSurface::coons_patch(&c_u0, &c_u1, &c_v0, &c_v1).unwrap();
         for k in 0..=20 {
             let t = k as f64 / 20.0;
-            assert!(Vec3d::from_array(patch.eval(t, 0.0)).dist(Vec3d::from_array(c_u0.eval(t))) < 1e-11);
-            assert!(Vec3d::from_array(patch.eval(t, 1.0)).dist(Vec3d::from_array(c_u1.eval(t))) < 1e-11);
-            assert!(Vec3d::from_array(patch.eval(0.0, t)).dist(Vec3d::from_array(c_v0.eval(t))) < 1e-11);
-            assert!(Vec3d::from_array(patch.eval(1.0, t)).dist(Vec3d::from_array(c_v1.eval(t))) < 1e-11);
+            assert!(
+                Vec3d::from_array(patch.eval(t, 0.0)).dist(Vec3d::from_array(c_u0.eval(t))) < 1e-11
+            );
+            assert!(
+                Vec3d::from_array(patch.eval(t, 1.0)).dist(Vec3d::from_array(c_u1.eval(t))) < 1e-11
+            );
+            assert!(
+                Vec3d::from_array(patch.eval(0.0, t)).dist(Vec3d::from_array(c_v0.eval(t))) < 1e-11
+            );
+            assert!(
+                Vec3d::from_array(patch.eval(1.0, t)).dist(Vec3d::from_array(c_v1.eval(t))) < 1e-11
+            );
         }
     }
 }

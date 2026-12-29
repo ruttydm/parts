@@ -416,9 +416,7 @@ pub(crate) fn parse_parts_inner(
         match prog.model_name.as_deref().map(|s| s.to_ascii_lowercase()) {
             Some(ref m) if m == "bearing_block" || m == "bearing-block" => ModelKind::BearingBlock,
             Some(ref m) if m == "cable_clip" || m == "cable-clip" => ModelKind::CableClip,
-            Some(ref m)
-                if m == "electronics_enclosure" || m == "electronics-enclosure" =>
-            {
+            Some(ref m) if m == "electronics_enclosure" || m == "electronics-enclosure" => {
                 ModelKind::ElectronicsEnclosure
             }
             Some(ref m) if m == "geared_latch" || m == "geared-latch" => ModelKind::GearedLatch,
@@ -430,9 +428,7 @@ pub(crate) fn parse_parts_inner(
             {
                 ModelKind::ServoBracket
             }
-            Some(ref m)
-                if m == "actuator_pod" || m == "actuator-pod" || m == "pod" =>
-            {
+            Some(ref m) if m == "actuator_pod" || m == "actuator-pod" || m == "pod" => {
                 ModelKind::ActuatorPod
             }
             Some(other) => {
@@ -614,10 +610,7 @@ fn populate_bearing_block_source_lines(
     }
 }
 
-fn populate_cable_clip_source_lines(
-    prog: &ast::PartsProgram,
-    map: &mut BTreeMap<String, usize>,
-) {
+fn populate_cable_clip_source_lines(prog: &ast::PartsProgram, map: &mut BTreeMap<String, usize>) {
     if let Some(l) = param_line(prog, "wall") {
         map.insert("clamp".into(), l);
         map.insert("clamp.neck".into(), l);
@@ -647,10 +640,7 @@ fn populate_cable_clip_source_lines(
     }
 }
 
-fn populate_enclosure_source_lines(
-    prog: &ast::PartsProgram,
-    map: &mut BTreeMap<String, usize>,
-) {
+fn populate_enclosure_source_lines(prog: &ast::PartsProgram, map: &mut BTreeMap<String, usize>) {
     if let Some(l) = param_line(prog, "wall") {
         map.insert("enclosure_body".into(), l);
         map.insert("body.outer".into(), l);
@@ -692,10 +682,7 @@ fn populate_enclosure_source_lines(
     }
 }
 
-fn populate_geared_latch_source_lines(
-    prog: &ast::PartsProgram,
-    map: &mut BTreeMap<String, usize>,
-) {
+fn populate_geared_latch_source_lines(prog: &ast::PartsProgram, map: &mut BTreeMap<String, usize>) {
     if let Some(l) = param_line(prog, "gear_module") {
         map.insert("cam_gear".into(), l);
         map.insert("cam.hook".into(), l);
@@ -804,10 +791,7 @@ fn populate_servo_bracket_source_lines(
     }
 }
 
-fn populate_actuator_pod_source_lines(
-    prog: &ast::PartsProgram,
-    map: &mut BTreeMap<String, usize>,
-) {
+fn populate_actuator_pod_source_lines(prog: &ast::PartsProgram, map: &mut BTreeMap<String, usize>) {
     if let Some(l) = param_line(prog, "wall") {
         map.insert("pod_housing".into(), l);
         map.insert("pod_housing.wall".into(), l);
@@ -823,7 +807,12 @@ fn populate_actuator_pod_source_lines(
         map.insert("al_heatsink.fins".into(), l);
         map.insert("al_heatsink.base".into(), l);
     }
-    if let Some(l) = prog.heat_sources.first().map(|h| h.line).or_else(|| param_line(prog, "wall")) {
+    if let Some(l) = prog
+        .heat_sources
+        .first()
+        .map(|h| h.line)
+        .or_else(|| param_line(prog, "wall"))
+    {
         map.insert("pcb_soc".into(), l);
         map.insert("pcb_soc.die".into(), l);
         map.insert("pcb_soc.board".into(), l);
@@ -857,11 +846,7 @@ fn populate_actuator_pod_source_lines(
     }
 }
 
-pub fn rewrite_param_in_source(
-    source: &str,
-    name: &str,
-    new_value: f32,
-) -> Result<String, String> {
+pub fn rewrite_param_in_source(source: &str, name: &str, new_value: f32) -> Result<String, String> {
     let mut out = String::with_capacity(source.len() + 16);
     let mut replaced = false;
 
@@ -1170,10 +1155,7 @@ pub fn load_sidecar(model_path: &Path) -> SidecarView {
                 .and_then(Item::as_str)
                 .unwrap_or("")
                 .to_string();
-            let resolved = tbl
-                .get("resolved")
-                .and_then(Item::as_bool)
-                .unwrap_or(false);
+            let resolved = tbl.get("resolved").and_then(Item::as_bool).unwrap_or(false);
             if !face.is_empty() || !text.is_empty() {
                 view.pins.push(ReviewPin {
                     id,
@@ -1363,11 +1345,7 @@ fn build_local_scene(
 
 /// Transform child part geometry for declarative `joint` declarations (`revolute`, `prismatic`,
 /// `helical`) so custom `.parts` assemblies articulate live in 3D when `joint_value != 0`.
-pub fn apply_declarative_joints(
-    mesh: &mut SceneMesh,
-    joints: &[ast::JointDecl],
-    joint_value: f32,
-) {
+pub fn apply_declarative_joints(mesh: &mut SceneMesh, joints: &[ast::JointDecl], joint_value: f32) {
     if joint_value.abs() <= 1e-4 || joints.is_empty() {
         return;
     }
@@ -1526,7 +1504,9 @@ pub fn actuator_pod_params_from_map(
     let get = |k: &str, fallback: f32| params.get(k).copied().unwrap_or(fallback);
     parts_geom::ActuatorPodParams {
         wall_mm: get("wall", d.wall_mm).clamp(2.0, 5.5),
-        fin_count: get("fin_count", d.fin_count as f32).round().clamp(3.0, 12.0) as u32,
+        fin_count: get("fin_count", d.fin_count as f32)
+            .round()
+            .clamp(3.0, 12.0) as u32,
         fin_height_mm: get("fin_height", d.fin_height_mm).clamp(6.0, 18.0),
         fan_cfm: get("fan_cfm", d.fan_cfm).clamp(2.0, 12.0),
         magnet_gap_mm: get("magnet_gap", d.magnet_gap_mm).clamp(0.10, 2.0),
@@ -1628,7 +1608,11 @@ mod tests {
         assert_eq!(gdoc.params.len(), 5);
         assert_eq!(gdoc.bought.len(), 2);
         assert_eq!(gdoc.must_rules.len(), 5);
-        assert!(gdoc.unit_errors.is_empty(), "unit_errors: {:?}", gdoc.unit_errors);
+        assert!(
+            gdoc.unit_errors.is_empty(),
+            "unit_errors: {:?}",
+            gdoc.unit_errors
+        );
         for key in [
             "cam.hook",
             "cam.teeth",
@@ -1658,9 +1642,10 @@ mod tests {
     fn surgical_param_rewrite_preserves_comments_and_other_lines() {
         let src = sample_bearing_block_source();
         let rewritten = rewrite_param_in_source(src, "bore_d", 22.34).expect("rewrite bore_d");
-        assert!(rewritten.contains(
-            "param bore_d = 22.34 mm in 21.80..23.00 step 0.02 \"Bearing seat Ø\""
-        ));
+        assert!(
+            rewritten
+                .contains("param bore_d = 22.34 mm in 21.80..23.00 step 0.02 \"Bearing seat Ø\"")
+        );
         assert!(rewritten.contains("# Parametric dimensions"));
         assert!(rewritten.contains("param pitch  = 54.0 mm"));
 
@@ -1691,7 +1676,10 @@ mod tests {
         // 3. Length + Angle, Length + Force, Length + Scalar in unit evaluator
         let env = UnitEnv::new();
         let e1 = eval_expr("10 mm + 45 deg", &env, 3).unwrap_err();
-        assert!(e1.contains("#UNIT!") && e1.contains("Length") && e1.contains("Angle"), "{e1}");
+        assert!(
+            e1.contains("#UNIT!") && e1.contains("Length") && e1.contains("Angle"),
+            "{e1}"
+        );
         let e2 = eval_expr("10 mm + 20 N", &env, 4).unwrap_err();
         assert!(e2.contains("#UNIT!") && e2.contains("Force"), "{e2}");
         let e3 = eval_expr("10 mm + 5", &env, 5).unwrap_err();
@@ -1768,7 +1756,11 @@ must wall >= 1.6 mm
 "##;
         let doc = parse_parts(bracket, None).expect("parse bracket");
         assert_eq!(doc.model_kind, ModelKind::Declarative);
-        assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+        assert!(
+            doc.ref_errors.is_empty(),
+            "ref_errors: {:?}",
+            doc.ref_errors
+        );
         assert!(doc.face_source_lines.contains_key("flange.mount_l"));
         let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).expect("build bracket");
         assert!(mesh.watertight, "flange must be watertight");
@@ -1828,8 +1820,7 @@ part block {
 "#;
         let seat_doc = parse_parts(seated, None).expect("parse seat");
         assert!(seat_doc.ref_errors.is_empty());
-        let seat_mesh =
-            build_scene_for_doc(&seat_doc, &BTreeMap::new(), 0.0).expect("build seat");
+        let seat_mesh = build_scene_for_doc(&seat_doc, &BTreeMap::new(), 0.0).expect("build seat");
         assert!(seat_mesh.watertight);
         assert_eq!(seat_mesh.parts.len(), 2); // block + bought brass insert
         assert!(parts_geom::check_part_interference(&seat_mesh).is_empty());
@@ -1844,7 +1835,10 @@ part plate {
 "#;
         let sp_doc = parse_parts(split_bad, None).expect("parse split doc");
         assert!(
-            sp_doc.ref_errors.iter().any(|e| e.contains("#REF!") && e.contains("ambiguous")),
+            sp_doc
+                .ref_errors
+                .iter()
+                .any(|e| e.contains("#REF!") && e.contains("ambiguous")),
             "expected #REF! ambiguity error, got: {:?}",
             sp_doc.ref_errors
         );
@@ -1906,7 +1900,11 @@ part part_b {
             build_scene_incremental(&doc, &BTreeMap::new(), 0.0, &mut cache).expect("warm build");
         assert_eq!(s2.cache_hits, s2.total_nodes);
         assert_eq!(s2.cache_misses, 0);
-        assert!(s2.rebuild_ms < 5.0, "warm rebuild took {} ms", s2.rebuild_ms);
+        assert!(
+            s2.rebuild_ms < 5.0,
+            "warm rebuild took {} ms",
+            s2.rebuild_ms
+        );
 
         // Mutate ONLY width_a -> part_b MUST HIT cache while part_a rebuilds!
         let mut ov = BTreeMap::new();
@@ -2161,8 +2159,12 @@ part filleted_block {
         assert_eq!(adv_doc.model_kind, ModelKind::Declarative);
         assert!(adv_doc.unit_errors.is_empty());
         assert!(adv_doc.ref_errors.is_empty());
-        let adv_mesh = build_scene_for_doc(&adv_doc, &BTreeMap::new(), 0.0).expect("build phase3 ops");
-        assert!(adv_mesh.watertight, "all Phase 3 advanced op parts must be watertight");
+        let adv_mesh =
+            build_scene_for_doc(&adv_doc, &BTreeMap::new(), 0.0).expect("build phase3 ops");
+        assert!(
+            adv_mesh.watertight,
+            "all Phase 3 advanced op parts must be watertight"
+        );
         assert_eq!(adv_mesh.parts.len(), 5);
 
         // 2. Declarative 3D CSG booleans: subtract(box, cylinder), union, intersect!
@@ -2187,8 +2189,12 @@ part intersect_lens {
 "##;
         let bool_doc = parse_parts(bool_src, None).expect("parse 3d booleans");
         assert_eq!(bool_doc.model_kind, ModelKind::Declarative);
-        let bool_mesh = build_scene_for_doc(&bool_doc, &BTreeMap::new(), 0.0).expect("build 3d booleans");
-        assert!(bool_mesh.watertight, "all 3D boolean parts must be watertight");
+        let bool_mesh =
+            build_scene_for_doc(&bool_doc, &BTreeMap::new(), 0.0).expect("build 3d booleans");
+        assert!(
+            bool_mesh.watertight,
+            "all 3D boolean parts must be watertight"
+        );
         assert_eq!(bool_mesh.parts.len(), 3);
         for p in &bool_mesh.parts {
             assert!(
@@ -2212,8 +2218,16 @@ part intersect_lens {
         assert_eq!(doc.model_kind, ModelKind::ActuatorPod);
         assert_eq!(doc.params.len(), 7);
         assert_eq!(doc.bought.len(), 3);
-        assert!(doc.unit_errors.is_empty(), "unit_errors: {:?}", doc.unit_errors);
-        assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+        assert!(
+            doc.unit_errors.is_empty(),
+            "unit_errors: {:?}",
+            doc.unit_errors
+        );
+        assert!(
+            doc.ref_errors.is_empty(),
+            "ref_errors: {:?}",
+            doc.ref_errors
+        );
 
         assert_eq!(doc.heat_sources.len(), 1);
         assert!((doc.heat_sources[0].power_w - 15.0).abs() < 1e-4);

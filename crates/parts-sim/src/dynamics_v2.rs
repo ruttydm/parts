@@ -417,9 +417,9 @@ pub fn analyze_drivetrain(spec: &DrivetrainSpec) -> DrivetrainReport {
 
     let gravity_torque_nm =
         spec.payload_mass_kg.max(0.0) * GRAVITY_MPS2 * (spec.arm_length_mm.max(0.0) * 1e-3);
-    let required_output_torque_nm =
-        (gravity_torque_nm + spec.external_torque_nm.max(0.0) - spec.spring_assist_torque_nm.max(0.0))
-            .max(1e-6);
+    let required_output_torque_nm = (gravity_torque_nm + spec.external_torque_nm.max(0.0)
+        - spec.spring_assist_torque_nm.max(0.0))
+    .max(1e-6);
 
     let torque_safety_factor = output_available_torque_nm / required_output_torque_nm;
     let omega_out = spec.operating_output_rpm.max(0.0) * 2.0 * PI / 60.0;
@@ -785,17 +785,37 @@ fn solve_cantilever_modal_impl(
     let kc = ei / (le * le * le);
     let ke = [
         [12.0 * kc, 6.0 * le * kc, -12.0 * kc, 6.0 * le * kc],
-        [6.0 * le * kc, 4.0 * le * le * kc, -6.0 * le * kc, 2.0 * le * le * kc],
+        [
+            6.0 * le * kc,
+            4.0 * le * le * kc,
+            -6.0 * le * kc,
+            2.0 * le * le * kc,
+        ],
         [-12.0 * kc, -6.0 * le * kc, 12.0 * kc, -6.0 * le * kc],
-        [6.0 * le * kc, 2.0 * le * le * kc, -6.0 * le * kc, 4.0 * le * le * kc],
+        [
+            6.0 * le * kc,
+            2.0 * le * le * kc,
+            -6.0 * le * kc,
+            4.0 * le * le * kc,
+        ],
     ];
 
     let mc = rho_a * le / 420.0;
     let me = [
         [156.0 * mc, 22.0 * le * mc, 54.0 * mc, -13.0 * le * mc],
-        [22.0 * le * mc, 4.0 * le * le * mc, 13.0 * le * mc, -3.0 * le * le * mc],
+        [
+            22.0 * le * mc,
+            4.0 * le * le * mc,
+            13.0 * le * mc,
+            -3.0 * le * le * mc,
+        ],
         [54.0 * mc, 13.0 * le * mc, 156.0 * mc, -22.0 * le * mc],
-        [-13.0 * le * mc, -3.0 * le * le * mc, -22.0 * le * mc, 4.0 * le * le * mc],
+        [
+            -13.0 * le * mc,
+            -3.0 * le * le * mc,
+            -22.0 * le * mc,
+            4.0 * le * le * mc,
+        ],
     ];
 
     let mut k_mat = vec![0.0_f64; n_free * n_free];
@@ -1523,8 +1543,7 @@ pub fn simulate_drop_test(spec: &DropTestSpec) -> DropTestReport {
             z += dt * v_half;
             if !in_rebound && v_half >= 0.0 && step > 2 {
                 in_rebound = true;
-                u_at_max_delta =
-                    series_contact_force_and_energy(max_delta, k_hertz, k_struct).1;
+                u_at_max_delta = series_contact_force_and_energy(max_delta, k_hertz, k_struct).1;
             }
             let delta = (-z).max(0.0);
             if delta > max_delta {
@@ -1564,8 +1583,7 @@ pub fn simulate_drop_test(spec: &DropTestSpec) -> DropTestReport {
         let pulse_duration_ms = (steps_in_contact as f64) * dt * 1e3;
 
         // Internal assembly inertial shear carried by the impacted mounting boss
-        let boss_shear_n =
-            peak_f * spec.internal_mass_ratio.clamp(0.1, 1.0) * boss_load_share;
+        let boss_shear_n = peak_f * spec.internal_mass_ratio.clamp(0.1, 1.0) * boss_load_share;
         let boss_shear_stress_mpa = boss_shear_n / boss_area_mm2;
         let boss_shear_sf = (tau_yield_mpa / boss_shear_stress_mpa.max(1e-6)).min(99.9);
 

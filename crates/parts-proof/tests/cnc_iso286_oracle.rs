@@ -3,9 +3,7 @@
 //! Oracle verification tests for ISO 286-1/2 metal tolerance tables, CNC 3-axis / 3+2 / 5-axis
 //! tool-accessibility DFM, and `must hold` structural rule parsing.
 
-use parts_geom::{
-    BRepAssembly, Profile2D, boolean_subtract, box_solid, extrude, translate,
-};
+use parts_geom::{BRepAssembly, Profile2D, boolean_subtract, box_solid, extrude, translate};
 use parts_lang::{
     ModelKind, PartDoc, parse_parts, sample_bearing_block_source, sample_cable_clip_source,
     sample_geared_latch_source,
@@ -48,19 +46,19 @@ fn dummy_doc(name: &str) -> PartDoc {
 fn iso286_1_standard_it_grades_exact_across_all_13_diameter_steps() {
     // Verified directly against ISO 286-1:2010 Table 1 (IT5..IT11 in micrometers)
     let expected: [(f64, [f64; 7]); 13] = [
-        (2.0, [4.0, 6.0, 10.0, 14.0, 25.0, 40.0, 60.0]),         // (1, 3]
-        (5.0, [5.0, 8.0, 12.0, 18.0, 30.0, 48.0, 75.0]),         // (3, 6]
-        (8.0, [6.0, 9.0, 15.0, 22.0, 36.0, 58.0, 90.0]),         // (6, 10]
-        (14.0, [8.0, 11.0, 18.0, 27.0, 43.0, 70.0, 110.0]),      // (10, 18]
-        (20.0, [9.0, 13.0, 21.0, 33.0, 52.0, 84.0, 130.0]),      // (18, 30]
-        (50.0, [11.0, 16.0, 25.0, 39.0, 62.0, 100.0, 160.0]),    // (30, 50]
-        (60.0, [13.0, 19.0, 30.0, 46.0, 74.0, 120.0, 190.0]),    // (50, 80]
-        (100.0, [15.0, 22.0, 35.0, 54.0, 87.0, 140.0, 220.0]),   // (80, 120]
-        (150.0, [18.0, 25.0, 40.0, 63.0, 100.0, 160.0, 250.0]),  // (120, 180]
-        (200.0, [20.0, 29.0, 46.0, 72.0, 115.0, 185.0, 290.0]),  // (180, 250]
-        (280.0, [23.0, 32.0, 52.0, 81.0, 130.0, 210.0, 320.0]),  // (250, 315]
-        (400.0, [25.0, 36.0, 57.0, 89.0, 140.0, 230.0, 360.0]),  // (315, 400]
-        (500.0, [27.0, 40.0, 63.0, 97.0, 155.0, 250.0, 400.0]),  // (400, 500]
+        (2.0, [4.0, 6.0, 10.0, 14.0, 25.0, 40.0, 60.0]), // (1, 3]
+        (5.0, [5.0, 8.0, 12.0, 18.0, 30.0, 48.0, 75.0]), // (3, 6]
+        (8.0, [6.0, 9.0, 15.0, 22.0, 36.0, 58.0, 90.0]), // (6, 10]
+        (14.0, [8.0, 11.0, 18.0, 27.0, 43.0, 70.0, 110.0]), // (10, 18]
+        (20.0, [9.0, 13.0, 21.0, 33.0, 52.0, 84.0, 130.0]), // (18, 30]
+        (50.0, [11.0, 16.0, 25.0, 39.0, 62.0, 100.0, 160.0]), // (30, 50]
+        (60.0, [13.0, 19.0, 30.0, 46.0, 74.0, 120.0, 190.0]), // (50, 80]
+        (100.0, [15.0, 22.0, 35.0, 54.0, 87.0, 140.0, 220.0]), // (80, 120]
+        (150.0, [18.0, 25.0, 40.0, 63.0, 100.0, 160.0, 250.0]), // (120, 180]
+        (200.0, [20.0, 29.0, 46.0, 72.0, 115.0, 185.0, 290.0]), // (180, 250]
+        (280.0, [23.0, 32.0, 52.0, 81.0, 130.0, 210.0, 320.0]), // (250, 315]
+        (400.0, [25.0, 36.0, 57.0, 89.0, 140.0, 230.0, 360.0]), // (315, 400]
+        (500.0, [27.0, 40.0, 63.0, 97.0, 155.0, 250.0, 400.0]), // (400, 500]
     ];
 
     for (d, grades) in expected {
@@ -74,62 +72,478 @@ fn iso286_1_standard_it_grades_exact_across_all_13_diameter_steps() {
         }
     }
 
-    assert!(standard_tolerance_um(1.0, 7).is_err(), "D <= 1 mm must be rejected");
-    assert!(standard_tolerance_um(500.1, 7).is_err(), "D > 500 mm must be rejected");
+    assert!(
+        standard_tolerance_um(1.0, 7).is_err(),
+        "D <= 1 mm must be rejected"
+    );
+    assert!(
+        standard_tolerance_um(500.1, 7).is_err(),
+        "D > 500 mm must be rejected"
+    );
 }
 
 #[test]
 fn iso286_2_textbook_fits_exact_to_zero_micrometers() {
     // (nominal_mm, fit_spec, hole_es, hole_ei, shaft_es, shaft_ei, min_clr, max_clr, class)
-    type FitCase = (f64, &'static str, f64, f64, f64, f64, f64, f64, Iso286FitClass);
+    type FitCase = (
+        f64,
+        &'static str,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        Iso286FitClass,
+    );
     let cases: &[FitCase] = &[
         // Ø4 mm (step 3..6: IT6=8, IT7=12)
-        (4.0, "H7/g6", 12.0, 0.0, -4.0, -12.0, 4.0, 24.0, Iso286FitClass::Clearance),
-        (4.0, "H7/f7", 12.0, 0.0, -10.0, -22.0, 10.0, 34.0, Iso286FitClass::Clearance),
-        (4.0, "H7/h6", 12.0, 0.0, 0.0, -8.0, 0.0, 20.0, Iso286FitClass::Clearance),
-        (4.0, "H7/js6", 12.0, 0.0, 4.0, -4.0, -4.0, 16.0, Iso286FitClass::Transition),
-        (4.0, "H7/k6", 12.0, 0.0, 9.0, 1.0, -9.0, 11.0, Iso286FitClass::Transition),
-        (4.0, "H7/m6", 12.0, 0.0, 12.0, 4.0, -12.0, 8.0, Iso286FitClass::Transition),
-        (4.0, "H7/p6", 12.0, 0.0, 20.0, 12.0, -20.0, 0.0, Iso286FitClass::Interference),
-        (4.0, "H7/s6", 12.0, 0.0, 27.0, 19.0, -27.0, -7.0, Iso286FitClass::Interference),
+        (
+            4.0,
+            "H7/g6",
+            12.0,
+            0.0,
+            -4.0,
+            -12.0,
+            4.0,
+            24.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            4.0,
+            "H7/f7",
+            12.0,
+            0.0,
+            -10.0,
+            -22.0,
+            10.0,
+            34.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            4.0,
+            "H7/h6",
+            12.0,
+            0.0,
+            0.0,
+            -8.0,
+            0.0,
+            20.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            4.0,
+            "H7/js6",
+            12.0,
+            0.0,
+            4.0,
+            -4.0,
+            -4.0,
+            16.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            4.0,
+            "H7/k6",
+            12.0,
+            0.0,
+            9.0,
+            1.0,
+            -9.0,
+            11.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            4.0,
+            "H7/m6",
+            12.0,
+            0.0,
+            12.0,
+            4.0,
+            -12.0,
+            8.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            4.0,
+            "H7/p6",
+            12.0,
+            0.0,
+            20.0,
+            12.0,
+            -20.0,
+            0.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            4.0,
+            "H7/s6",
+            12.0,
+            0.0,
+            27.0,
+            19.0,
+            -27.0,
+            -7.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø10 mm (step 6..10: IT6=9, IT7=15)
-        (10.0, "H7/h6", 15.0, 0.0, 0.0, -9.0, 0.0, 24.0, Iso286FitClass::Clearance),
-        (10.0, "H7/g6", 15.0, 0.0, -5.0, -14.0, 5.0, 29.0, Iso286FitClass::Clearance),
-        (10.0, "H7/s6", 15.0, 0.0, 32.0, 23.0, -32.0, -8.0, Iso286FitClass::Interference),
+        (
+            10.0,
+            "H7/h6",
+            15.0,
+            0.0,
+            0.0,
+            -9.0,
+            0.0,
+            24.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            10.0,
+            "H7/g6",
+            15.0,
+            0.0,
+            -5.0,
+            -14.0,
+            5.0,
+            29.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            10.0,
+            "H7/s6",
+            15.0,
+            0.0,
+            32.0,
+            23.0,
+            -32.0,
+            -8.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø20 mm (step 18..30: IT6=13, IT7=21)
-        (20.0, "H7/g6", 21.0, 0.0, -7.0, -20.0, 7.0, 41.0, Iso286FitClass::Clearance),
-        (20.0, "H7/f7", 21.0, 0.0, -20.0, -41.0, 20.0, 62.0, Iso286FitClass::Clearance),
-        (20.0, "H7/h6", 21.0, 0.0, 0.0, -13.0, 0.0, 34.0, Iso286FitClass::Clearance),
-        (20.0, "H7/js6", 21.0, 0.0, 6.5, -6.5, -6.5, 27.5, Iso286FitClass::Transition),
-        (20.0, "H7/k6", 21.0, 0.0, 15.0, 2.0, -15.0, 19.0, Iso286FitClass::Transition),
-        (20.0, "H7/m6", 21.0, 0.0, 21.0, 8.0, -21.0, 13.0, Iso286FitClass::Transition),
-        (20.0, "H7/n6", 21.0, 0.0, 28.0, 15.0, -28.0, 6.0, Iso286FitClass::Transition),
-        (20.0, "H7/p6", 21.0, 0.0, 35.0, 22.0, -35.0, -1.0, Iso286FitClass::Interference),
-        (20.0, "H7/s6", 21.0, 0.0, 48.0, 35.0, -48.0, -14.0, Iso286FitClass::Interference),
+        (
+            20.0,
+            "H7/g6",
+            21.0,
+            0.0,
+            -7.0,
+            -20.0,
+            7.0,
+            41.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            20.0,
+            "H7/f7",
+            21.0,
+            0.0,
+            -20.0,
+            -41.0,
+            20.0,
+            62.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            20.0,
+            "H7/h6",
+            21.0,
+            0.0,
+            0.0,
+            -13.0,
+            0.0,
+            34.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            20.0,
+            "H7/js6",
+            21.0,
+            0.0,
+            6.5,
+            -6.5,
+            -6.5,
+            27.5,
+            Iso286FitClass::Transition,
+        ),
+        (
+            20.0,
+            "H7/k6",
+            21.0,
+            0.0,
+            15.0,
+            2.0,
+            -15.0,
+            19.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            20.0,
+            "H7/m6",
+            21.0,
+            0.0,
+            21.0,
+            8.0,
+            -21.0,
+            13.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            20.0,
+            "H7/n6",
+            21.0,
+            0.0,
+            28.0,
+            15.0,
+            -28.0,
+            6.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            20.0,
+            "H7/p6",
+            21.0,
+            0.0,
+            35.0,
+            22.0,
+            -35.0,
+            -1.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            20.0,
+            "H7/s6",
+            21.0,
+            0.0,
+            48.0,
+            35.0,
+            -48.0,
+            -14.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø50 mm (step 30..50: IT6=16, IT7=25)
-        (50.0, "H7/f7", 25.0, 0.0, -25.0, -50.0, 25.0, 75.0, Iso286FitClass::Clearance),
-        (50.0, "H7/g6", 25.0, 0.0, -9.0, -25.0, 9.0, 50.0, Iso286FitClass::Clearance),
-        (50.0, "H7/p6", 25.0, 0.0, 42.0, 26.0, -42.0, -1.0, Iso286FitClass::Interference),
-        (50.0, "H7/s6", 25.0, 0.0, 59.0, 43.0, -59.0, -18.0, Iso286FitClass::Interference),
+        (
+            50.0,
+            "H7/f7",
+            25.0,
+            0.0,
+            -25.0,
+            -50.0,
+            25.0,
+            75.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            50.0,
+            "H7/g6",
+            25.0,
+            0.0,
+            -9.0,
+            -25.0,
+            9.0,
+            50.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            50.0,
+            "H7/p6",
+            25.0,
+            0.0,
+            42.0,
+            26.0,
+            -42.0,
+            -1.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            50.0,
+            "H7/s6",
+            25.0,
+            0.0,
+            59.0,
+            43.0,
+            -59.0,
+            -18.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø100 mm (step 80..120: IT6=22, IT7=35; s sub-step 80..100: ei=+71)
-        (100.0, "H7/g6", 35.0, 0.0, -12.0, -34.0, 12.0, 69.0, Iso286FitClass::Clearance),
-        (100.0, "H7/k6", 35.0, 0.0, 25.0, 3.0, -25.0, 32.0, Iso286FitClass::Transition),
-        (100.0, "H7/m6", 35.0, 0.0, 35.0, 13.0, -35.0, 22.0, Iso286FitClass::Transition),
-        (100.0, "H7/p6", 35.0, 0.0, 59.0, 37.0, -59.0, -2.0, Iso286FitClass::Interference),
-        (100.0, "H7/s6", 35.0, 0.0, 93.0, 71.0, -93.0, -36.0, Iso286FitClass::Interference),
+        (
+            100.0,
+            "H7/g6",
+            35.0,
+            0.0,
+            -12.0,
+            -34.0,
+            12.0,
+            69.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            100.0,
+            "H7/k6",
+            35.0,
+            0.0,
+            25.0,
+            3.0,
+            -25.0,
+            32.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            100.0,
+            "H7/m6",
+            35.0,
+            0.0,
+            35.0,
+            13.0,
+            -35.0,
+            22.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            100.0,
+            "H7/p6",
+            35.0,
+            0.0,
+            59.0,
+            37.0,
+            -59.0,
+            -2.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            100.0,
+            "H7/s6",
+            35.0,
+            0.0,
+            93.0,
+            71.0,
+            -93.0,
+            -36.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø200 mm (step 180..250: IT6=29, IT7=46; s sub-step 180..200: ei=+122)
-        (200.0, "H7/g6", 46.0, 0.0, -15.0, -44.0, 15.0, 90.0, Iso286FitClass::Clearance),
-        (200.0, "H7/js6", 46.0, 0.0, 14.5, -14.5, -14.5, 60.5, Iso286FitClass::Transition),
-        (200.0, "H7/p6", 46.0, 0.0, 79.0, 50.0, -79.0, -4.0, Iso286FitClass::Interference),
-        (200.0, "H7/s6", 46.0, 0.0, 151.0, 122.0, -151.0, -76.0, Iso286FitClass::Interference),
+        (
+            200.0,
+            "H7/g6",
+            46.0,
+            0.0,
+            -15.0,
+            -44.0,
+            15.0,
+            90.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            200.0,
+            "H7/js6",
+            46.0,
+            0.0,
+            14.5,
+            -14.5,
+            -14.5,
+            60.5,
+            Iso286FitClass::Transition,
+        ),
+        (
+            200.0,
+            "H7/p6",
+            46.0,
+            0.0,
+            79.0,
+            50.0,
+            -79.0,
+            -4.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            200.0,
+            "H7/s6",
+            46.0,
+            0.0,
+            151.0,
+            122.0,
+            -151.0,
+            -76.0,
+            Iso286FitClass::Interference,
+        ),
         // Ø400 mm (step 315..400: IT6=36, IT7=57; s sub-step 355..400: ei=+208)
-        (400.0, "H7/g6", 57.0, 0.0, -18.0, -54.0, 18.0, 111.0, Iso286FitClass::Clearance),
-        (400.0, "H7/f7", 57.0, 0.0, -62.0, -119.0, 62.0, 176.0, Iso286FitClass::Clearance),
-        (400.0, "H7/h6", 57.0, 0.0, 0.0, -36.0, 0.0, 93.0, Iso286FitClass::Clearance),
-        (400.0, "H7/k6", 57.0, 0.0, 40.0, 4.0, -40.0, 53.0, Iso286FitClass::Transition),
-        (400.0, "H7/m6", 57.0, 0.0, 57.0, 21.0, -57.0, 36.0, Iso286FitClass::Transition),
-        (400.0, "H7/p6", 57.0, 0.0, 98.0, 62.0, -98.0, -5.0, Iso286FitClass::Interference),
-        (400.0, "H7/s6", 57.0, 0.0, 244.0, 208.0, -244.0, -151.0, Iso286FitClass::Interference),
+        (
+            400.0,
+            "H7/g6",
+            57.0,
+            0.0,
+            -18.0,
+            -54.0,
+            18.0,
+            111.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            400.0,
+            "H7/f7",
+            57.0,
+            0.0,
+            -62.0,
+            -119.0,
+            62.0,
+            176.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            400.0,
+            "H7/h6",
+            57.0,
+            0.0,
+            0.0,
+            -36.0,
+            0.0,
+            93.0,
+            Iso286FitClass::Clearance,
+        ),
+        (
+            400.0,
+            "H7/k6",
+            57.0,
+            0.0,
+            40.0,
+            4.0,
+            -40.0,
+            53.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            400.0,
+            "H7/m6",
+            57.0,
+            0.0,
+            57.0,
+            21.0,
+            -57.0,
+            36.0,
+            Iso286FitClass::Transition,
+        ),
+        (
+            400.0,
+            "H7/p6",
+            57.0,
+            0.0,
+            98.0,
+            62.0,
+            -98.0,
+            -5.0,
+            Iso286FitClass::Interference,
+        ),
+        (
+            400.0,
+            "H7/s6",
+            57.0,
+            0.0,
+            244.0,
+            208.0,
+            -244.0,
+            -151.0,
+            Iso286FitClass::Interference,
+        ),
     ];
 
     for &(d, spec_str, hes, hei, ses, sei, min_c, max_c, cls) in cases {
@@ -232,7 +646,12 @@ fn cnc_tslot_undercut_fails_indexed_3plus2_and_flags_tslot_or_5axis() {
     // widening underneath into a wider chamber (y in [-9,9], z in [5,13]) inside a 50x40x22 block.
     let block = box_solid(50.0, 40.0, 22.0, "tslot_block").unwrap();
     let neck = translate(&box_solid(24.0, 8.0, 10.0, "neck").unwrap(), 0.0, 0.0, 13.0);
-    let chamber = translate(&box_solid(24.0, 18.0, 8.0, "chamber").unwrap(), 0.0, 0.0, 5.0);
+    let chamber = translate(
+        &box_solid(24.0, 18.0, 8.0, "chamber").unwrap(),
+        0.0,
+        0.0,
+        5.0,
+    );
     let step1 = boolean_subtract(&block, &neck, "step1").unwrap();
     let solid = boolean_subtract(&step1, &chamber, "tslot_part").unwrap();
     let mesh = BRepAssembly::to_scene_mesh("T-Slot Block", &[solid], 0.08);
@@ -250,7 +669,10 @@ fn cnc_tslot_undercut_fails_indexed_3plus2_and_flags_tslot_or_5axis() {
         "T-slot 3+2 indexed: passed={}, acc={:.1}%, undercuts={:?}, findings={:?}",
         rep.passed, rep.accessible_face_pct, rep.undercut_faces, rep.findings
     );
-    assert!(!rep.passed, "closed interior T-slot must fail Indexed3Plus2");
+    assert!(
+        !rep.passed,
+        "closed interior T-slot must fail Indexed3Plus2"
+    );
     assert!(
         !rep.undercut_faces.is_empty(),
         "expected interior T-slot roof faces in undercut_faces"
@@ -324,7 +746,10 @@ fn cnc_sharp_internal_corner_flags_sharp_internal_corner() {
         "Sharp pocket: passed={}, min_r={:?}, findings={:?}",
         rep.passed, rep.min_internal_radius_mm, rep.findings
     );
-    assert!(!rep.passed, "sharp R=0 internal pocket corner must fail CNC DFM");
+    assert!(
+        !rep.passed,
+        "sharp R=0 internal pocket corner must fail CNC DFM"
+    );
     assert_eq!(rep.min_internal_radius_mm, Some(0.0));
     assert!(
         rep.findings
@@ -354,7 +779,10 @@ fn cnc_thin_metal_wall_04mm_fails_and_12mm_passes_al6061() {
         "Al6061 0.4 mm plate: passed={}, min_wall={:.2} mm, findings={:?}",
         thin_rep.passed, thin_rep.min_wall_mm, thin_rep.findings
     );
-    assert!(!thin_rep.passed, "0.4 mm Al6061 plate must fail ThinMetalWall");
+    assert!(
+        !thin_rep.passed,
+        "0.4 mm Al6061 plate must fail ThinMetalWall"
+    );
     assert!(thin_rep.min_wall_mm < 0.5);
     assert!(
         thin_rep
@@ -373,7 +801,11 @@ fn cnc_thin_metal_wall_04mm_fails_and_12mm_passes_al6061() {
         "Al6061 1.2 mm plate: passed={}, min_wall={:.2} mm",
         ok_rep.passed, ok_rep.min_wall_mm
     );
-    assert!(ok_rep.passed, "1.2 mm Al6061 plate must pass: {:?}", ok_rep.findings);
+    assert!(
+        ok_rep.passed,
+        "1.2 mm Al6061 plate must pass: {:?}",
+        ok_rep.findings
+    );
     assert!(ok_rep.min_wall_mm >= 1.15);
 
     // Check EndmillLibrary standard coverage
@@ -381,7 +813,10 @@ fn cnc_thin_metal_wall_04mm_fails_and_12mm_passes_al6061() {
     assert_eq!(lib.tools.len(), 14);
     assert_eq!(lib.largest_flat_fitting(4.0).unwrap().diameter_mm, 4.0);
     assert_eq!(lib.largest_flat_fitting(4.0).unwrap().normal_flute_mm, 16.0);
-    assert_eq!(lib.largest_flat_fitting(4.0).unwrap().long_reach_flute_mm, 24.0);
+    assert_eq!(
+        lib.largest_flat_fitting(4.0).unwrap().long_reach_flute_mm,
+        24.0
+    );
 }
 
 #[test]
@@ -391,7 +826,8 @@ fn parse_must_hold_rules_across_all_flagship_samples() {
     assert_eq!(r1.target_face.as_deref(), Some("cam.hook"));
     assert!((r1.min_safety_factor - 1.8).abs() < 1e-5);
 
-    let r2 = parse_must_hold_rule("must hold 35 N radial on housing.seat, safety_factor: 2.0").unwrap();
+    let r2 =
+        parse_must_hold_rule("must hold 35 N radial on housing.seat, safety_factor: 2.0").unwrap();
     assert_eq!(r2.force_n, 35.0);
     assert_eq!(r2.target_face.as_deref(), Some("housing.seat"));
     assert!((r2.min_safety_factor - 2.0).abs() < 1e-5);
@@ -401,7 +837,8 @@ fn parse_must_hold_rules_across_all_flagship_samples() {
     assert_eq!(r3.target_face.as_deref(), Some("latch.lip"));
     assert!((r3.min_safety_factor - 1.8).abs() < 1e-5);
 
-    let r_kn = parse_must_hold_rule("must hold 1.5 kN on bracket.flange, safety_factor: 2.5").unwrap();
+    let r_kn =
+        parse_must_hold_rule("must hold 1.5 kN on bracket.flange, safety_factor: 2.5").unwrap();
     assert!((r_kn.force_n - 1500.0).abs() < 1e-3);
     assert_eq!(r_kn.target_face.as_deref(), Some("bracket.flange"));
     assert!((r_kn.min_safety_factor - 2.5).abs() < 1e-5);

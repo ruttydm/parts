@@ -216,9 +216,7 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
         curr[0] = i;
         for j in 1..=m {
             let cost = usize::from(ac[i - 1] != bc[j - 1]);
-            curr[j] = (prev[j] + 1)
-                .min(curr[j - 1] + 1)
-                .min(prev[j - 1] + cost);
+            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -251,7 +249,9 @@ pub fn closest_match<'a>(
         if dist <= threshold {
             let replace = match best {
                 None => true,
-                Some((best_d, best_s)) => dist < best_d || (dist == best_d && cand_trimmed < best_s),
+                Some((best_d, best_s)) => {
+                    dist < best_d || (dist == best_d && cand_trimmed < best_s)
+                }
             };
             if replace {
                 best = Some((dist, cand_trimmed));
@@ -262,9 +262,9 @@ pub fn closest_match<'a>(
 }
 
 const KNOWN_UNITS: &[&str] = &[
-    "mm", "cm", "m", "in", "mm2", "cm2", "deg", "rad", "N", "kN", "kgf", "MPa", "GPa", "kPa",
-    "W", "mW", "kW", "cfm", "Nm", "N*m", "Nmm", "C", "K", "Hz", "kHz", "%", "scalar", "t",
-    "count", "teeth", "fins",
+    "mm", "cm", "m", "in", "mm2", "cm2", "deg", "rad", "N", "kN", "kgf", "MPa", "GPa", "kPa", "W",
+    "mW", "kW", "cfm", "Nm", "N*m", "Nmm", "C", "K", "Hz", "kHz", "%", "scalar", "t", "count",
+    "teeth", "fins",
 ];
 
 const KNOWN_HARDWARE_FIELDS: &[&str] = &[
@@ -419,9 +419,8 @@ pub fn collect_expr_idents(expr: &str) -> Vec<String> {
     while i < tokens.len() {
         if let Tok::Ident(ref id) = tokens[i] {
             let is_fn = matches!(tokens.get(i + 1), Some(Tok::LParen));
-            let is_unit_after_num = i > 0
-                && matches!(tokens[i - 1], Tok::Number(_))
-                && parse_unit_token(id).is_some();
+            let is_unit_after_num =
+                i > 0 && matches!(tokens[i - 1], Tok::Number(_)) && parse_unit_token(id).is_some();
             let is_field = i > 0 && matches!(tokens[i - 1], Tok::Dot);
             if !is_fn && !is_unit_after_num && !is_field && !id.eq_ignore_ascii_case("pi") {
                 out.push(id.clone());
@@ -525,7 +524,8 @@ fn tokenize_expr(input: &str, line: usize) -> Result<Vec<Tok>, String> {
             i += 1;
             continue;
         }
-        if ch.is_ascii_digit() || (ch == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
+        if ch.is_ascii_digit() || (ch == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+        {
             let start = i;
             let mut saw_dot = false;
             while i < chars.len() {
@@ -740,7 +740,10 @@ impl<'a> ExprParser<'a> {
         match name {
             "min" => {
                 if args.is_empty() {
-                    return Err(format!("line {}: `min()` requires at least 1 argument", self.line));
+                    return Err(format!(
+                        "line {}: `min()` requires at least 1 argument",
+                        self.line
+                    ));
                 }
                 let dim = args[0].dim;
                 let mut best = args[0].value;
@@ -761,7 +764,10 @@ impl<'a> ExprParser<'a> {
             }
             "max" => {
                 if args.is_empty() {
-                    return Err(format!("line {}: `max()` requires at least 1 argument", self.line));
+                    return Err(format!(
+                        "line {}: `max()` requires at least 1 argument",
+                        self.line
+                    ));
                 }
                 let dim = args[0].dim;
                 let mut best = args[0].value;
@@ -806,7 +812,10 @@ impl<'a> ExprParser<'a> {
             }
             "sin" | "cos" | "tan" => {
                 if args.len() != 1 {
-                    return Err(format!("line {}: `{name}()` expects 1 angle argument", self.line));
+                    return Err(format!(
+                        "line {}: `{name}()` expects 1 angle argument",
+                        self.line
+                    ));
                 }
                 let deg = args[0].expect_angle(self.line, &format!("`{name}()`"))?;
                 let rad = deg.to_radians();
@@ -854,7 +863,10 @@ impl<'a> ExprParser<'a> {
             }
             "hypot" => {
                 if args.len() != 2 {
-                    return Err(format!("line {}: `hypot(a, b)` expects 2 arguments", self.line));
+                    return Err(format!(
+                        "line {}: `hypot(a, b)` expects 2 arguments",
+                        self.line
+                    ));
                 }
                 if args[0].dim != args[1].dim {
                     return Err(format!(
@@ -867,9 +879,10 @@ impl<'a> ExprParser<'a> {
                     ));
                 }
                 match args[0].dim {
-                    UnitDim::Length | UnitDim::Scalar => {
-                        Ok(Quantity::new(args[0].value.hypot(args[1].value), args[0].dim))
-                    }
+                    UnitDim::Length | UnitDim::Scalar => Ok(Quantity::new(
+                        args[0].value.hypot(args[1].value),
+                        args[0].dim,
+                    )),
                     other => Err(format!(
                         "#UNIT! line {}: `hypot()` requires Length or Scalar arguments, got {} ({})",
                         self.line,
@@ -880,7 +893,10 @@ impl<'a> ExprParser<'a> {
             }
             "atan2" => {
                 if args.len() != 2 {
-                    return Err(format!("line {}: `atan2(y, x)` expects 2 arguments", self.line));
+                    return Err(format!(
+                        "line {}: `atan2(y, x)` expects 2 arguments",
+                        self.line
+                    ));
                 }
                 if args[0].dim != args[1].dim {
                     return Err(format!(
@@ -892,13 +908,18 @@ impl<'a> ExprParser<'a> {
                         args[1].dim.unit_label()
                     ));
                 }
-                Ok(Quantity::deg(args[0].value.atan2(args[1].value).to_degrees()))
+                Ok(Quantity::deg(
+                    args[0].value.atan2(args[1].value).to_degrees(),
+                ))
             }
             _ => {
                 let hint = closest_match(name, KNOWN_MATH_FUNCS.iter().copied())
                     .map(|s| format!(" — did you mean `{s}()`?"))
                     .unwrap_or_default();
-                Err(format!("line {}: unknown math function `{name}()`{hint}", self.line))
+                Err(format!(
+                    "line {}: unknown math function `{name}()`{hint}",
+                    self.line
+                ))
             }
         }
     }

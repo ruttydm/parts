@@ -152,8 +152,7 @@ fn q4_element_stiffness(e_mpa: f64, nu: f64, anisotropy_y_ratio: f64, t_z: f64) 
     // Q4 stiffness is independent of `dx` and proportional only to thickness `t_z`.
     let mut ke = [[0.0_f64; 8]; 8];
     for &(xi, eta) in &gauss {
-        // Shape function derivatives wrt natural coords (xi, eta), multiplied by 2
-        // so that B_phys * sqrt(det J) = (1/2) * dN/dxi_hat
+        // Shape function derivatives in natural coordinates (xi, eta).
         let dndx = [
             -0.25 * (1.0 - eta),
             0.25 * (1.0 - eta),
@@ -167,7 +166,7 @@ fn q4_element_stiffness(e_mpa: f64, nu: f64, anisotropy_y_ratio: f64, t_z: f64) 
             0.25 * (1.0 - xi),
         ];
 
-        // B matrix (3×8) scaled by 2/dx; det(J) = (dx/2)^2 => factor cancels to 1.0!
+        // Store dx times the physical strain-displacement matrix.
         let mut b = [[0.0_f64; 8]; 3];
         for a in 0..4 {
             b[0][2 * a] = 2.0 * dndx[a];
@@ -176,9 +175,7 @@ fn q4_element_stiffness(e_mpa: f64, nu: f64, anisotropy_y_ratio: f64, t_z: f64) 
             b[2][2 * a + 1] = 2.0 * dndx[a];
         }
 
-        // Accumulate (1/4) * t_z * B^T D B (the 1/4 is det(J) / (dx/2)^2 * 1/4 from factor 2)
-        // Wait: dN/dx = (2/dx) * dndx, det(J) = dx^2 / 4 => (2/dx)^2 * (dx^2/4) = 1.0!
-        // Since we already put 2*dndx in B, multiply by 0.25 * t_z!
+        // The Jacobian determinant cancels both factors of dx, leaving a weight of t_z / 4.
         let weight = 0.25 * t_z;
         for i in 0..8 {
             let db0 = d[0][0] * b[0][i] + d[0][1] * b[1][i];
@@ -509,10 +506,7 @@ fn apply_mfg_filter_forward(
             let (xi_val, d_rho, d_s) = smin_with_derivs(rho[idx], s_val);
             xi[idx] = xi_val.clamp(0.0, 1.0);
 
-            let links: Vec<(usize, f64)> = sup_indices
-                .into_iter()
-                .zip(s_derivs)
-                .collect();
+            let links: Vec<(usize, f64)> = sup_indices.into_iter().zip(s_derivs).collect();
             back_links[idx] = (d_rho, d_s, links);
         }
     }
@@ -569,9 +563,12 @@ pub fn count_mfg_violations(
 ) -> (usize, usize) {
     let hw = match filter {
         MfgFilter::None => 1,
-        MfgFilter::PrintOverhang { max_angle_deg } => {
-            max_angle_deg.clamp(1.0, 80.0).to_radians().tan().round().max(1.0) as isize
-        }
+        MfgFilter::PrintOverhang { max_angle_deg } => max_angle_deg
+            .clamp(1.0, 80.0)
+            .to_radians()
+            .tan()
+            .round()
+            .max(1.0) as isize,
         MfgFilter::CncThreeAxisTop => 0,
     };
 
@@ -894,8 +891,7 @@ fn run_simp_optimization(cfg: &TopoOptConfig, case: LoadCase) -> TopoOptReport {
         }
     }
 
-    let (violations, solid_above) =
-        count_mfg_violations(&density_grid, nx, ny, nz, cfg.mfg_filter);
+    let (violations, solid_above) = count_mfg_violations(&density_grid, nx, ny, nz, cfg.mfg_filter);
     let overhang_violation_pct = if solid_above > 0 {
         100.0 * (violations as f64) / (solid_above as f64)
     } else {
@@ -909,9 +905,8 @@ fn run_simp_optimization(cfg: &TopoOptConfig, case: LoadCase) -> TopoOptReport {
         MfgFilter::None => true,
         MfgFilter::PrintOverhang { .. } | MfgFilter::CncThreeAxisTop => violations == 0,
     };
-    let passed = (achieved_vol_frac - vol_frac).abs() < 0.02
-        && compliance_reduction_pct > 10.0
-        && mfg_ok;
+    let passed =
+        (achieved_vol_frac - vol_frac).abs() < 0.02 && compliance_reduction_pct > 10.0 && mfg_ok;
 
     TopoOptReport {
         nx,

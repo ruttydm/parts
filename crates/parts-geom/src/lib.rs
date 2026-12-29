@@ -49,19 +49,15 @@ pub use brep::{
     FaceLineage, FaceLoop, PmiKind, RefError, StepPmiAnnotation, TopologyReport,
     adaptive_circle_segments,
 };
+pub use bvh::{
+    BoreDrift, BvhRayHit, BvhTri, ClashHit, MeshBvh, SpatialDiffReport, check_part_interference,
+    compute_spatial_diff, measure_part_min_wall,
+};
 pub use models::{ActuatorPodParams, ServoBracketParams};
 pub use nurbs::{
     IntersectionCurve, NurbsCurve, NurbsSurface, RadiusLaw, SurfaceCurvature, TrimLoop2D,
     TrimmedNurbsFace, VariableFilletPatch, Vec3d, corner_blend_patch, intersect_surfaces,
     rolling_ball_variable_fillet,
-};
-pub use step_ap242::{
-    StepAp242Document, StepStyleColor, brep_solids_from_scene_mesh, brep_to_ap242_string,
-    export_ap242_step, import_ap242_step,
-};
-pub use bvh::{
-    BoreDrift, BvhRayHit, BvhTri, ClashHit, MeshBvh, SpatialDiffReport, check_part_interference,
-    compute_spatial_diff, measure_part_min_wall,
 };
 pub use ops::{
     BoreSpec, MirrorAxis, add_bore, add_boss, box_solid, chamfer_top_bottom, combine_solids,
@@ -74,6 +70,10 @@ pub use profile2d::{
     triangulate_polygon_with_holes, union_2d,
 };
 pub use step_ap214::{brep_to_step_string, export_brep_step, export_scene_step};
+pub use step_ap242::{
+    StepAp242Document, StepStyleColor, brep_solids_from_scene_mesh, brep_to_ap242_string,
+    export_ap242_step, import_ap242_step,
+};
 pub use step_import::{
     FeatureKind, RecognizedFeature, StepFeatureReport, inspect_step_features,
     load_universal_step_bytes, recognize_step_features,
@@ -92,10 +92,26 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
-    pub const X: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
-    pub const Y: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
-    pub const Z: Self = Self { x: 0.0, y: 0.0, z: 1.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const X: Self = Self {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const Y: Self = Self {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    pub const Z: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
 
     #[inline]
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
@@ -104,7 +120,11 @@ impl Vec3 {
 
     #[inline]
     pub const fn from_array(a: [f32; 3]) -> Self {
-        Self { x: a[0], y: a[1], z: a[2] }
+        Self {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        }
     }
 
     #[inline]
@@ -317,9 +337,14 @@ impl Aabb {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum SurfaceKind {
     Plane,
-    Cylinder { radius: f32, axis: Vec3 },
+    Cylinder {
+        radius: f32,
+        axis: Vec3,
+    },
     Cone,
-    Sphere { radius: f32 },
+    Sphere {
+        radius: f32,
+    },
     Torus {
         major_radius: f32,
         minor_radius: f32,
@@ -660,7 +685,11 @@ pub fn build_servo_bracket(params: &ServoBracketParams) -> SceneMesh {
 
 pub fn build_servo_bracket_brep(
     params: &ServoBracketParams,
-) -> (Vec<BRepSolid>, Vec<TrimmedNurbsFace>, Vec<StepPmiAnnotation>) {
+) -> (
+    Vec<BRepSolid>,
+    Vec<TrimmedNurbsFace>,
+    Vec<StepPmiAnnotation>,
+) {
     models::build_servo_bracket_brep(params)
 }
 
@@ -721,8 +750,14 @@ mod tests {
             );
             assert!(p.volume_mm3 > 10.0, "part '{}' volume too small", p.name);
         }
-        assert!(mesh.watertight, "entire bearing block assembly must be watertight");
-        assert!(!mesh.edges.is_empty(), "sharp feature edges must be extracted");
+        assert!(
+            mesh.watertight,
+            "entire bearing block assembly must be watertight"
+        );
+        assert!(
+            !mesh.edges.is_empty(),
+            "sharp feature edges must be extracted"
+        );
         assert!(mesh.total_mass_g > 30.0);
 
         // Verify key semantic faces exist
@@ -782,11 +817,24 @@ mod tests {
 
         let mesh = build_bearing_block(&mod_p, Some(&base));
         for p in &mesh.parts {
-            assert!(p.watertight, "narrow pitch part '{}' must remain watertight", p.name);
+            assert!(
+                p.watertight,
+                "narrow pitch part '{}' must remain watertight",
+                p.name
+            );
         }
-        assert_eq!(mesh.face_by_path("housing.seat").unwrap().diff, DiffTag::Added);
-        assert_eq!(mesh.face_by_path("housing.tower").unwrap().diff, DiffTag::Added);
-        assert_eq!(mesh.face_by_path("housing.base_top").unwrap().diff, DiffTag::Removed);
+        assert_eq!(
+            mesh.face_by_path("housing.seat").unwrap().diff,
+            DiffTag::Added
+        );
+        assert_eq!(
+            mesh.face_by_path("housing.tower").unwrap().diff,
+            DiffTag::Added
+        );
+        assert_eq!(
+            mesh.face_by_path("housing.base_top").unwrap().diff,
+            DiffTag::Removed
+        );
         assert_eq!(
             mesh.face_by_path("housing.mounts[left]").unwrap().diff,
             DiffTag::Shifted
@@ -982,24 +1030,45 @@ END-ISO-10303-21;
         assert!(rep.valid && rep.watertight, "cone errors: {:?}", rep.errors);
         let frustum = cone_solid(20.0, 10.0, 15.0, "frust").unwrap();
         let rep = frustum.validate_topology();
-        assert!(rep.valid && rep.watertight, "frustum errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "frustum errors: {:?}",
+            rep.errors
+        );
 
         let sph = sphere_solid(24.0, "ball").unwrap();
         let rep = sph.validate_topology();
-        assert!(rep.valid && rep.watertight, "sphere errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "sphere errors: {:?}",
+            rep.errors
+        );
         let exp_sph_vol = (4.0 / 3.0) * std::f32::consts::PI * 12.0_f32.powi(3);
         assert!((rep.volume_mm3 - exp_sph_vol).abs() / exp_sph_vol < 0.02);
 
         let tor = torus_solid(30.0, 8.0, "oring").unwrap();
         let rep = tor.validate_topology();
-        assert!(rep.valid && rep.watertight, "torus errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "torus errors: {:?}",
+            rep.errors
+        );
         let exp_tor_vol = 2.0 * std::f32::consts::PI.powi(2) * 15.0 * 16.0;
         assert!((rep.volume_mm3 - exp_tor_vol).abs() / exp_tor_vol < 0.03);
 
         // Partial 180-degree revolve
-        let partial = revolve(&[(4.0, 0.0), (12.0, 0.0), (12.0, 10.0), (4.0, 10.0)], 180.0, "half_ring").unwrap();
+        let partial = revolve(
+            &[(4.0, 0.0), (12.0, 0.0), (12.0, 10.0), (4.0, 10.0)],
+            180.0,
+            "half_ring",
+        )
+        .unwrap();
         let rep = partial.validate_topology();
-        assert!(rep.valid && rep.watertight, "partial revolve errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "partial revolve errors: {:?}",
+            rep.errors
+        );
 
         // Add counterbored + chamfered through-bore & blind bore + shell + boss
         let mut spec = BoreSpec::through("mount_l", [-10.0, 0.0], 4.5);
@@ -1008,7 +1077,11 @@ END-ISO-10303-21;
         let bored = add_bore(&bx, spec).unwrap();
         let bored = add_bore(&bored, BoreSpec::blind("pilot", [10.0, 0.0], 4.0, 6.0)).unwrap();
         let rep = bored.validate_topology();
-        assert!(rep.valid && rep.watertight, "bored plate errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "bored plate errors: {:?}",
+            rep.errors
+        );
         assert!(bored.resolve_face("plate.mount_l").is_ok());
         assert!(bored.resolve_face("pilot").is_ok());
 
@@ -1024,7 +1097,11 @@ END-ISO-10303-21;
         let shelled = shell_open_top(&filleted, 2.5, 2.5).unwrap();
         let with_boss = add_boss(&shelled, "standoff", [0.0, 0.0], 6.0, 2.5, 5.0).unwrap();
         let rep = with_boss.validate_topology();
-        assert!(rep.valid && rep.watertight, "shell+boss errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "shell+boss errors: {:?}",
+            rep.errors
+        );
         assert!(with_boss.resolve_face("rim").is_ok());
         assert!(with_boss.resolve_face("floor").is_ok());
         assert!(with_boss.resolve_face("standoff").is_ok());
@@ -1037,7 +1114,9 @@ END-ISO-10303-21;
         let hole = Profile2D::circle(10.0).translate(5.0, 0.0);
         let sub = subtract_2d(&plate, &hole);
         assert_eq!(sub.holes.len(), 1);
-        assert!(matches!(sub.holes[0].kind, ContourKind::Circle { radius, .. } if (radius - 5.0).abs() < 1e-4));
+        assert!(
+            matches!(sub.holes[0].kind, ContourKind::Circle { radius, .. } if (radius - 5.0).abs() < 1e-4)
+        );
         let solid = extrude(&sub, 8.0, "washer_plate").unwrap();
         assert!(solid.validate_topology().valid);
         let hole_fid = solid.resolve_face("washer_plate.hole[0]").unwrap();
@@ -1052,16 +1131,34 @@ END-ISO-10303-21;
         let u_area = u.area();
         // 40*30 + 20*12 - overlap(8*12) = 1200 + 240 - 96 = 1344
         assert!((u_area - 1344.0).abs() < 2.0, "union area={u_area}");
-        assert!(extrude(&u, 6.0, "plate_with_ear").unwrap().validate_topology().valid);
+        assert!(
+            extrude(&u, 6.0, "plate_with_ear")
+                .unwrap()
+                .validate_topology()
+                .valid
+        );
 
         let notch = Profile2D::rect(10.0, 10.0).translate(20.0, 0.0);
         let notched = subtract_2d(&plate, &notch);
         // 1200 - 50 = 1150
-        assert!((notched.area() - 1150.0).abs() < 2.0, "notched area={}", notched.area());
-        assert!(extrude(&notched, 6.0, "notched").unwrap().validate_topology().valid);
+        assert!(
+            (notched.area() - 1150.0).abs() < 2.0,
+            "notched area={}",
+            notched.area()
+        );
+        assert!(
+            extrude(&notched, 6.0, "notched")
+                .unwrap()
+                .validate_topology()
+                .valid
+        );
 
         let inter = intersect_2d(&plate, &notch);
-        assert!((inter.area() - 50.0).abs() < 1.0, "intersect area={}", inter.area());
+        assert!(
+            (inter.area() - 50.0).abs() < 1.0,
+            "intersect area={}",
+            inter.area()
+        );
     }
 
     #[test]
@@ -1072,11 +1169,18 @@ END-ISO-10303-21;
 
         let split = split_face_by_plane(&plate, "plate.top", Vec3::ZERO, Vec3::X).unwrap();
         let rep = split.validate_topology();
-        assert!(rep.valid && rep.watertight, "split errors: {:?}", rep.errors);
+        assert!(
+            rep.valid && rep.watertight,
+            "split errors: {:?}",
+            rep.errors
+        );
 
         // Querying original path or role must now return RefError::Ambiguous!
         match split.resolve_face("plate.top") {
-            Err(RefError::Ambiguous { selector, candidates }) => {
+            Err(RefError::Ambiguous {
+                selector,
+                candidates,
+            }) => {
                 assert_eq!(selector, "plate.top");
                 assert_eq!(candidates.len(), 2);
                 assert!(candidates.contains(&"plate.top#0".to_string()));
@@ -1084,7 +1188,10 @@ END-ISO-10303-21;
             }
             other => panic!("expected RefError::Ambiguous, got {other:?}"),
         }
-        assert!(matches!(split.resolve_face("top"), Err(RefError::Ambiguous { .. })));
+        assert!(matches!(
+            split.resolve_face("top"),
+            Err(RefError::Ambiguous { .. })
+        ));
         assert!(split.resolve_face("plate.top#0").is_ok());
         assert!(split.resolve_face("plate.top#1").is_ok());
         assert!(matches!(
@@ -1128,12 +1235,16 @@ END-ISO-10303-21;
         let diff = compute_spatial_diff(&modified, &nominal);
         assert!(diff.volumetric_iou > 0.5 && diff.volumetric_iou < 0.99);
         assert!(
-            diff.shifted_faces.iter().any(|f| f == "housing.mounts[left]"),
+            diff.shifted_faces
+                .iter()
+                .any(|f| f == "housing.mounts[left]"),
             "expected shifted left mount in {:?}",
             diff.shifted_faces
         );
         assert!(
-            diff.bore_drifts.iter().any(|b| b.face_path == "housing.seat" && (b.new_diameter_mm - 23.0).abs() < 0.05),
+            diff.bore_drifts
+                .iter()
+                .any(|b| b.face_path == "housing.seat" && (b.new_diameter_mm - 23.0).abs() < 0.05),
             "expected housing.seat bore drift in {:?}",
             diff.bore_drifts
         );
@@ -1156,8 +1267,14 @@ END-ISO-10303-21;
 
         let mesh = build_electronics_enclosure(&params, None);
         assert_eq!(mesh.parts.len(), 10);
-        assert!(mesh.watertight, "electronics enclosure assembly must be watertight");
-        assert!(mesh.parts[0].bounds.min.z.abs() < 1e-4, "body must sit on Z = 0");
+        assert!(
+            mesh.watertight,
+            "electronics enclosure assembly must be watertight"
+        );
+        assert!(
+            mesh.parts[0].bounds.min.z.abs() < 1e-4,
+            "body must sit on Z = 0"
+        );
 
         // Verify key semantic faces exist
         for path in [
@@ -1215,7 +1332,10 @@ END-ISO-10303-21;
 
         let closed = build_geared_latch(&params, 0.0, None);
         assert_eq!(closed.parts.len(), 7);
-        assert!(closed.watertight, "geared latch assembly must be watertight");
+        assert!(
+            closed.watertight,
+            "geared latch assembly must be watertight"
+        );
         assert!(
             closed.parts[0].bounds.min.z.abs() < 1e-3,
             "latch_body must sit on Z = 0, got {}",

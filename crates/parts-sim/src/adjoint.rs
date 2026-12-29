@@ -865,12 +865,18 @@ part arm {
             report
         );
         assert!(
-            report.gradients.iter().any(|g| g.param_name == "wall" && g.d_sf_dp > 0.0 && g.d_mass_dp > 0.0),
+            report
+                .gradients
+                .iter()
+                .any(|g| g.param_name == "wall" && g.d_sf_dp > 0.0 && g.d_mass_dp > 0.0),
             "expected positive wall sensitivity: {:?}",
             report.gradients
         );
         assert!(
-            report.gradients.iter().any(|g| g.param_name == "span" && g.d_sf_dp < 0.0),
+            report
+                .gradients
+                .iter()
+                .any(|g| g.param_name == "span" && g.d_sf_dp < 0.0),
             "increasing cantilever span should reduce SF: {:?}",
             report.gradients
         );

@@ -1834,13 +1834,7 @@ fn benchmark_50_token_efficiency_and_edit_survival_vs_build123d() {
         };
         println!(
             "{}/{:<4} {:<18} {:<36} {:>9} {:>9} {:>8.1}%",
-            task.create_id,
-            task.edit_id,
-            task.category,
-            task.title,
-            p_create,
-            b_create,
-            saved_pct
+            task.create_id, task.edit_id, task.category, task.title, p_create, b_create, saved_pct
         );
     }
 
@@ -1983,7 +1977,10 @@ must wall >= 1.8 mm
         let (edit_mesh, _stats2) =
             build_scene_incremental(&edit_doc, &BTreeMap::new(), 0.0, &mut cache)
                 .unwrap_or_else(|e| panic!("build edited {name}: {e}"));
-        assert!(edit_mesh.watertight, "{name} edited solid must stay watertight");
+        assert!(
+            edit_mesh.watertight,
+            "{name} edited solid must stay watertight"
+        );
 
         let diff = compute_spatial_diff(&edit_mesh, &base_mesh);
         assert!(
@@ -2018,9 +2015,8 @@ must wall >= 1.8 mm
     for task in TASKS {
         let base_doc = parse_parts(task.parts_create, None)
             .unwrap_or_else(|e| panic!("{} parse failed: {e}", task.create_id));
-        let (base_mesh, _) =
-            build_scene_incremental(&base_doc, &BTreeMap::new(), 0.0, &mut cache)
-                .unwrap_or_else(|e| panic!("{} build failed: {e}", task.create_id));
+        let (base_mesh, _) = build_scene_incremental(&base_doc, &BTreeMap::new(), 0.0, &mut cache)
+            .unwrap_or_else(|e| panic!("{} build failed: {e}", task.create_id));
         assert!(
             base_mesh.watertight && !base_mesh.vertices.is_empty(),
             "{}: compiled solid must be non-empty and watertight",
@@ -2039,9 +2035,8 @@ must wall >= 1.8 mm
                 .unwrap_or_else(|e| panic!("{} rewrite failed: {e}", task.edit_id));
         let edit_doc = parse_parts(&edited_src, None)
             .unwrap_or_else(|e| panic!("{} reparse failed: {e}", task.edit_id));
-        let (edit_mesh, _) =
-            build_scene_incremental(&edit_doc, &BTreeMap::new(), 0.0, &mut cache)
-                .unwrap_or_else(|e| panic!("{} edited build failed: {e}", task.edit_id));
+        let (edit_mesh, _) = build_scene_incremental(&edit_doc, &BTreeMap::new(), 0.0, &mut cache)
+            .unwrap_or_else(|e| panic!("{} edited build failed: {e}", task.edit_id));
         assert!(
             edit_mesh.watertight && !edit_mesh.vertices.is_empty(),
             "{}: edited solid must stay watertight",

@@ -3,66 +3,73 @@
 //! BYO-harness agent skill (`parts skill --install`) teaching coding agents
 //! to author, check, render, diff, and iterate on `.parts` CAD files in <2,000 tokens.
 
+use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, has_json_flag};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v3.0 declarative authoring & verification skill (<1,850 tokens).
+/// Compact, zero-fluff `.parts` v3.1 agent-first declarative CAD skill (<1,850 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
-description: Author, check, solve, CAM, ECAD/harness, decompile STEP, measure, render, draw, diff `.parts` via CLI/MCP.
+description: Review, surgically edit (`parts set`), scaffold, check, solve, CAM, ECAD/harness, decompile STEP, measure, render & diff `.parts`.
 ---
 
-# `parts` v3.0 — Declarative CAD, CAM, ECAD & Physics Skill
+# `parts` v3.1 — Agent-First CAD, CAM, ECAD & Physics Skill
 
-Compiles `.parts 1`/`.parts 3` & STEP AP214/AP242 to watertight B-rep solids; proves calibrated fits & physics; plans CNC CAM; solves params; imports KiCad PCBs & harnesses.
+Compiles `.parts 1`/`.parts 3` & STEP AP214/AP242 to B-rep solids; proves calibrated fits & physics; plans CAM; solves params; imports KiCad PCBs & harnesses.
+
+## 3-Step Golden Agent Loop
+
+```bash
+parts review <file> --json                # 1. Pins, proofs, params, diff, levers, next_actions
+parts set <file> param=val --check --json # 2. Surgical #REF!/#UNIT!/#RANGE! edit + proof delta
+parts render <file> --changes -o diff.png # 3. Spatial diff PNG
+```
+
+New: `parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. Schema: `parts schema [cmd] --json`. `PARTS_JSON=1` auto-JSON & `{"ok":false,"error_code":...}`.
 
 ## Hard Rules
 
-1. **Units (`#UNIT!`):** Every dim/angle/force/stress/thermal/flow/torque/freq needs a unit (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare numbers = scalars.
-2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`, `clamp.insert_bore`), never indices.
+1. **Units (`#UNIT!`):** Need units (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare = scalar.
+2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`), never indices.
 3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM bores shrink (~0.14 mm PETG/0.4 mm); checked vs dated coupons.
-4. **Codes & exits:** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`. Exit `0` pass, `1` fail, `2` syntax. Never weaken `must`.
+4. **Codes:** `#UNIT!`, `#REF!`, `#RANGE!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
 
 ## `.parts` DSL (`parts 1` & `parts 3`)
 
-- **Header/Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/tan/atan2/sqrt/hypot/clamp/min/max/abs/floor/ceil/round`, `pi`).
-- **SKUs & Modules:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`.
-- **ECAD/Harness/TPMS/Sketch/CAM:** `use b=import("rpi5.step")`, `use f=import_2d("m.dxf")`, `board "ctrl.kicad_pcb" as pcb, at:(0,0,14 mm), heat:8 W, auto_cutouts:true`, `route wire "pwr" from in.pin to pcb.vin, gauge:16 AWG, min_bend:12 mm`, `lattice gyroid in cover, cell:8 mm, density:0.3..0.6, stress_graded:true, skin:2 mm`, `sketch "ear" { point a=(0 mm,0 mm); ... }`, `cam { post:grbl, stock_margin:2 mm, vise_jaw:8 mm }`.
-- **Profiles & Solids:** `rect`, `rounded_rect`, `circle`, `slot`, `c_jaw`, `arch`, `polygon`, `gear` (`+`/`-`/`&`, `|> round|chamfer|offset|translate|rotate`); `extrude(p,h)`, `draft`, `loft`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone`, `sphere`, `torus`, `thread`, `sweep_helix`, `nurbs_canopy`, `sheet_bracket`, `rib`.
-- **Pipe (`|>`):** `translate`, `rotate`, `mirror`, `shell(wall,floor)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
-- **Meta:** `process="cnc"|"sheet"|"print"|"pcb"`, `material`, `color`, `made by print(walls:4,infill:40%,supports:false)`, `seat hw in p.top at (x,y)`, `bed on p.bottom`, `seam away from p.outer[0]`.
-- **Assembly & joints (`revolute|prismatic|helical|fixed`):**
-  ```parts
-  assembly unit { place base at (0 mm,0 mm,0 mm); mate lid.bottom to base.top gap:0.2 mm; joint hinge = revolute(base,lid,axis:x,origin:(0 mm,0 mm,10 mm),range:0 deg..90 deg) }
-  ```
-- **Physics & proofs:** `heat 15 W on pcb.die` · `fan 4010 on pod.intake,flow:6.5 cfm` · `magnet "N52 6x3" in lid.mag` · `motor "NEMA17" on pod.flange,torque:0.45 N*m` · `must watertight(a)` · `must no_clash(unit)` · `must fit(b in housing.seat,gap:0.04..0.24 mm)` · `must wall >= 1.6 mm` · `must hold 35 N radial on housing.seat,safety_factor:2.0` · `must keep pcb.die below 75 C` · `must keep creepage above 3.0 mm` · `must keep bend_radius above 8 mm` · `must pass cam` · `must avoid gouge`.
+- **Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/tan/atan2/sqrt/hypot/clamp/min/max/abs/floor/ceil/round`, `pi`).
+- **SKUs/Imports:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`, `import("rpi5.step")`, `import_2d("m.dxf")`.
+- **ECAD/TPMS/CAM:** `board "c.kicad_pcb" as pcb, at:(0,0,14 mm), heat:8 W`, `route wire "pwr" from in.pin to pcb.vin, gauge:16 AWG, min_bend:12 mm`, `lattice gyroid in cover, cell:8 mm, density:0.3..0.6, skin:2 mm`, `sketch "ear" { ... }`, `cam { post:grbl, stock_margin:2 mm, vise_jaw:8 mm }`.
+- **Solids:** `rect`, `rounded_rect`, `circle`, `slot`, `c_jaw`, `arch`, `polygon`, `gear` (`+`/`-`/`&`); `extrude(p,h)`, `draft`, `loft`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone`, `sphere`, `torus`, `thread`, `sweep_helix`, `nurbs_canopy`, `sheet_bracket`, `rib`.
+- **Pipe (`|>`):** `translate`, `rotate`, `mirror`, `shell(w,f)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
+- **Meta/Assembly:** `process="cnc"|"sheet"|"print"|"pcb"`, `made by print(walls:4,infill:40%,supports:false)`, `bed on p.bottom`, `seam away from p.outer[0]`, `assembly u { place base at (0 mm,0 mm,0 mm); mate lid.bottom to base.top gap:0.2 mm; joint h = revolute(base,lid,axis:x,origin:(0 mm,0 mm,10 mm),range:0 deg..90 deg) }`.
+- **Proofs:** `heat 15 W on pcb.die` · `fan 4010 on pod.intake,flow:6.5 cfm` · `magnet "N52 6x3" in lid.mag` · `motor "NEMA17" on pod.flange,torque:0.45 N*m` · `must watertight(a)` · `must no_clash(u)` · `must fit(b in housing.seat,gap:0.04..0.24 mm)` · `must wall >= 1.6 mm` · `must hold 35 N radial on housing.seat,safety_factor:2.0` · `must keep pcb.die below 75 C` · `must keep creepage above 3.0 mm` · `must keep bend_radius above 8 mm` · `must pass cam` · `must avoid gouge`.
 
-## CLI & MCP Loop
+## CLI & MCP
 
 ```bash
-parts notes m.parts --json
 parts check m.parts --strict --json [--cal cal.toml --require-exact]
-parts inspect m.parts [--features] --json
+parts inspect m.parts [face] [--features] --json
 parts measure m.parts a b [-o m.png] --json
-parts drawing m.parts [--paper a3|a4 --projection third|first] -o s.pdf --json
-parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--toolpath-fea|--cam-sim 0.65] -o out.png
+parts notes m.parts --json
 parts diff m.parts --against base.parts --json
+parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65] -o out.png
+parts drawing m.parts [-o s.pdf] --json
 parts build m.parts --format step|3mf|stl|ap242|dxf|cut-pdf|drawing|urdf|cam -o out
-parts cam m.parts [--post grbl|linuxcnc|haas|fanuc --step 0.65 --out p.nc] --json
+parts cam m.parts [--post grbl|linuxcnc|haas|fanuc --out p.nc] --json
 parts solve m.parts [--objective mass|cost|sf|balanced --write] --json
 parts decompile p.step [-o p.parts] --json
-parts board m.parts|ctrl.kicad_pcb [--min-creepage 2.5] --json
-parts harness m.parts [--cut-list wires.csv] --json
+parts board m.parts|c.kicad_pcb [--min-creepage 2.5] --json
+parts harness m.parts [--cut-list w.csv] --json
 parts calibrate generate|record|show [-o cal.toml]
-parts try m.parts --fea [--orientation compare --toolpath-exact --nonlinear --warp --gradients --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json]
-parts optimize m.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis|--free] --json
-parts slice m.parts [--infill gyroid|grid --pre-warp --mouse-ears --support-style tree --seam-style scarf --reinforce-fea] -o out.gcode
+parts try m.parts --fea [--gradients --thermal --cfd --magnet --modal --drop 1.5 --montecarlo 1000 --json]
+parts optimize m.parts --vol-frac 0.45 [--overhang 45|--cnc-3axis] --json
+parts slice m.parts [--infill gyroid|grid --pre-warp --mouse-ears --support-style tree --seam-style scarf] -o out.gcode
 parts cnc m.parts [--mode 3plus2 --material al6061] --json
-parts fit 20 H7/g6 [--hole 20.01 --shaft 19.99] --json
+parts fit 20 H7/g6 --json
 parts unfold m.parts [--format dxf|pdf|both] -o out --json
 parts urdf m.parts -o dir --json
 parts guide|bom|bundle|dispatch|packs <file>
-parts mcp # 16 tools: parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board
+parts mcp # 18 tools: parts_review, parts_set, parts_check, parts_inspect, parts_render, parts_diff, parts_notes, parts_try, parts_cnc, parts_unfold, parts_optimize, parts_multiphysics, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board
 ```
 
 ## Example (`bracket.parts`)
@@ -272,7 +279,7 @@ pub fn run_skill_command(args: &[String]) -> i32 {
     let mut do_install = false;
     let mut do_print = false;
     let mut do_tokens = false;
-    let mut json = false;
+    let mut json = has_json_flag(args);
     let mut target = SkillTarget::All;
     let mut base_dir: Option<PathBuf> = None;
 
@@ -281,9 +288,9 @@ pub fn run_skill_command(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         if let Some(val) = arg.strip_prefix("--target=") {
             let Some(parsed) = SkillTarget::from_str_name(val) else {
-                eprintln!(
+                emit_error(&format!(
                     "error: unknown --target '{val}' (expected repo|claude|codex|opencode|cursor|all)"
-                );
+                ));
                 return 2;
             };
             target = parsed;
@@ -298,7 +305,7 @@ pub fn run_skill_command(args: &[String]) -> i32 {
 
         match arg {
             "-h" | "--help" => {
-                print!("{SKILL_HELP}");
+                let _ = emit_stdout_raw(SKILL_HELP);
                 return 0;
             }
             "--install" => {
@@ -319,15 +326,15 @@ pub fn run_skill_command(args: &[String]) -> i32 {
             }
             "--target" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!(
-                        "error: --target requires a value (repo|claude|codex|opencode|cursor|all)"
+                    emit_error(
+                        "error: --target requires a value (repo|claude|codex|opencode|cursor|all)",
                     );
                     return 2;
                 };
                 let Some(parsed) = SkillTarget::from_str_name(val) else {
-                    eprintln!(
+                    emit_error(&format!(
                         "error: unknown --target '{val}' (expected repo|claude|codex|opencode|cursor|all)"
-                    );
+                    ));
                     return 2;
                 };
                 target = parsed;
@@ -335,21 +342,21 @@ pub fn run_skill_command(args: &[String]) -> i32 {
             }
             "--dir" | "-C" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: {arg} requires a directory path");
+                    emit_error(&format!("error: {arg} requires a directory path"));
                     return 2;
                 };
                 base_dir = Some(PathBuf::from(val));
                 i += 2;
             }
             other => {
-                eprintln!("error: unknown option '{other}' for skill");
+                emit_error(&format!("error: unknown option '{other}' for skill"));
                 return 2;
             }
         }
     }
 
     if !do_install && !do_print && !do_tokens {
-        print!("{SKILL_HELP}");
+        let _ = emit_stdout_raw(SKILL_HELP);
         return 2;
     }
 
@@ -365,7 +372,9 @@ pub fn run_skill_command(args: &[String]) -> i32 {
             None => match std::env::current_dir() {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("error: failed to read current working directory: {e}");
+                    emit_error(&format!(
+                        "error: failed to read current working directory: {e}"
+                    ));
                     return 2;
                 }
             },
@@ -373,7 +382,7 @@ pub fn run_skill_command(args: &[String]) -> i32 {
         match install_skill(target, &dir) {
             Ok(paths) => installed_paths = paths,
             Err(e) => {
-                eprintln!("error: {e}");
+                emit_error(&format!("error: {e}"));
                 return 2;
             }
         }
@@ -393,34 +402,27 @@ pub fn run_skill_command(args: &[String]) -> i32 {
                 .collect::<Vec<_>>(),
             "markdown": if do_print { serde_json::Value::String(md.to_string()) } else { serde_json::Value::Null },
         });
-        match serde_json::to_string_pretty(&payload) {
-            Ok(s) => println!("{s}"),
-            Err(e) => {
-                eprintln!("error: failed to serialize skill info: {e}");
-                return 2;
-            }
-        }
-        return 0;
+        return emit_json(&payload);
     }
 
     if do_install {
-        println!(
+        let _ = emit_stdout(&format!(
             "Installed `parts` skill ({tokens} est. tokens, {chars} chars) to {} location(s):",
             installed_paths.len()
-        );
+        ));
         for p in &installed_paths {
-            println!("  {}", p.display());
+            let _ = emit_stdout(&format!("  {}", p.display()));
         }
     }
 
     if do_tokens {
-        println!(
+        let _ = emit_stdout(&format!(
             "parts SKILL.md: {tokens} est. tokens (budget <2000) · {words} words · {chars} chars"
-        );
+        ));
     }
 
     if do_print {
-        print!("{md}");
+        let _ = emit_stdout_raw(md);
     }
 
     0
@@ -445,12 +447,12 @@ mod tests {
         let tokens = estimate_token_count(md);
         let chars = md.chars().count();
         assert!(
-            tokens < 1980,
-            "SKILL_MD must stay strictly below 1,980 tokens (<2,000 budget); got {tokens} ({chars} chars)"
+            tokens < 1950,
+            "SKILL_MD must stay strictly below 1,950 tokens (<2,000 budget); got {tokens} ({chars} chars)"
         );
         assert!(
-            (1050..=1980).contains(&tokens),
-            "expected compact ~1,100-1,980 token skill, got {tokens} ({chars} chars)"
+            (1050..=1950).contains(&tokens),
+            "expected compact ~1,100-1,950 token skill, got {tokens} ({chars} chars)"
         );
 
         let cursor = cursor_rule_markdown();
@@ -530,6 +532,12 @@ mod tests {
             "parts_solve",
             "parts_decompile",
             "parts_board",
+            "parts_review",
+            "parts_set",
+            "parts review ",
+            "parts set ",
+            "parts schema",
+            "parts init ",
             "parts cam ",
             "parts solve ",
             "parts decompile ",

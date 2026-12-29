@@ -742,14 +742,13 @@ fn compute_preview_supports(
             opts.nozzle_mm,
             layer_h,
         );
-        (plan.layers.into_iter().nth(layer_idx).unwrap_or_default(), true)
+        (
+            plan.layers.into_iter().nth(layer_idx).unwrap_or_default(),
+            true,
+        )
     } else {
-        let grid = generate_plate_supports(
-            &stack,
-            opts.plate_mm,
-            &opts.exclusion_zones,
-            opts.nozzle_mm,
-        );
+        let grid =
+            generate_plate_supports(&stack, opts.plate_mm, &opts.exclusion_zones, opts.nozzle_mm);
         (grid.into_iter().nth(layer_idx).unwrap_or_default(), false)
     }
 }
@@ -1003,9 +1002,7 @@ fn emit_gcode(
                 };
                 let r_exact = i_val.hypot(j_val);
                 let arc_len = std::f64::consts::PI * r_exact;
-                let e_exact = (arc_len
-                    * m.width_mm as f64
-                    * opts.layer_height_mm.max(0.05) as f64)
+                let e_exact = (arc_len * m.width_mm as f64 * opts.layer_height_mm.max(0.05) as f64)
                     / FILAMENT_AREA_MM2 as f64;
                 let _ = writeln!(
                     out,
@@ -1016,9 +1013,7 @@ fn emit_gcode(
                 cur_y = ty;
             } else {
                 let seg_len = (tx - cur_x).hypot(ty - cur_y);
-                let full_e = (seg_len
-                    * m.width_mm as f64
-                    * opts.layer_height_mm.max(0.05) as f64)
+                let full_e = (seg_len * m.width_mm as f64 * opts.layer_height_mm.max(0.05) as f64)
                     / FILAMENT_AREA_MM2 as f64;
                 let e_exact = if m.scarf {
                     (m.extrusion_mm as f64).clamp(1e-5, full_e.max(1e-5))

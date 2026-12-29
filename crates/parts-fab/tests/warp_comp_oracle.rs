@@ -229,7 +229,12 @@ fn mouse_ear_detector_places_4_corner_disks_and_emits_valid_bed_gcode() {
     assert_eq!(oracle_rep.flow_violations, 0);
 
     // Round cylindrical footprint must emit 0 sharp-corner mouse ears!
-    let cyl = translate(&cylinder_solid(20.0, 12.0, "round_puck").unwrap(), 128.0, 128.0, 0.0);
+    let cyl = translate(
+        &cylinder_solid(20.0, 12.0, "round_puck").unwrap(),
+        128.0,
+        128.0,
+        0.0,
+    );
     let cyl_mesh = BRepAssembly::to_scene_mesh("Round Puck", &[cyl], 0.08);
     let cyl_ears = generate_anti_warp_mouse_ears(&cyl_mesh, 110.0, 8.0, 0.20);
     assert!(
@@ -263,7 +268,11 @@ fn extract_toolpath_field_from_real_sliced_bearing_block() {
     opts.seam_style = SeamStyle::Aligned;
 
     let build = slice_model(&doc, &mesh, &opts);
-    assert!(build.oracle.passed, "bearing-block slice failed oracle: {:?}", build.oracle.errors);
+    assert!(
+        build.oracle.passed,
+        "bearing-block slice failed oracle: {:?}",
+        build.oracle.errors
+    );
 
     let field = extract_toolpath_field(&build);
     assert_eq!(field.layer_count, build.layers.len());
@@ -327,10 +336,12 @@ fn extract_toolpath_field_from_real_sliced_bearing_block() {
         "expected ScarfSeam segments in scarf build, got {}",
         scarf_field.scarf_seam_count
     );
-    assert!(scarf_field
-        .segments
-        .iter()
-        .any(|s| s.kind == ExportedRoadKind::ScarfSeam));
+    assert!(
+        scarf_field
+            .segments
+            .iter()
+            .any(|s| s.kind == ExportedRoadKind::ScarfSeam)
+    );
     assert!(scarf_field.seams.iter().any(|s| s.is_scarf));
 
     println!(

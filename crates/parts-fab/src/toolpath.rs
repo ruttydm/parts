@@ -127,7 +127,9 @@ pub fn parse_seam_directives(source: &str) -> Vec<String> {
         };
         let rest = line[pos + "seam away from".len()..].trim();
         for tok in rest.split([',', ';']) {
-            let cleaned = tok.trim().trim_matches(|c| c == '"' || c == '\'' || c == '}');
+            let cleaned = tok
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'' || c == '}');
             if !cleaned.is_empty() && !out.iter().any(|e: &String| e.eq_ignore_ascii_case(cleaned))
             {
                 out.push(cleaned.to_string());
@@ -200,7 +202,12 @@ pub fn extrusion_for_move(length_mm: f32, width_mm: f32, layer_h: f32) -> f32 {
 }
 
 #[inline]
-fn segment_in_stress_zone(a: [f32; 2], b: [f32; 2], zones: &[PlateStressCircle], margin: f32) -> bool {
+fn segment_in_stress_zone(
+    a: [f32; 2],
+    b: [f32; 2],
+    zones: &[PlateStressCircle],
+    margin: f32,
+) -> bool {
     zones.iter().any(|z| {
         let r = (z.radius_mm + margin).max(0.0);
         point_to_segment_dist_sq(z.center_xy, a, b) <= r * r
@@ -326,10 +333,7 @@ pub fn build_layer_toolpath(
 
     let move_safe = |a: [f32; 2], b: [f32; 2]| -> bool {
         let in_bed = |p: [f32; 2]| {
-            p[0] >= 0.0
-                && p[0] <= params.plate_mm[0]
-                && p[1] >= 0.0
-                && p[1] <= params.plate_mm[1]
+            p[0] >= 0.0 && p[0] <= params.plate_mm[0] && p[1] >= 0.0 && p[1] <= params.plate_mm[1]
         };
         in_bed(a)
             && in_bed(b)
@@ -363,31 +367,29 @@ pub fn build_layer_toolpath(
 
     let mut tower_printed_this_layer = false;
 
-    let emit_tower = |tool_idx: u8,
-                      swapped: bool,
-                      head_pos: &mut [f32; 2],
-                      moves: &mut Vec<ToolpathMove>| {
-        if let Some(tb) = params.purge_tower_bounds {
-            let tower_lines = build_purge_tower_polylines(tb, layer_index, nozzle, swapped);
-            for line in tower_lines {
-                emit_polyline_tagged(
-                    &line,
-                    ToolpathKind::Support,
-                    nozzle,
-                    layer_h,
-                    feed_support,
-                    feed_travel,
-                    &move_safe,
-                    head_pos,
-                    moves,
-                    false,
-                    false,
-                    true,
-                    tool_idx,
-                );
+    let emit_tower =
+        |tool_idx: u8, swapped: bool, head_pos: &mut [f32; 2], moves: &mut Vec<ToolpathMove>| {
+            if let Some(tb) = params.purge_tower_bounds {
+                let tower_lines = build_purge_tower_polylines(tb, layer_index, nozzle, swapped);
+                for line in tower_lines {
+                    emit_polyline_tagged(
+                        &line,
+                        ToolpathKind::Support,
+                        nozzle,
+                        layer_h,
+                        feed_support,
+                        feed_travel,
+                        &move_safe,
+                        head_pos,
+                        moves,
+                        false,
+                        false,
+                        true,
+                        tool_idx,
+                    );
+                }
             }
-        }
-    };
+        };
 
     for (part, tool_idx) in ordered_parts {
         // Trigger prime tower flush whenever tool switches on a multi-material build
@@ -465,11 +467,8 @@ pub fn build_layer_toolpath(
             }
 
             // FEA stress-zone local wall boosting: up to +2 extra localized reinforced walls!
-            let near_stress = loop_near_stress_zone(
-                &lp.points,
-                part_zones,
-                (walls as f32 + 2.5) * nozzle,
-            );
+            let near_stress =
+                loop_near_stress_zone(&lp.points, part_zones, (walls as f32 + 2.5) * nozzle);
             let mut extra_reinforced_shells: Vec<(Vec<[f32; 2]>, Vec<String>)> = Vec::new();
             if near_stress {
                 for extra_w in walls..(walls + 2) {
@@ -497,7 +496,10 @@ pub fn build_layer_toolpath(
                     let i1 = (step + 1) % rn;
                     let a = rpts[i0];
                     let b = rpts[i1];
-                    let fp = rpaths.get(i0).cloned().unwrap_or_else(|| "wall".to_string());
+                    let fp = rpaths
+                        .get(i0)
+                        .cloned()
+                        .unwrap_or_else(|| "wall".to_string());
                     for z in part_zones {
                         let Some((ca, cb)) =
                             clip_segment_to_circle(a, b, z.center_xy, z.radius_mm + nozzle * 1.5)
@@ -551,8 +553,8 @@ pub fn build_layer_toolpath(
                     if dist < 0.25 {
                         continue;
                     }
-                    let is_reinf = near_stress
-                        && segment_in_stress_zone(a, b, part_zones, nozzle * 1.2);
+                    let is_reinf =
+                        near_stress && segment_in_stress_zone(a, b, part_zones, nozzle * 1.2);
                     push_travel(&mut moves, head_pos, a, feed_travel, tool_idx);
                     let f_var = clamp_feed_for_flow(
                         120.0,
@@ -636,10 +638,7 @@ pub fn build_layer_toolpath(
                     if dist < 1e-4 || !move_safe(a, b) {
                         continue;
                     }
-                    let fp = fpaths
-                        .get(i0)
-                        .cloned()
-                        .unwrap_or_else(|| seam_face.clone());
+                    let fp = fpaths.get(i0).cloned().unwrap_or_else(|| seam_face.clone());
                     // On thin walls where +2 extra offset shells could not fit inside solid,
                     // reinforce existing inner perimeter moves passing through the stress zone
                     let is_reinf = near_stress

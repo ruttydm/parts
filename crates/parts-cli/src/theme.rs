@@ -65,8 +65,8 @@ impl ThemePreset {
 /// Resolved UI colour roles for one theme.
 ///
 /// Surfaces form a short tonal ladder (`sidebar` < `bg` < `surface` < `panel`/`raised`), so regions
-/// separate by value instead of by outlines. `accent` is kept for the one action that matters
-/// (`Keep`) and for live slider fills; `pass`/`warn`/`fail` are only ever used for real proof state.
+/// separate by value instead of by outlines. `accent` is kept for previewed values and
+/// the button that hands them to the agent (`Copy edit`); `pass`/`warn`/`fail` are only ever used for real proof state.
 #[derive(Debug, Clone)]
 pub struct Palette {
     /// Content canvas: code, tables, benches.

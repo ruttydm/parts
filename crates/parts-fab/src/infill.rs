@@ -680,10 +680,7 @@ pub fn generate_plate_supports(
                     for iy in iy0..=iy1 {
                         let cx = (ix as f32 + 0.5) * CELL_MM;
                         let cy = (iy as f32 + 0.5) * CELL_MM;
-                        if cx < 2.0
-                            || cx > plate_mm[0] - 2.0
-                            || cy < 2.0
-                            || cy > plate_mm[1] - 2.0
+                        if cx < 2.0 || cx > plate_mm[0] - 2.0 || cy < 2.0 || cy > plate_mm[1] - 2.0
                         {
                             continue;
                         }
@@ -691,7 +688,8 @@ pub fn generate_plate_supports(
                             continue;
                         }
                         // Only mark cells reasonably close to the overhanging edge
-                        if (cx - mid[0]).hypot(cy - mid[1]) <= (a[0] - b[0]).hypot(a[1] - b[1]) + 2.0
+                        if (cx - mid[0]).hypot(cy - mid[1])
+                            <= (a[0] - b[0]).hypot(a[1] - b[1]) + 2.0
                         {
                             active_cells
                                 .entry((ix, iy))
@@ -712,13 +710,16 @@ pub fn generate_plate_supports(
     let support_spacing = 2.4_f32;
 
     for (layer_idx, part_layers) in layers.iter().enumerate() {
-        let all_loops: Vec<&SlicedLoop> = part_layers
-            .iter()
-            .flat_map(|pl| pl.loops.iter())
-            .collect();
+        let all_loops: Vec<&SlicedLoop> =
+            part_layers.iter().flat_map(|pl| pl.loops.iter()).collect();
 
         // Collect cells active at this layer that are NOT blocked by solid plastic
-        let mut cell_bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut cell_bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
         let mut valid_cells = HashMap::new();
         for (&(ix, iy), &top_layer) in &active_cells {
             if layer_idx > top_layer {

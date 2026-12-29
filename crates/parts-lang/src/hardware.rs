@@ -865,7 +865,10 @@ impl HardwarePackEntry {
 /// Load all `parts.hardware/v1` `.toml` entries from `dir` (recursing into pack subdirectories).
 pub fn load_hardware_pack_dir(dir: &Path) -> Result<Vec<HardwarePackEntry>, String> {
     if !dir.exists() {
-        return Err(format!("hardware pack directory does not exist: {}", dir.display()));
+        return Err(format!(
+            "hardware pack directory does not exist: {}",
+            dir.display()
+        ));
     }
     let mut toml_files = Vec::new();
     collect_toml_files(dir, &mut toml_files)?;
@@ -1242,7 +1245,9 @@ mod tests {
             let entry = lookup_pack_entry(&entries, sku)
                 .unwrap_or_else(|| panic!("missing pack entry for {sku}"));
             assert_eq!(entry.schema, HARDWARE_PACK_SCHEMA);
-            assert!(entry.fdm_bore.recommended_bore_mm.min <= entry.fdm_bore.recommended_bore_mm.max);
+            assert!(
+                entry.fdm_bore.recommended_bore_mm.min <= entry.fdm_bore.recommended_bore_mm.max
+            );
             assert!(entry.fdm_bore.min_surrounding_wall_mm >= 1.5);
             assert!(entry.fdm_bore.tool_access_mm > 0.0);
         }

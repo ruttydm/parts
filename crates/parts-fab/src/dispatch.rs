@@ -29,7 +29,11 @@ pub struct DispatchResult {
 }
 
 fn sanitize_filename(filename: &str) -> String {
-    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename).trim();
+    let base = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim();
     let mut clean: String = base
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -159,7 +163,10 @@ pub fn dispatch_gcode(
             } else {
                 format!("{host}:{port}")
             };
-            let endpoint = format!("http://{host_header}{}/server/files/upload", prefix.trim_end_matches('/'));
+            let endpoint = format!(
+                "http://{host_header}{}/server/files/upload",
+                prefix.trim_end_matches('/')
+            );
             let req = build_moonraker_multipart_request(
                 &host_header,
                 &prefix,
@@ -292,9 +299,7 @@ pub fn dispatch_gcode(
                 .ok_or_else(|| format!("no address resolved for Bambu LAN host `{host}`"))?;
 
             let _ftps_stream = TcpStream::connect_timeout(&ftps_addr, Duration::from_secs(3))
-                .map_err(|e| {
-                    format!("Bambu LAN FTPS port `{ftps_addr_str}` unreachable: {e}")
-                })?;
+                .map_err(|e| format!("Bambu LAN FTPS port `{ftps_addr_str}` unreachable: {e}"))?;
 
             let mqtt_addr_str = format!("{host}:8883");
             let mqtt_addr = mqtt_addr_str
@@ -304,9 +309,7 @@ pub fn dispatch_gcode(
                 .ok_or_else(|| format!("no address resolved for `{mqtt_addr_str}`"))?;
 
             let _mqtt_stream = TcpStream::connect_timeout(&mqtt_addr, Duration::from_secs(3))
-                .map_err(|e| {
-                    format!("Bambu LAN MQTT port `{mqtt_addr_str}` unreachable: {e}")
-                })?;
+                .map_err(|e| format!("Bambu LAN MQTT port `{mqtt_addr_str}` unreachable: {e}"))?;
 
             Ok(DispatchResult {
                 target_kind: "bambu_lan".into(),
@@ -328,7 +331,9 @@ fn parse_http_base_url(base_url: &str) -> Result<(String, u16, String), String> 
         return Err("Moonraker base_url must not be empty".into());
     }
     if trimmed.to_ascii_lowercase().starts_with("https://") {
-        return Err("Moonraker pure-Rust LAN dispatch expects local http:// URL (not https://)".into());
+        return Err(
+            "Moonraker pure-Rust LAN dispatch expects local http:// URL (not https://)".into(),
+        );
     }
     let without_scheme = trimmed
         .strip_prefix("http://")

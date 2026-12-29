@@ -52,7 +52,12 @@ fn assert_valid_non_blank_png(png_bytes: &[u8], min_colors: usize) {
     );
 
     let mut colors: HashSet<[u8; 3]> = HashSet::new();
-    for px in buf[..info.buffer_size()].as_chunks::<4>().0.iter().step_by(23) {
+    for px in buf[..info.buffer_size()]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(23)
+    {
         colors.insert([px[0], px[1], px[2]]);
         if colors.len() >= min_colors {
             break;
@@ -108,7 +113,10 @@ fn p3_try_cli_xpbd_fea_and_heatmap_png() {
     );
     let clip_elems = clip_json["fea"]["element_count"].as_u64().unwrap();
     let clip_res = clip_json["fea"]["residual"].as_f64().unwrap();
-    assert!(clip_elems > 50, "expected >50 H8 elements, got {clip_elems}");
+    assert!(
+        clip_elems > 50,
+        "expected >50 H8 elements, got {clip_elems}"
+    );
     assert!(
         clip_res < 1e-4,
         "expected H8 PCG residual < 1e-4, got {clip_res}"
@@ -180,7 +188,11 @@ fn p3_try_cli_xpbd_fea_and_heatmap_png() {
     let comps = cmp_json["orientation_comparison"]
         .as_array()
         .expect("orientation_comparison array");
-    assert_eq!(comps.len(), 3, "expected UprightZ, FlatOnSideX, FlatOnSideY");
+    assert_eq!(
+        comps.len(),
+        3,
+        "expected UprightZ, FlatOnSideX, FlatOnSideY"
+    );
     for row in comps {
         assert!(row["element_count"].as_u64().unwrap() > 50);
         assert!(row["residual"].as_f64().unwrap() < 1e-4);
@@ -437,9 +449,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
         .collect();
     assert_eq!(lines.len(), 4);
 
-    // 1. tools/list returns all 16 verbs including v3.0 tools
+    // 1. tools/list returns all 18 verbs including v3.1 agent-first tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 18);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -459,7 +471,9 @@ fn p3_mcp_six_verbs_including_parts_try_and_fea_render() {
             "parts_cam",
             "parts_solve",
             "parts_decompile",
-            "parts_board"
+            "parts_board",
+            "parts_review",
+            "parts_set"
         ]
     );
 
@@ -519,16 +533,12 @@ fn p3_snap_geared_latch_fea_try_and_build_tabs() {
     assert!(state.viewport.lock().unwrap().stress_values.is_some());
 
     {
-        let mut rt = rune::Runtime::new(
-            state,
-            ui::view,
-            (1280.0, 800.0),
-            rune::Env::new(true, 1.0),
-        );
+        let mut rt =
+            rune::Runtime::new(state, ui::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(0.016);
         for key in [
-            "model_pick_3",
+            "model_switcher",
             "try_fea_controls",
             "fea_orient_upright",
             "fea_orient_flat_x",

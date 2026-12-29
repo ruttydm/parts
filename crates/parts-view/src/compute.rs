@@ -460,7 +460,14 @@ pub struct ThermalGpuResult {
 }
 
 /// Packs the 32-byte LBM uniform buffer `[nx, ny, nz, n_cells, u_inlet_lat, omega, 0, 0]`.
-fn pack_lbm_uniforms(nx: u32, ny: u32, nz: u32, n_cells: u32, u_inlet_lat: f32, omega: f32) -> [u32; 8] {
+fn pack_lbm_uniforms(
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    n_cells: u32,
+    u_inlet_lat: f32,
+    omega: f32,
+) -> [u32; 8] {
     [
         nx,
         ny,
@@ -826,7 +833,10 @@ fn validate_lbm_config(cfg: &LbmGpuConfig) -> Result<usize, String> {
         ));
     }
     if !cfg.dx_mm.is_finite() || cfg.dx_mm <= 0.0 {
-        return Err(format!("LBM dx_mm must be finite and > 0 (got {})", cfg.dx_mm));
+        return Err(format!(
+            "LBM dx_mm must be finite and > 0 (got {})",
+            cfg.dx_mm
+        ));
     }
     if !cfg.tau.is_finite() || cfg.tau <= 0.5 {
         return Err(format!(
@@ -1000,7 +1010,9 @@ fn run_lbm_d3q19_gpu(ctx: &GpuComputeCtx, cfg: &LbmGpuConfig) -> Result<LbmGpuRe
         ));
     }
 
-    let _guard = COMPUTE_SUBMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = COMPUTE_SUBMIT_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     let f_bytes = (f_init.len() * std::mem::size_of::<f32>()) as u64;
     let mask_bytes = (cfg.solid_mask.len() * std::mem::size_of::<u32>()) as u64;
@@ -1276,7 +1288,8 @@ pub fn run_lbm_d3q19_cpu(cfg: &LbmGpuConfig) -> Result<LbmGpuResult, String> {
                     let inv_rho = 1.0 / rho.max(1e-6);
                     let ux = ((f1 + f7 + f9 + f11 + f13) - (f2 + f8 + f10 + f12 + f14)) * inv_rho;
                     let uy = ((f3 + f7 + f10 + f15 + f17) - (f4 + f8 + f9 + f16 + f18)) * inv_rho;
-                    let uz = ((f5 + f11 + f14 + f15 + f18) - (f6 + f12 + f13 + f16 + f17)) * inv_rho;
+                    let uz =
+                        ((f5 + f11 + f14 + f15 + f18) - (f6 + f12 + f13 + f16 + f17)) * inv_rho;
                     macro_lat[cell] = [ux, uy, uz, rho];
 
                     let u2 = ux * ux + uy * uy + uz * uz;
@@ -1331,11 +1344,7 @@ pub fn run_lbm_d3q19_cpu(cfg: &LbmGpuConfig) -> Result<LbmGpuResult, String> {
 #[inline]
 fn harmonic_k_cpu(ka: f32, kb: f32) -> f32 {
     let s = ka + kb;
-    if s <= 1e-12 {
-        0.0
-    } else {
-        (2.0 * ka * kb) / s
-    }
+    if s <= 1e-12 { 0.0 } else { (2.0 * ka * kb) / s }
 }
 
 fn validate_thermal_config(cfg: &ThermalGpuConfig) -> Result<usize, String> {
@@ -1448,7 +1457,11 @@ fn thermal_jacobi_step_cpu(
                 accum_neighbor(if y > 0 { Some(idx - nx) } else { None });
                 accum_neighbor(if y + 1 < ny { Some(idx + nx) } else { None });
                 accum_neighbor(if z > 0 { Some(idx - stride_z) } else { None });
-                accum_neighbor(if z + 1 < nz { Some(idx + stride_z) } else { None });
+                accum_neighbor(if z + 1 < nz {
+                    Some(idx + stride_z)
+                } else {
+                    None
+                });
 
                 if sum_g > 1e-24 {
                     t_out[idx] = sum_gt / sum_g;
@@ -1544,7 +1557,9 @@ fn run_thermal_jacobi_gpu(
         ));
     }
 
-    let _guard = COMPUTE_SUBMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = COMPUTE_SUBMIT_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     let t_bytes = (n_cells * std::mem::size_of::<f32>()) as u64;
     let props_bytes = (n_cells * std::mem::size_of::<[f32; 4]>()) as u64;
@@ -1681,14 +1696,7 @@ pub fn run_thermal_jacobi_cpu(cfg: &ThermalGpuConfig) -> Result<ThermalGpuResult
     let dx_m = cfg.dx_mm * 1e-3;
 
     for _step in 0..cfg.steps {
-        thermal_jacobi_step_cpu(
-            [nx, ny, nz],
-            dx_m,
-            cfg.ambient_c,
-            &props,
-            &t_in,
-            &mut t_out,
-        );
+        thermal_jacobi_step_cpu([nx, ny, nz], dx_m, cfg.ambient_c, &props, &t_in, &mut t_out);
         std::mem::swap(&mut t_in, &mut t_out);
     }
 

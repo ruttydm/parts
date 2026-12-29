@@ -1,4 +1,6 @@
-use crate::plate::{BedExclusionZone, DEFAULT_MAX_Z_MM, DEFAULT_PLATE_MM, default_bambu_p1s_exclusions};
+use crate::plate::{
+    BedExclusionZone, DEFAULT_MAX_Z_MM, DEFAULT_PLATE_MM, default_bambu_p1s_exclusions,
+};
 use crate::toolpath::{FILAMENT_AREA_MM2, face_matches_protected};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -164,9 +166,10 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
                 continue;
             }
             "G0" | "G00" | "G1" | "G01" | "G2" | "G02" | "G3" | "G03" => {}
-            other if other.starts_with('T')
-                && other.len() >= 2
-                && other[1..].chars().all(|c| c.is_ascii_digit()) =>
+            other
+                if other.starts_with('T')
+                    && other.len() >= 2
+                    && other[1..].chars().all(|c| c.is_ascii_digit()) =>
             {
                 if let Ok(tool_id) = other[1..].parse::<u32>() {
                     if let Some(prev) = active_tool
@@ -346,7 +349,9 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
                     rep.bed_bounds_violations += 1;
                     push_err(
                         &mut rep.errors,
-                        format!("line {line_no}: {cmd} arc sweeps outside build plate at ({sx:.3}, {sy:.3})"),
+                        format!(
+                            "line {line_no}: {cmd} arc sweeps outside build plate at ({sx:.3}, {sy:.3})"
+                        ),
                     );
                 }
                 if is_extruding
@@ -360,7 +365,9 @@ pub fn verify_gcode(gcode: &str, spec: &GcodeOracleSpec) -> GcodeOracleReport {
                     rep.exclusion_zone_violations += 1;
                     push_err(
                         &mut rep.errors,
-                        format!("line {line_no}: extruding {cmd} arc enters bed exclusion zone at ({sx:.3}, {sy:.3})"),
+                        format!(
+                            "line {line_no}: extruding {cmd} arc enters bed exclusion zone at ({sx:.3}, {sy:.3})"
+                        ),
                     );
                 }
             }

@@ -30,14 +30,16 @@ part output_flange {
 
 # Three equally spaced planet axes on a 25.2 mm pitch circle.
 part sun {
-    process: cnc
+    process: print
+    material "PA12-CF"
     color "#f8b457"
     extrude(gear(18, 0.70 mm, 5.12 mm), 6 mm)
     |> translate(0 mm, 0 mm, 8 mm + plate_t)
 }
 
 part planet {
-    process: cnc
+    process: print
+    material "PA12-CF"
     color "#859bad"
     extrude(gear(18, 0.70 mm, 3.1 mm), 6 mm)
     # Index the planets half a tooth relative to the sun.

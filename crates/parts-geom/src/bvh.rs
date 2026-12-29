@@ -61,10 +61,7 @@ impl MeshBvh {
     }
 
     pub fn bounds(&self) -> Aabb {
-        self.nodes
-            .first()
-            .map(|n| n.bounds)
-            .unwrap_or(Aabb::EMPTY)
+        self.nodes.first().map(|n| n.bounds).unwrap_or(Aabb::EMPTY)
     }
 
     fn build(tris: Vec<BvhTri>) -> Self {
@@ -352,7 +349,9 @@ pub fn check_part_interference(mesh: &SceneMesh) -> Vec<ClashHit> {
                             overlap_tris += 1;
                             sum_pt = sum_pt.add(hit_pt);
                             overlap_bounds.include_point(hit_pt);
-                            *face_pair_counts.entry((ta.face_id, tb.face_id)).or_insert(0) += 1;
+                            *face_pair_counts
+                                .entry((ta.face_id, tb.face_id))
+                                .or_insert(0) += 1;
                         }
                     }
                 }

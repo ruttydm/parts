@@ -99,8 +99,14 @@ color4 = "#1e66f5"
     assert!(contrast_ratio(light_pal.accent_ink, light_pal.panel) >= 4.5);
 
     // Theme name parsing & cycling.
-    assert_eq!(ThemePreset::from_str_name("rose-pine"), Some(ThemePreset::RosePine));
-    assert_eq!(ThemePreset::from_str_name("latte"), Some(ThemePreset::Latte));
+    assert_eq!(
+        ThemePreset::from_str_name("rose-pine"),
+        Some(ThemePreset::RosePine)
+    );
+    assert_eq!(
+        ThemePreset::from_str_name("latte"),
+        Some(ThemePreset::Latte)
+    );
     assert_ne!(ThemePreset::Graphite.next(), ThemePreset::Graphite);
 }
 
@@ -166,12 +172,7 @@ fn app_state_interactions_and_shortcuts_work_cleanly() {
 
     // Verify 2-frame layout settle mounts projected 3D pin markers inside viewport.
     let fresh = AppState::new_with_sample(0, ThemePreset::Graphite);
-    let mut rt = rune::Runtime::new(
-        fresh,
-        ui::view,
-        (1280.0, 800.0),
-        rune::Env::new(true, 1.0),
-    );
+    let mut rt = rune::Runtime::new(fresh, ui::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     if let Some((rect, _)) = rt.presented("cad_viewport") {
         rt.update(|st, tx| {
@@ -181,7 +182,10 @@ fn app_state_interactions_and_shortcuts_work_cleanly() {
     }
     rt.frame(0.016);
     if !rt.state.sidecar.pins.is_empty() {
-        let pin_el = rt.elements().into_iter().find(|e| e.path.contains("vp_pin_0"));
+        let pin_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("vp_pin_0"));
         assert!(pin_el.is_some(), "vp_pin_0 must mount after layout settle");
     }
     let ev = KeyEvent {
@@ -222,7 +226,8 @@ fn cli_check_inspect_notes_and_build_work_end_to_end() {
     let dir = temp_dir("cli-verbs");
 
     // Check if parts-lang parser is active (may still be stubbed during parallel development).
-    let parser_ready = parts_lang::parse_parts(parts_lang::sample_bearing_block_source(), None).is_ok();
+    let parser_ready =
+        parts_lang::parse_parts(parts_lang::sample_bearing_block_source(), None).is_ok();
     if !parser_ready {
         // Still verify error exit code 2 when parser returns an error.
         let out = Command::new(parts_bin())
@@ -278,7 +283,10 @@ fn cli_check_inspect_notes_and_build_work_end_to_end() {
         assert!(single.status.success());
         let face_json: serde_json::Value =
             serde_json::from_slice(&single.stdout).expect("valid single face JSON");
-        assert_eq!(face_json.get("path").and_then(|v| v.as_str()), Some(first_path));
+        assert_eq!(
+            face_json.get("path").and_then(|v| v.as_str()),
+            Some(first_path)
+        );
     }
 
     // `parts notes bearing-block --json`
@@ -365,7 +373,12 @@ fn headless_rune_snap_renders_valid_non_blank_png_across_tabs_and_themes() {
         assert_eq!(info.height, 640);
 
         let mut unique_colors: HashSet<[u8; 3]> = HashSet::new();
-        for px in buf[..info.buffer_size()].as_chunks::<4>().0.iter().step_by(37) {
+        for px in buf[..info.buffer_size()]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .step_by(37)
+        {
             unique_colors.insert([px[0], px[1], px[2]]);
             if unique_colors.len() >= 12 {
                 break;

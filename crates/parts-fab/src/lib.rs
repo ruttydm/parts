@@ -37,8 +37,8 @@ pub use drawing::{
 pub use dxf::{
     A4_LONG_MM, A4_MARGIN_MM, A4_PRINTABLE_LONG_MM, A4_PRINTABLE_SHORT_MM, A4_SHORT_MM,
     DxfVerification, PT_PER_MM, PdfOrientation, PdfTileLayout, compute_pdf_tile_layout,
-    export_cut_template_pdf, export_flat_pattern_dxf, parse_and_verify_dxf,
-    write_cut_template_pdf, write_flat_pattern_dxf,
+    export_cut_template_pdf, export_flat_pattern_dxf, parse_and_verify_dxf, write_cut_template_pdf,
+    write_flat_pattern_dxf,
 };
 pub use gcode::{
     PrinterFlavor, SeamStyle, SliceOptions, SlicedBuild, SupportStyle, slice_layer_preview,
@@ -57,12 +57,12 @@ pub use plate::{
     PlatePlacement, default_bambu_p1s_exclusions, nest_printed_parts,
 };
 pub use provider::{
-    BuildBundleManifest, PROVIDER_SCHEMA, ProviderConfig, export_build_bundle,
-    generate_parts_lock, parse_providers_toml,
+    BuildBundleManifest, PROVIDER_SCHEMA, ProviderConfig, export_build_bundle, generate_parts_lock,
+    parse_providers_toml,
 };
 pub use purge::{
-    FLUSH_WASTE_PER_SWAP_G, PURGE_TOWER_SIZE_MM, PurgeReport, assign_part_tools,
-    detect_tool_count, place_purge_tower,
+    FLUSH_WASTE_PER_SWAP_G, PURGE_TOWER_SIZE_MM, PurgeReport, assign_part_tools, detect_tool_count,
+    place_purge_tower,
 };
 pub use sheet_metal::{
     BendDirection, DfmSeverity, FlangeEdge, FlatBendLine, FlatHole, SheetDfmFinding, SheetFlange,
@@ -237,9 +237,8 @@ pub fn plan_build(doc: &PartDoc, mesh: &SceneMesh, layer_frac: f32) -> FabReport
 
     let size = printed_bounds.size();
     let used_xy_mm = [size.x, size.y];
-    let fits_plate = used_xy_mm[0] <= PLATE_XY_MM[0]
-        && used_xy_mm[1] <= PLATE_XY_MM[1]
-        && size.z <= PLATE_Z_MM;
+    let fits_plate =
+        used_xy_mm[0] <= PLATE_XY_MM[0] && used_xy_mm[1] <= PLATE_XY_MM[1] && size.z <= PLATE_Z_MM;
 
     let z_min = if printed_bounds.is_valid() {
         printed_bounds.min.z
@@ -381,10 +380,7 @@ fn slice_mesh_at_z(
                     max_x = max_x.max(pt[0]);
                     max_y = max_y.max(pt[1]);
                 }
-                let max_ov = v0
-                    .overhang_deg
-                    .max(v1.overhang_deg)
-                    .max(v2.overhang_deg);
+                let max_ov = v0.overhang_deg.max(v1.overhang_deg).max(v2.overhang_deg);
                 if max_ov > 45.0 {
                     overhang_segments += 1;
                 }
@@ -419,7 +415,10 @@ fn count_connected_contours(segments: &[SliceSegment]) -> usize {
         return 0;
     }
     let quant = |p: [f32; 2]| -> (i64, i64) {
-        ((p[0] as f64 * 100.0).round() as i64, (p[1] as f64 * 100.0).round() as i64)
+        (
+            (p[0] as f64 * 100.0).round() as i64,
+            (p[1] as f64 * 100.0).round() as i64,
+        )
     };
 
     let mut id_map: HashMap<(i64, i64), usize> = HashMap::new();
@@ -837,7 +836,11 @@ G1 X140.0000 Y120.0000 E0.66520 F6000
 G2 X140.0000 Y110.0000 I0.0000 J-5.0000 E0.52245 F4800
 ";
         let ok_rep = verify_gcode(base_valid, &spec);
-        assert!(ok_rep.passed, "baseline gcode should pass: {:?}", ok_rep.errors);
+        assert!(
+            ok_rep.passed,
+            "baseline gcode should pass: {:?}",
+            ok_rep.errors
+        );
         assert_eq!(ok_rep.g2_g3_arcs, 1);
 
         // 1. Out-of-bounds G1 X290
@@ -926,8 +929,14 @@ G2 X140.0000 Y110.0000 I0.0000 J-5.0000 E0.52245 F4800
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: Some("test-secret-key".into()),
         };
-        let res = dispatch_gcode(&klipper_target, "bearing-block.gcode", sample_gcode, true, false)
-            .expect("moonraker loopback upload should succeed");
+        let res = dispatch_gcode(
+            &klipper_target,
+            "bearing-block.gcode",
+            sample_gcode,
+            true,
+            false,
+        )
+        .expect("moonraker loopback upload should succeed");
         assert_eq!(res.target_kind, "klipper_moonraker");
         assert!(!res.dry_run);
         assert!(res.status.contains("201"));
@@ -949,7 +958,10 @@ G2 X140.0000 Y110.0000 I0.0000 J-5.0000 E0.52245 F4800
             .expect("bambu dry-run should succeed");
         assert_eq!(dry.target_kind, "bambu_lan");
         assert!(dry.dry_run);
-        assert!(dry.endpoint.contains("ftps://192.168.1.42:990/bearing-block.gcode"));
+        assert!(
+            dry.endpoint
+                .contains("ftps://192.168.1.42:990/bearing-block.gcode")
+        );
         assert!(dry.status.contains("project_file"));
         assert!(dry.status.contains("ftp:///bearing-block.gcode"));
 
@@ -1046,8 +1058,7 @@ enabled = true
             .moves
             .iter()
             .filter(|m| {
-                m.kind == ToolpathKind::InnerPerimeter
-                    && (m.width_mm - opts.nozzle_mm).abs() > 0.02
+                m.kind == ToolpathKind::InnerPerimeter && (m.width_mm - opts.nozzle_mm).abs() > 0.02
             })
             .map(|m| m.width_mm)
             .collect();
@@ -1334,7 +1345,11 @@ enabled = true
 
         let guide = build_assembly_guide(&doc, &mesh, &fab, Some(&orient));
         assert_eq!(guide.model_title, doc.title);
-        assert!(guide.steps.len() >= 4, "expected >= 4 assembly steps, got {}", guide.steps.len());
+        assert!(
+            guide.steps.len() >= 4,
+            "expected >= 4 assembly steps, got {}",
+            guide.steps.len()
+        );
         assert!(!guide.bom.is_empty());
         assert!(
             guide
@@ -1369,7 +1384,10 @@ enabled = true
         );
         assert!(pdf_text.contains("\nxref\n"), "PDF must contain xref table");
         assert!(pdf_text.contains("\ntrailer\n"), "PDF must contain trailer");
-        assert!(pdf_text.contains("\nstartxref\n"), "PDF must contain startxref");
+        assert!(
+            pdf_text.contains("\nstartxref\n"),
+            "PDF must contain startxref"
+        );
         assert!(
             pdf_text.contains("/MediaBox [0 0 595 842]"),
             "PDF pages must use A4 595x842 pt MediaBox"
@@ -1430,7 +1448,10 @@ enabled = true
             );
             obj_id += 1;
         }
-        assert!(obj_id >= 9, "expected >= 8 PDF objects (catalog, pages, 3 fonts, >=2 pages)");
+        assert!(
+            obj_id >= 9,
+            "expected >= 8 PDF objects (catalog, pages, 3 fonts, >=2 pages)"
+        );
 
         // Verify explicit `build { step "..." }` parsing path as well
         let custom_src = format!(
@@ -1440,7 +1461,10 @@ enabled = true
         let custom_doc = parse_parts(&custom_src, None).expect("parse custom build steps");
         let custom_guide = build_assembly_guide(&custom_doc, &mesh, &fab, None);
         assert_eq!(custom_guide.steps.len(), 2);
-        assert_eq!(custom_guide.steps[0].title, "Press brass inserts into corners");
+        assert_eq!(
+            custom_guide.steps[0].title,
+            "Press brass inserts into corners"
+        );
         assert_eq!(
             custom_guide.steps[0].target_face.as_deref(),
             Some("body.boss[0]")

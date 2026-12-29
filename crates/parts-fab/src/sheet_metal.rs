@@ -573,15 +573,14 @@ pub fn unfold_sheet_metal(spec: &SheetPartSpec) -> SheetUnfoldReport {
             }
 
             // (b) Opposite-edge bend zones colliding inside a too-narrow base web
-            let opposite_span = match (a.spec.attached_edge, b.spec.attached_edge) {
-                (FlangeEdge::Left, FlangeEdge::Right) | (FlangeEdge::Right, FlangeEdge::Left) => {
-                    Some(w)
-                }
-                (FlangeEdge::Top, FlangeEdge::Bottom) | (FlangeEdge::Bottom, FlangeEdge::Top) => {
-                    Some(h)
-                }
-                _ => None,
-            };
+            let opposite_span =
+                match (a.spec.attached_edge, b.spec.attached_edge) {
+                    (FlangeEdge::Left, FlangeEdge::Right)
+                    | (FlangeEdge::Right, FlangeEdge::Left) => Some(w),
+                    (FlangeEdge::Top, FlangeEdge::Bottom)
+                    | (FlangeEdge::Bottom, FlangeEdge::Top) => Some(h),
+                    _ => None,
+                };
             if let Some(span) = opposite_span {
                 let req = a.ossb + b.ossb;
                 if span < req - 1e-4 {
@@ -685,7 +684,11 @@ pub fn unfold_sheet_metal(spec: &SheetPartSpec) -> SheetUnfoldReport {
             let prev_idx = primary_by_edge[&prev_e];
             let prev_inset_into_this = resolved[prev_idx].ossb.min(edge_len * 0.25);
             let this_inset_into_prev = rf.ossb.min(resolved[prev_idx].edge_len * 0.25);
-            raw_contour.push(edge_to_xy(edge, prev_inset_into_this, -this_inset_into_prev));
+            raw_contour.push(edge_to_xy(
+                edge,
+                prev_inset_into_this,
+                -this_inset_into_prev,
+            ));
         } else if s0 > 1e-4 {
             raw_contour.push(edge_to_xy(edge, 0.0, 0.0));
             let rw = rf.spec.relief_width_mm.max(0.0).min(s0);
@@ -939,8 +942,7 @@ pub fn unfold_sheet_metal(spec: &SheetPartSpec) -> SheetUnfoldReport {
 /// thickness, inside bend radius, bend angle, K-factor, U-channel vs L-bracket topology, and
 /// material alloy while placing SendCutSend-DFM-safe mounting holes.
 pub fn sheet_spec_from_decl(name: &str, decl: &parts_lang::SheetDecl) -> SheetPartSpec {
-    let material =
-        SheetMaterial::from_name(&decl.material).unwrap_or(SheetMaterial::Al5052H32);
+    let material = SheetMaterial::from_name(&decl.material).unwrap_or(SheetMaterial::Al5052H32);
     let t = f64::from(decl.thickness_mm).max(0.2);
     let k_override = {
         let k = f64::from(decl.k_factor);
@@ -1470,7 +1472,11 @@ mod decl_tests {
         assert_eq!(l_spec.flanges.len(), 1);
         assert!(!l_spec.base_holes.is_empty());
         let l_rep = unfold_sheet_metal(&l_spec);
-        assert!(l_rep.dfm_passed, "L-bracket decl DFM findings: {:?}", l_rep.findings);
+        assert!(
+            l_rep.dfm_passed,
+            "L-bracket decl DFM findings: {:?}",
+            l_rep.findings
+        );
         assert_eq!(l_rep.bend_lines.len(), 1);
         assert!((l_rep.flat_width_mm - 60.0).abs() < 1e-3);
 
@@ -1491,7 +1497,11 @@ mod decl_tests {
         assert_eq!(u_spec.material, SheetMaterial::Al6061T6);
         assert_eq!(u_spec.flanges.len(), 2);
         let u_rep = unfold_sheet_metal(&u_spec);
-        assert!(u_rep.dfm_passed, "U-channel decl DFM findings: {:?}", u_rep.findings);
+        assert!(
+            u_rep.dfm_passed,
+            "U-channel decl DFM findings: {:?}",
+            u_rep.findings
+        );
         assert_eq!(u_rep.bend_lines.len(), 2);
         assert!((u_rep.k_factor - 0.42).abs() < 1e-6);
     }

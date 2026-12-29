@@ -59,7 +59,10 @@ fn verify_pdf_structure(bytes: &[u8], expected_w_mm: f64, expected_h_mm: f64) ->
     let parts: Vec<&str> = header.split_whitespace().collect();
     assert_eq!(parts.len(), 2);
     let obj_count: usize = parts[1].parse().expect("xref object count");
-    assert!(obj_count >= 8, "expected at least 8 PDF objects, got {obj_count}");
+    assert!(
+        obj_count >= 8,
+        "expected at least 8 PDF objects, got {obj_count}"
+    );
 
     let entry0 = lines.next().expect("free object 0 entry");
     assert_eq!(entry0, "0000000000 65535 f ");
@@ -67,7 +70,11 @@ fn verify_pdf_structure(bytes: &[u8], expected_w_mm: f64, expected_h_mm: f64) ->
         let entry = lines
             .next()
             .unwrap_or_else(|| panic!("missing xref entry for obj {obj_id}"));
-        assert_eq!(entry.len(), 19, "xref line (without LF) must be 19 chars: '{entry}'");
+        assert_eq!(
+            entry.len(),
+            19,
+            "xref line (without LF) must be 19 chars: '{entry}'"
+        );
         let off: usize = entry[0..10].parse().expect("10-digit xref byte offset");
         let expected_hdr = format!("{obj_id} 0 obj\n");
         let slice = bytes
@@ -266,7 +273,11 @@ fn drawing_oracle_flagship_models_a3_third_angle_and_a4_first_angle() {
                 case.slug,
                 report.datum_count
             );
-            assert!(content.contains("(0.02)"), "{}: expected GD&T FCF tolerance", case.slug);
+            assert!(
+                content.contains("(0.02)"),
+                "{}: expected GD&T FCF tolerance",
+                case.slug
+            );
 
             // BOM rows and title block metadata
             assert_eq!(report.bom_rows, fab.bom.len());
@@ -360,14 +371,9 @@ fn drawing_options_hidden_lines_toggle_and_disk_export_and_bom_overflow() {
         });
     }
     let out_path = tmp_path("servo_bracket_overflow.pdf");
-    let rep_disk = write_engineering_drawing_pdf(
-        &out_path,
-        &doc,
-        &mesh,
-        &fab,
-        &DrawingOptions::default(),
-    )
-    .expect("write drawing PDF to disk");
+    let rep_disk =
+        write_engineering_drawing_pdf(&out_path, &doc, &mesh, &fab, &DrawingOptions::default())
+            .expect("write drawing PDF to disk");
 
     let disk_bytes = fs::read(&out_path).expect("read written PDF");
     assert_eq!(disk_bytes.len(), rep_disk.pdf_bytes);

@@ -5,11 +5,11 @@ use crate::{
     resolve_std_part,
 };
 use parts_geom::{
-    Aabb, BoardSide, HarnessReport, KicadBoard, MeshBvh, PartKind, Profile2D, SceneMesh,
-    Sketch2D, SketchConstraint as GeomSketchConstraint, SketchSolveReport, StressFieldSample,
-    SurfaceKind, ThermalSourceSite, TpmsKind, TpmsSpec, Vec3, WireGauge, WireSpec,
-    build_kicad_board_scene, generate_tpms_lattice_mesh, harness_to_scene_mesh, parse_kicad_pcb,
-    route_wire_harness, sample_foc_controller_kicad_pcb,
+    Aabb, BoardSide, HarnessReport, KicadBoard, MeshBvh, PartKind, Profile2D, SceneMesh, Sketch2D,
+    SketchConstraint as GeomSketchConstraint, SketchSolveReport, StressFieldSample, SurfaceKind,
+    ThermalSourceSite, TpmsKind, TpmsSpec, Vec3, WireGauge, WireSpec, build_kicad_board_scene,
+    generate_tpms_lattice_mesh, harness_to_scene_mesh, parse_kicad_pcb, route_wire_harness,
+    sample_foc_controller_kicad_pcb,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1045,16 +1045,7 @@ pub(crate) fn register_board_face_source_lines(
     line: usize,
 ) {
     for suffix in [
-        "top",
-        "bottom",
-        "edge",
-        "soc",
-        "usb_c",
-        "vin",
-        "jst",
-        "mount[0]",
-        "mount[1]",
-        "mount[2]",
+        "top", "bottom", "edge", "soc", "usb_c", "vin", "jst", "mount[0]", "mount[1]", "mount[2]",
         "mount[3]",
     ] {
         map.entry(format!("{alias}.{suffix}")).or_insert(line);
@@ -1102,7 +1093,8 @@ pub fn load_doc_boards(doc: &PartDoc, base_dir: Option<&Path>) -> Vec<(String, K
         let mut board = match parse_kicad_pcb(&raw_pcb) {
             Ok(b) => b,
             Err(_) => {
-                if path_str.ends_with("foc-controller.kicad_pcb") || path_str.starts_with("builtin:")
+                if path_str.ends_with("foc-controller.kicad_pcb")
+                    || path_str.starts_with("builtin:")
                 {
                     match parse_kicad_pcb(&sample_foc_controller_kicad_pcb()) {
                         Ok(b) => b,
@@ -1423,7 +1415,10 @@ fn resolve_scene_anchor(
                 || pn.starts_with(&format!("{prefix}_"))
                 || pn.starts_with(&format!("{prefix}."))
                 || fl.starts_with(&format!("{prefix}."));
-            matches_prefix && alias_tokens.iter().any(|tok| fl.ends_with(&format!(".{tok}")))
+            matches_prefix
+                && alias_tokens
+                    .iter()
+                    .any(|tok| fl.ends_with(&format!(".{tok}")))
         }) {
             if let Some(edge_anchor) = resolve_pcb_edge_port_anchor(face, mesh) {
                 return Some(edge_anchor);
@@ -1449,17 +1444,20 @@ fn resolve_scene_anchor(
         let c = part_aabb.center();
         let (pt, n) = match suffix {
             "top" | "up" | "shaft" => (Vec3::new(c.x, c.y, part_aabb.max.z), Vec3::Z),
-            "bottom" | "base" => (Vec3::new(c.x, c.y, part_aabb.min.z), Vec3::new(0.0, 0.0, -1.0)),
-            "front" | "usb" | "usb_c" | "usbc" => {
-                (Vec3::new(c.x, part_aabb.min.y, c.z), Vec3::new(0.0, -1.0, 0.0))
-            }
+            "bottom" | "base" => (
+                Vec3::new(c.x, c.y, part_aabb.min.z),
+                Vec3::new(0.0, 0.0, -1.0),
+            ),
+            "front" | "usb" | "usb_c" | "usbc" => (
+                Vec3::new(c.x, part_aabb.min.y, c.z),
+                Vec3::new(0.0, -1.0, 0.0),
+            ),
             "back" => (Vec3::new(c.x, part_aabb.max.y, c.z), Vec3::Y),
-            "left" | "vin" | "xt30" | "xt60" | "in" | "power" => {
-                (Vec3::new(part_aabb.min.x, c.y, c.z), Vec3::new(-1.0, 0.0, 0.0))
-            }
-            "right" | "jst" | "can" | "out" => {
-                (Vec3::new(part_aabb.max.x, c.y, c.z), Vec3::X)
-            }
+            "left" | "vin" | "xt30" | "xt60" | "in" | "power" => (
+                Vec3::new(part_aabb.min.x, c.y, c.z),
+                Vec3::new(-1.0, 0.0, 0.0),
+            ),
+            "right" | "jst" | "can" | "out" => (Vec3::new(part_aabb.max.x, c.y, c.z), Vec3::X),
             _ => {
                 // Connector / rear / generic part anchor: face toward peer horizontally so harness
                 // exits cleanly without unnecessary >90° hairpins around the component body.
@@ -1491,7 +1489,10 @@ fn resolve_scene_anchor(
                         )
                     }
                 } else {
-                    (Vec3::new(part_aabb.min.x, c.y, anchor_z), Vec3::new(-1.0, 0.0, 0.0))
+                    (
+                        Vec3::new(part_aabb.min.x, c.y, anchor_z),
+                        Vec3::new(-1.0, 0.0, 0.0),
+                    )
                 }
             }
         };
@@ -1673,17 +1674,11 @@ pub fn evaluate_doc_harness(doc: &PartDoc, mesh: &SceneMesh) -> Option<HarnessRe
         let gauge = WireGauge::lookup_or_nearest(w.gauge_awg);
         let wire_r = gauge.outer_diameter_mm * 0.5;
         let resolved_from_raw = resolve_scene_anchor(&w.from, &obstacle_mesh, None);
-        let resolved_to = resolve_scene_anchor(
-            &w.to,
-            &obstacle_mesh,
-            resolved_from_raw.map(|(pt, _)| pt),
-        );
-        let resolved_from = resolve_scene_anchor(
-            &w.from,
-            &obstacle_mesh,
-            resolved_to.map(|(pt, _)| pt),
-        )
-        .or(resolved_from_raw);
+        let resolved_to =
+            resolve_scene_anchor(&w.to, &obstacle_mesh, resolved_from_raw.map(|(pt, _)| pt));
+        let resolved_from =
+            resolve_scene_anchor(&w.from, &obstacle_mesh, resolved_to.map(|(pt, _)| pt))
+                .or(resolved_from_raw);
 
         let (start, start_out) = match resolved_from {
             Some((pt, n)) => {
@@ -1706,7 +1701,10 @@ pub fn evaluate_doc_harness(doc: &PartDoc, mesh: &SceneMesh) -> Option<HarnessRe
 
         // Ensure start and end are never coincident
         let (end, end_out) = if start.sub(end).len() < 2.0 {
-            (end.add(Vec3::new(18.0, 0.0, 0.0)), Vec3::new(-1.0, 0.0, 0.0))
+            (
+                end.add(Vec3::new(18.0, 0.0, 0.0)),
+                Vec3::new(-1.0, 0.0, 0.0),
+            )
         } else {
             (end, end_out)
         };
@@ -1948,7 +1946,11 @@ pub fn evaluate_doc_sketches(doc: &PartDoc) -> Vec<(String, SketchSolveReport, O
                         .unwrap_or(0.0);
                     let id = sk.add_point(x, y);
                     points.insert(ent.name.clone(), id);
-                    if ent.args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("fixed")) {
+                    if ent
+                        .args
+                        .get(2)
+                        .is_some_and(|a| a.eq_ignore_ascii_case("fixed"))
+                    {
                         sk.add_named_constraint(
                             format!("fixed({})", ent.name),
                             GeomSketchConstraint::FixedPoint { point: id, x, y },
@@ -1991,10 +1993,7 @@ pub fn evaluate_doc_sketches(doc: &PartDoc) -> Vec<(String, SketchSolveReport, O
                         ent.args.first().and_then(|a| points.get(a)),
                         ent.args.get(1).and_then(|a| points.get(a)),
                     ) {
-                        let (cx, cy) = sk
-                            .point(center)
-                            .map(|p| (p.x, p.y))
-                            .unwrap_or((0.0, 0.0));
+                        let (cx, cy) = sk.point(center).map(|p| (p.x, p.y)).unwrap_or((0.0, 0.0));
                         let (sx, sy) = sk.point(start).map(|p| (p.x, p.y)).unwrap_or((1.0, 0.0));
                         let default_r = ((sx - cx).powi(2) + (sy - cy).powi(2)).sqrt().max(1e-3);
 
@@ -2025,7 +2024,8 @@ pub fn evaluate_doc_sketches(doc: &PartDoc) -> Vec<(String, SketchSolveReport, O
                             let ex = cx + dx * ang.cos() - dy * ang.sin();
                             let ey = cy + dx * ang.sin() + dy * ang.cos();
                             let end_pt = sk.add_point(ex, ey);
-                            let aid = sk.add_arc(center, start, end_pt, default_r, sweep_deg >= 0.0);
+                            let aid =
+                                sk.add_arc(center, start, end_pt, default_r, sweep_deg >= 0.0);
                             circles.insert(ent.name.clone(), aid);
                         }
                     }
@@ -2039,10 +2039,8 @@ pub fn evaluate_doc_sketches(doc: &PartDoc) -> Vec<(String, SketchSolveReport, O
             match c.kind.as_str() {
                 "fixed" => {
                     if let Some(&pid) = c.args.first().and_then(|a| points.get(a)) {
-                        let (def_x, def_y) = sk
-                            .point(pid)
-                            .map(|p| (p.x, p.y))
-                            .unwrap_or((0.0, 0.0));
+                        let (def_x, def_y) =
+                            sk.point(pid).map(|p| (p.x, p.y)).unwrap_or((0.0, 0.0));
                         let x = c
                             .args
                             .get(1)
@@ -2170,9 +2168,9 @@ pub fn evaluate_doc_sketches(doc: &PartDoc) -> Vec<(String, SketchSolveReport, O
                                 .get(a)
                                 .and_then(|&(l, _, _)| circles.get(b).map(|&circ| (l, circ)))
                                 .or_else(|| {
-                                    lines
-                                        .get(b)
-                                        .and_then(|&(l, _, _)| circles.get(a).map(|&circ| (l, circ)))
+                                    lines.get(b).and_then(|&(l, _, _)| {
+                                        circles.get(a).map(|&circ| (l, circ))
+                                    })
                                 })
                         })
                     });

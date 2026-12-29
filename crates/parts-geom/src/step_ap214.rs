@@ -301,10 +301,7 @@ impl StepWriter {
             "#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);"
         );
         let _ = writeln!(out, "#3 = PRODUCT_CONTEXT('',#1,'mechanical');");
-        let _ = writeln!(
-            out,
-            "#4 = PRODUCT('{safe_title}','{safe_title}','',(#3));"
-        );
+        let _ = writeln!(out, "#4 = PRODUCT('{safe_title}','{safe_title}','',(#3));");
         let _ = writeln!(out, "#5 = PRODUCT_DEFINITION_FORMATION('','',#4);");
         let _ = writeln!(
             out,
@@ -456,10 +453,7 @@ impl StepWriter {
     fn face_outer_bound(&mut self, loop_id: usize, orientation: bool) -> usize {
         let id = self.alloc();
         let s = if orientation { ".T." } else { ".F." };
-        let _ = writeln!(
-            self.out,
-            "#{id} = FACE_OUTER_BOUND('',#{loop_id},{s});"
-        );
+        let _ = writeln!(self.out, "#{id} = FACE_OUTER_BOUND('',#{loop_id},{s});");
         id
     }
 

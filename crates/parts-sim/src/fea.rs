@@ -886,7 +886,7 @@ fn directional_stresses(s: [f64; 6], orientation: PrintOrientation) -> (f64, f64
     let tau_inter2 = s[3 + a2];
     let sigma_interlayer = (sigma_build_tens * sigma_build_tens
         + 1.5 * (tau_inter1 * tau_inter1 + tau_inter2 * tau_inter2))
-    .sqrt();
+        .sqrt();
 
     (sigma_inplane, sigma_interlayer)
 }
@@ -1369,8 +1369,13 @@ pub fn solve_h8_hollow_box_cantilever(
     wall_mm: f32,
     cfg: &FeaConfig,
 ) -> FeaResult {
-    let (nx, ny, nz, active) =
-        build_hollow_box_mask(length_mm, width_mm, height_mm, wall_mm, cfg.target_voxels_longest);
+    let (nx, ny, nz, active) = build_hollow_box_mask(
+        length_mm,
+        width_mm,
+        height_mm,
+        wall_mm,
+        cfg.target_voxels_longest,
+    );
     solve_box_cantilever_with_mask(
         length_mm,
         width_mm,
@@ -1444,7 +1449,10 @@ fn solve_box_cantilever_with_mask(
     );
     let grid = VoxelGridMesh::from_active_mask(Vec3::ZERO, hx, hy, hz, nx, ny, nz, active, &scales);
 
-    let props = cfg.material.props().effective_at_creep_hours(cfg.creep_hours);
+    let props = cfg
+        .material
+        .props()
+        .effective_at_creep_hours(cfg.creep_hours);
     let c_mat = orthotropic_stiffness_matrix(props, cfg.orientation);
     let ke = h8_element_stiffness(hx, hy, hz, &c_mat);
     let stress_eval = H8StressEval::new(hx, hy, hz, &c_mat);
@@ -1526,9 +1534,9 @@ fn solve_box_cantilever_with_mask(
         sol.residual
     );
 
-    let analytical_ref =
-        ((6.0 * f64::from(cfg.load_n) * f64::from(length_mm))
-            / (f64::from(width_mm) * f64::from(height_mm).powi(2)).max(1e-6)) as f32;
+    let analytical_ref = ((6.0 * f64::from(cfg.load_n) * f64::from(length_mm))
+        / (f64::from(width_mm) * f64::from(height_mm).powi(2)).max(1e-6))
+        as f32;
 
     FeaResult {
         element_count: grid.elements.len(),
@@ -1577,9 +1585,13 @@ pub fn solve_h8_box_uniaxial(
         cfg.wall_loops,
         cfg.infill_density,
     );
-    let grid = VoxelGridMesh::from_active_mask(Vec3::ZERO, hx, hy, hz, nx, ny, nz, &active, &scales);
+    let grid =
+        VoxelGridMesh::from_active_mask(Vec3::ZERO, hx, hy, hz, nx, ny, nz, &active, &scales);
 
-    let props = cfg.material.props().effective_at_creep_hours(cfg.creep_hours);
+    let props = cfg
+        .material
+        .props()
+        .effective_at_creep_hours(cfg.creep_hours);
     let c_mat = orthotropic_stiffness_matrix(props, cfg.orientation);
     let ke = h8_element_stiffness(hx, hy, hz, &c_mat);
     let stress_eval = H8StressEval::new(hx, hy, hz, &c_mat);
@@ -1679,15 +1691,7 @@ pub fn export_calculix_inp(
         choose_box_cantilever_grid(length_mm, width_mm, height_mm, cfg.target_voxels_longest);
     let active = vec![true; nx * ny * nz];
     export_calculix_box_deck(
-        length_mm,
-        width_mm,
-        height_mm,
-        nx,
-        ny,
-        nz,
-        &active,
-        cfg,
-        false,
+        length_mm, width_mm, height_mm, nx, ny, nz, &active, cfg, false,
     )
 }
 
@@ -1703,15 +1707,7 @@ pub fn export_calculix_uniaxial_inp(
         choose_box_uniaxial_grid(length_mm, width_mm, height_mm, cfg.target_voxels_longest);
     let active = vec![true; nx * ny * nz];
     export_calculix_box_deck(
-        length_mm,
-        width_mm,
-        height_mm,
-        nx,
-        ny,
-        nz,
-        &active,
-        cfg,
-        true,
+        length_mm, width_mm, height_mm, nx, ny, nz, &active, cfg, true,
     )
 }
 
@@ -1724,18 +1720,15 @@ pub fn export_calculix_hollow_inp(
     wall_mm: f32,
     cfg: &FeaConfig,
 ) -> String {
-    let (nx, ny, nz, active) =
-        build_hollow_box_mask(length_mm, width_mm, height_mm, wall_mm, cfg.target_voxels_longest);
-    export_calculix_box_deck(
+    let (nx, ny, nz, active) = build_hollow_box_mask(
         length_mm,
         width_mm,
         height_mm,
-        nx,
-        ny,
-        nz,
-        &active,
-        cfg,
-        false,
+        wall_mm,
+        cfg.target_voxels_longest,
+    );
+    export_calculix_box_deck(
+        length_mm, width_mm, height_mm, nx, ny, nz, &active, cfg, false,
     )
 }
 
@@ -1757,7 +1750,10 @@ fn export_calculix_box_deck(
     let scales = vec![1.0; nx * ny * nz];
     let grid = VoxelGridMesh::from_active_mask(Vec3::ZERO, hx, hy, hz, nx, ny, nz, active, &scales);
 
-    let props = cfg.material.props().effective_at_creep_hours(cfg.creep_hours);
+    let props = cfg
+        .material
+        .props()
+        .effective_at_creep_hours(cfg.creep_hours);
     let ec = world_engineering_constants(props, cfg.orientation);
 
     let mut out = String::with_capacity(grid.elements.len() * 64 + 2048);
@@ -1766,7 +1762,11 @@ fn export_calculix_box_deck(
         "parts-sim H8 orthotropic FEA deck ({}, {}, {} L={:.2} W={:.2} H={:.2} mm, F={:.2} N)\n",
         cfg.material,
         cfg.orientation,
-        if is_uniaxial { "uniaxial" } else { "cantilever" },
+        if is_uniaxial {
+            "uniaxial"
+        } else {
+            "cantilever"
+        },
         length_mm,
         width_mm,
         height_mm,
@@ -2163,14 +2163,8 @@ fn prepare_mesh_voxel_problem_scaled(
             SupportMode::BottomFixedTopSide { load_axis: 0 },
             "housing.tower".to_string(),
         ),
-        ModelKind::CableClip => (
-            SupportMode::MinXFixedMaxXDown,
-            "clamp.neck".to_string(),
-        ),
-        ModelKind::ElectronicsEnclosure => (
-            SupportMode::BottomFixedTopDown,
-            "lid.top".to_string(),
-        ),
+        ModelKind::CableClip => (SupportMode::MinXFixedMaxXDown, "clamp.neck".to_string()),
+        ModelKind::ElectronicsEnclosure => (SupportMode::BottomFixedTopDown, "lid.top".to_string()),
         ModelKind::GearedLatch => (
             SupportMode::BottomFixedTopSide { load_axis: 0 },
             "cam.hook".to_string(),
@@ -2191,15 +2185,9 @@ fn prepare_mesh_voxel_problem_scaled(
                     "part.base".to_string(),
                 )
             } else if sz.x >= sz.y {
-                (
-                    SupportMode::MinXFixedMaxXDown,
-                    "part.root".to_string(),
-                )
+                (SupportMode::MinXFixedMaxXDown, "part.root".to_string())
             } else {
-                (
-                    SupportMode::MinYFixedMaxYDown,
-                    "part.root".to_string(),
-                )
+                (SupportMode::MinYFixedMaxYDown, "part.root".to_string())
             }
         }
     };
@@ -2598,9 +2586,7 @@ fn has_thin_high_stress_section(prob: &PreparedMeshVoxelProblem, rec: &Recovered
                 }
                 let elem = &prob.grid.elements[ei];
                 let is_loaded = elem.nodes.iter().any(|&ni| {
-                    prob.rhs[3 * ni].abs()
-                        + prob.rhs[3 * ni + 1].abs()
-                        + prob.rhs[3 * ni + 2].abs()
+                    prob.rhs[3 * ni].abs() + prob.rhs[3 * ni + 1].abs() + prob.rhs[3 * ni + 2].abs()
                         > 1e-9
                 });
                 if !is_loaded && rec.elem_vm[ei] < stress_cut {
@@ -2673,13 +2659,8 @@ fn has_thin_high_stress_section(prob: &PreparedMeshVoxelProblem, rec: &Recovered
 /// Local H8 cantilever-root sub-model verification for thin hook / snap-lip geometries
 /// (`GearedLatch` `cam.hook`, `CableClip` `latch.lip`) so coarse voxel stair-stepping on
 /// curved/rotated thin roots never under-predicts bending root stress.
-fn thin_feature_submodel_check(
-    doc: &PartDoc,
-    cfg: &FeaConfig,
-    props: FilamentProps,
-) -> Option<(f64, f64, f64, f64)> {
+fn thin_feature_submodel_check(doc: &PartDoc, cfg: &FeaConfig) -> Option<(f64, f64, f64, f64)> {
     // Returns (sub_vm_mpa, sub_inplane_mpa, sub_interlayer_mpa, sub_defl_mm)
-    let f = f64::from(cfg.load_n.max(0.01));
     match &doc.model_kind {
         ModelKind::GearedLatch => {
             let module_mm = f64::from(doc_param_or(doc, "gear_module", 1.6).max(0.8));
@@ -2700,12 +2681,8 @@ fn thin_feature_submodel_check(
                 load_n: cfg.load_n,
                 target_voxels_longest: 12,
             };
-            let sub = solve_h8_box_cantilever(
-                hook_arm as f32,
-                face_w as f32,
-                hook_t as f32,
-                &sub_cfg,
-            );
+            let sub =
+                solve_h8_box_cantilever(hook_arm as f32, face_w as f32, hook_t as f32, &sub_cfg);
             let kt = 1.40;
             let vm = f64::from(sub.peak_von_mises_mpa) * kt;
             // For `cam_gear`, the hook lies in world X-Z (plate normal = world Y):
@@ -2716,11 +2693,12 @@ fn thin_feature_submodel_check(
                 PrintOrientation::UprightZ | PrintOrientation::FlatOnSideX => {
                     // Use the orientation-consistent interlayer tension along the curved C-hook throat
                     // (scaled conservatively with material anisotropy ratio).
-                    let _ = props;
-                    (vm, (vm * 0.92).max(f64::from(sub.peak_interlayer_tension_mpa) * kt))
+                    (
+                        vm,
+                        (vm * 0.92).max(f64::from(sub.peak_interlayer_tension_mpa) * kt),
+                    )
                 }
             };
-            let _ = f;
             Some((vm, inplane, interlayer, f64::from(sub.max_deflection_mm)))
         }
         ModelKind::CableClip => {
@@ -2739,19 +2717,16 @@ fn thin_feature_submodel_check(
                 load_n: cfg.load_n,
                 target_voxels_longest: 12,
             };
-            let sub = solve_h8_box_cantilever(
-                l_latch as f32,
-                b_latch as f32,
-                t_latch as f32,
-                &sub_cfg,
-            );
+            let sub =
+                solve_h8_box_cantilever(l_latch as f32, b_latch as f32, t_latch as f32, &sub_cfg);
             let kt = 1.45;
             let vm = f64::from(sub.peak_von_mises_mpa) * kt;
             let (inplane, interlayer) = match cfg.orientation {
                 PrintOrientation::FlatOnSideY => (vm, vm * 0.22),
-                PrintOrientation::UprightZ | PrintOrientation::FlatOnSideX => {
-                    (vm, (vm * 0.88).max(f64::from(sub.peak_interlayer_tension_mpa) * kt))
-                }
+                PrintOrientation::UprightZ | PrintOrientation::FlatOnSideX => (
+                    vm,
+                    (vm * 0.88).max(f64::from(sub.peak_interlayer_tension_mpa) * kt),
+                ),
             };
             Some((vm, inplane, interlayer, f64::from(sub.max_deflection_mm)))
         }
@@ -2780,7 +2755,9 @@ fn solve_prepared_problem_raw(
     } else {
         cfg.material
     };
-    let props = eff_material.props().effective_at_creep_hours(cfg.creep_hours);
+    let props = eff_material
+        .props()
+        .effective_at_creep_hours(cfg.creep_hours);
     let c_mat = orthotropic_stiffness_matrix(props, cfg.orientation);
     let ke = h8_element_stiffness(prob.grid.hx, prob.grid.hy, prob.grid.hz, &c_mat);
     let stress_eval = H8StressEval::new(prob.grid.hx, prob.grid.hy, prob.grid.hz, &c_mat);
@@ -2813,10 +2790,9 @@ fn solve_prepared_problem_raw(
     let mut peak_interlayer = rec.peak_interlayer;
     let mut submodel_used = false;
 
-    // On Pass 2 (or thin hook/latch models), cross-check with exact local H8 thin-feature root sub-model
+    // On refined passes, cross-check thin hook and latch roots with a local H8 model.
     if refinement_level >= 2
-        && let Some((sub_vm, sub_in, sub_inter, sub_disp)) =
-            thin_feature_submodel_check(doc, cfg, props)
+        && let Some((sub_vm, sub_in, sub_inter, sub_disp)) = thin_feature_submodel_check(doc, cfg)
         && (sub_vm > peak_vm * 1.10 || sub_inter > peak_interlayer * 1.10)
     {
         peak_vm = peak_vm.max(sub_vm);
@@ -2851,9 +2827,7 @@ fn solve_prepared_problem_raw(
     let analytical_crosscheck_mpa = analytical_reference_stress_mpa(doc, cfg.load_n);
     let refine_tag = if refinement_level >= 2 {
         if submodel_used {
-            format!(
-                "L2 adaptive + local H8 root sub-model (Δ {coarse_vs_refined_delta_pct:.1}%)"
-            )
+            format!("L2 adaptive + local H8 root sub-model (Δ {coarse_vs_refined_delta_pct:.1}%)")
         } else {
             format!("L2 adaptive (Δ {coarse_vs_refined_delta_pct:.1}%)")
         }
@@ -2998,7 +2972,16 @@ pub fn compare_orientations_fea(
     let Some(prob1) = prepare_mesh_voxel_problem(doc, mesh, cfg) else {
         return orientations
             .iter()
-            .map(|&orientation| solve_h8_mesh_fea(doc, mesh, &FeaConfig { orientation, ..*cfg }))
+            .map(|&orientation| {
+                solve_h8_mesh_fea(
+                    doc,
+                    mesh,
+                    &FeaConfig {
+                        orientation,
+                        ..*cfg
+                    },
+                )
+            })
             .collect();
     };
 
@@ -3009,7 +2992,8 @@ pub fn compare_orientations_fea(
         ..*cfg
     };
     let pass1_upright = solve_prepared_problem_raw(doc, &prob1, mesh, &base_cfg, 1, 0.0);
-    if let Some(prob2) = build_refined_problem_if_needed(doc, mesh, &base_cfg, &prob1, &pass1_upright)
+    if let Some(prob2) =
+        build_refined_problem_if_needed(doc, mesh, &base_cfg, &prob1, &pass1_upright)
     {
         let coarse_peak = pass1_upright.res.peak_von_mises_mpa;
         return orientations
@@ -3019,7 +3003,10 @@ pub fn compare_orientations_fea(
                     doc,
                     &prob2,
                     mesh,
-                    &FeaConfig { orientation, ..*cfg },
+                    &FeaConfig {
+                        orientation,
+                        ..*cfg
+                    },
                     2,
                     0.0,
                 );
@@ -3048,7 +3035,10 @@ pub fn compare_orientations_fea(
                     doc,
                     &prob1,
                     mesh,
-                    &FeaConfig { orientation, ..*cfg },
+                    &FeaConfig {
+                        orientation,
+                        ..*cfg
+                    },
                     1,
                     0.0,
                 )

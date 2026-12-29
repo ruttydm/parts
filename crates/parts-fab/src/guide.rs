@@ -95,11 +95,7 @@ fn extract_fit_face_targets(doc: &PartDoc) -> HashMap<String, String> {
     map
 }
 
-fn parse_explicit_build_steps(
-    source: &str,
-    mesh: &SceneMesh,
-    doc: &PartDoc,
-) -> Vec<GuideStep> {
+fn parse_explicit_build_steps(source: &str, mesh: &SceneMesh, doc: &PartDoc) -> Vec<GuideStep> {
     let mut steps = Vec::new();
     let mut in_build = false;
     let mut brace_depth = 0i32;
@@ -138,7 +134,10 @@ fn parse_single_step_line(
 ) -> Option<GuideStep> {
     let (title, tail) = if let Some(after_open) = rest.strip_prefix('"') {
         let close = after_open.find('"')?;
-        (after_open[..close].trim().to_string(), after_open[close + 1..].trim())
+        (
+            after_open[..close].trim().to_string(),
+            after_open[close + 1..].trim(),
+        )
     } else {
         let title = rest.trim().trim_end_matches(';').to_string();
         (title, "")
@@ -188,7 +187,8 @@ fn parse_single_step_line(
     });
 
     let target_face = extract_kv("face").or_else(|| extract_kv("on"));
-    let tool = extract_kv("tool").unwrap_or_else(|| infer_tool_for_step(&title, hardware_sku.as_deref()));
+    let tool =
+        extract_kv("tool").unwrap_or_else(|| infer_tool_for_step(&title, hardware_sku.as_deref()));
     let camera_preset = extract_kv("camera").unwrap_or_else(|| "Isometric Front-Right".to_string());
     let note = extract_kv("note")
         .unwrap_or_else(|| "Verify seating alignment and clear mating surfaces.".to_string());
@@ -359,8 +359,7 @@ fn synthesize_mechanical_steps(
 
     // 2. Heat-set inserts
     for sku in inserts {
-        let face = find_target_face(sku, "boss")
-            .or_else(|| find_target_face(sku, "insert"));
+        let face = find_target_face(sku, "boss").or_else(|| find_target_face(sku, "insert"));
         let face_desc = face.as_deref().unwrap_or("mounting bosses");
         steps.push(GuideStep {
             step_number: next_num,
@@ -528,8 +527,16 @@ pub fn export_guide_markdown(guide: &AssemblyGuide) -> String {
     let _ = writeln!(out, "| Specification | Value |");
     let _ = writeln!(out, "|---|---|");
     let _ = writeln!(out, "| Total Mass | {:.1} g |", guide.total_mass_g);
-    let _ = writeln!(out, "| Est. Print Time | {} min |", guide.est_print_time_min);
-    let _ = writeln!(out, "| Est. Total Cost | €{:.2} |", guide.est_total_cost_eur);
+    let _ = writeln!(
+        out,
+        "| Est. Print Time | {} min |",
+        guide.est_print_time_min
+    );
+    let _ = writeln!(
+        out,
+        "| Est. Total Cost | €{:.2} |",
+        guide.est_total_cost_eur
+    );
     let _ = writeln!(
         out,
         "| Recommended Orientation | {} |\n",
@@ -755,18 +762,40 @@ fn render_page1_overview(guide: &AssemblyGuide, mesh: &SceneMesh, total_pages: u
     // 2. Model Specs Bar
     let specs_y = 706.0;
     pdf_rect_fill(&mut s, MARGIN, specs_y, content_w, 42.0, [0.95, 0.96, 0.98]);
-    pdf_rect_stroke(&mut s, MARGIN, specs_y, content_w, 42.0, 0.6, [0.78, 0.82, 0.88]);
+    pdf_rect_stroke(
+        &mut s,
+        MARGIN,
+        specs_y,
+        content_w,
+        42.0,
+        0.6,
+        [0.78, 0.82, 0.88],
+    );
     let cols = [
         ("TOTAL MASS", format!("{:.1} g", guide.total_mass_g)),
-        ("EST. PRINT TIME", format!("{} min", guide.est_print_time_min)),
-        ("EST. TOTAL COST", format!("EUR {:.2}", guide.est_total_cost_eur)),
+        (
+            "EST. PRINT TIME",
+            format!("{} min", guide.est_print_time_min),
+        ),
+        (
+            "EST. TOTAL COST",
+            format!("EUR {:.2}", guide.est_total_cost_eur),
+        ),
         ("ASSEMBLY STEPS", format!("{} steps", guide.steps.len())),
     ];
     let col_w = content_w / 4.0;
     for (i, (k, v)) in cols.iter().enumerate() {
         let cx = MARGIN + i as f32 * col_w;
         if i > 0 {
-            pdf_line(&mut s, cx, specs_y + 5.0, cx, specs_y + 37.0, 0.5, [0.80, 0.84, 0.89]);
+            pdf_line(
+                &mut s,
+                cx,
+                specs_y + 5.0,
+                cx,
+                specs_y + 37.0,
+                0.5,
+                [0.80, 0.84, 0.89],
+            );
         }
         s.push_str("0.38 0.44 0.52 rg\n");
         pdf_text(&mut s, "F2", 7.5, cx + 10.0, specs_y + 28.0, k);
@@ -777,7 +806,15 @@ fn render_page1_overview(guide: &AssemblyGuide, mesh: &SceneMesh, total_pages: u
     // Orientation Recommendation Ribbon
     let ori_y = 678.0;
     pdf_rect_fill(&mut s, MARGIN, ori_y, content_w, 22.0, [0.91, 0.95, 0.99]);
-    pdf_rect_stroke(&mut s, MARGIN, ori_y, content_w, 22.0, 0.5, [0.65, 0.78, 0.92]);
+    pdf_rect_stroke(
+        &mut s,
+        MARGIN,
+        ori_y,
+        content_w,
+        22.0,
+        0.5,
+        [0.65, 0.78, 0.92],
+    );
     s.push_str("0.12 0.26 0.46 rg\n");
     pdf_text(&mut s, "F2", 8.0, MARGIN + 8.0, ori_y + 7.5, "ORIENTATION:");
     s.push_str("0.14 0.18 0.24 rg\n");
@@ -822,7 +859,15 @@ fn render_page1_overview(guide: &AssemblyGuide, mesh: &SceneMesh, total_pages: u
     let bom_top = 428.0;
     s.push_str("0.10 0.16 0.25 rg\n");
     pdf_text(&mut s, "F2", 11.0, MARGIN, bom_top, "BILL OF MATERIALS");
-    pdf_line(&mut s, MARGIN, bom_top - 5.0, A4_W - MARGIN, bom_top - 5.0, 1.0, [0.10, 0.16, 0.25]);
+    pdf_line(
+        &mut s,
+        MARGIN,
+        bom_top - 5.0,
+        A4_W - MARGIN,
+        bom_top - 5.0,
+        1.0,
+        [0.10, 0.16, 0.25],
+    );
 
     let hdr_y = bom_top - 25.0;
     let row_h = 18.0;
@@ -849,26 +894,112 @@ fn render_page1_overview(guide: &AssemblyGuide, mesh: &SceneMesh, total_pages: u
         if idx % 2 == 1 {
             pdf_rect_fill(&mut s, MARGIN, cur_y, content_w, row_h, [0.96, 0.97, 0.98]);
         }
-        pdf_line(&mut s, MARGIN, cur_y, A4_W - MARGIN, cur_y, 0.35, [0.85, 0.88, 0.92]);
+        pdf_line(
+            &mut s,
+            MARGIN,
+            cur_y,
+            A4_W - MARGIN,
+            cur_y,
+            0.35,
+            [0.85, 0.88, 0.92],
+        );
         s.push_str("0.12 0.15 0.20 rg\n");
-        pdf_text(&mut s, "F1", 8.0, col_x[0], cur_y + 5.5, &truncate_ascii(&row.part_name, 34));
-        pdf_text(&mut s, "F1", 8.0, col_x[1], cur_y + 5.5, &truncate_ascii(&row.kind, 10));
-        pdf_text(&mut s, "F3", 7.5, col_x[2], cur_y + 5.5, &truncate_ascii(&row.spec, 24));
-        pdf_text(&mut s, "F1", 8.0, col_x[3], cur_y + 5.5, &format!("{}", row.qty));
-        pdf_text(&mut s, "F1", 8.0, col_x[4], cur_y + 5.5, &format!("{:.1}", row.mass_g));
-        pdf_text(&mut s, "F1", 8.0, col_x[5], cur_y + 5.5, &format!("EUR {:.2}", row.est_cost_eur));
+        pdf_text(
+            &mut s,
+            "F1",
+            8.0,
+            col_x[0],
+            cur_y + 5.5,
+            &truncate_ascii(&row.part_name, 34),
+        );
+        pdf_text(
+            &mut s,
+            "F1",
+            8.0,
+            col_x[1],
+            cur_y + 5.5,
+            &truncate_ascii(&row.kind, 10),
+        );
+        pdf_text(
+            &mut s,
+            "F3",
+            7.5,
+            col_x[2],
+            cur_y + 5.5,
+            &truncate_ascii(&row.spec, 24),
+        );
+        pdf_text(
+            &mut s,
+            "F1",
+            8.0,
+            col_x[3],
+            cur_y + 5.5,
+            &format!("{}", row.qty),
+        );
+        pdf_text(
+            &mut s,
+            "F1",
+            8.0,
+            col_x[4],
+            cur_y + 5.5,
+            &format!("{:.1}", row.mass_g),
+        );
+        pdf_text(
+            &mut s,
+            "F1",
+            8.0,
+            col_x[5],
+            cur_y + 5.5,
+            &format!("EUR {:.2}", row.est_cost_eur),
+        );
         cur_y -= row_h;
     }
 
     // BOM Totals footer
     let total_qty: u32 = guide.bom.iter().map(|r| r.qty).sum();
-    pdf_rect_fill(&mut s, MARGIN, cur_y, content_w, row_h + 2.0, [0.91, 0.93, 0.96]);
-    pdf_rect_stroke(&mut s, MARGIN, cur_y, content_w, row_h + 2.0, 0.6, [0.65, 0.72, 0.82]);
+    pdf_rect_fill(
+        &mut s,
+        MARGIN,
+        cur_y,
+        content_w,
+        row_h + 2.0,
+        [0.91, 0.93, 0.96],
+    );
+    pdf_rect_stroke(
+        &mut s,
+        MARGIN,
+        cur_y,
+        content_w,
+        row_h + 2.0,
+        0.6,
+        [0.65, 0.72, 0.82],
+    );
     s.push_str("0.10 0.16 0.25 rg\n");
     pdf_text(&mut s, "F2", 8.5, col_x[0], cur_y + 6.0, "TOTAL");
-    pdf_text(&mut s, "F2", 8.5, col_x[3], cur_y + 6.0, &format!("{total_qty}"));
-    pdf_text(&mut s, "F2", 8.5, col_x[4], cur_y + 6.0, &format!("{:.1}", guide.total_mass_g));
-    pdf_text(&mut s, "F2", 8.5, col_x[5], cur_y + 6.0, &format!("EUR {:.2}", guide.est_total_cost_eur));
+    pdf_text(
+        &mut s,
+        "F2",
+        8.5,
+        col_x[3],
+        cur_y + 6.0,
+        &format!("{total_qty}"),
+    );
+    pdf_text(
+        &mut s,
+        "F2",
+        8.5,
+        col_x[4],
+        cur_y + 6.0,
+        &format!("{:.1}", guide.total_mass_g),
+    );
+    pdf_text(
+        &mut s,
+        "F2",
+        8.5,
+        col_x[5],
+        cur_y + 6.0,
+        &format!("EUR {:.2}", guide.est_total_cost_eur),
+    );
 
     // Footer
     s.push_str("0.45 0.50 0.58 rg\n");
@@ -952,7 +1083,14 @@ fn draw_orthographic_viewport(
 
     if segs_2d.is_empty() || !min_u.is_finite() {
         buf.push_str("0.50 0.55 0.62 rg\n");
-        pdf_text(buf, "F1", 8.0, x + 20.0, y + h * 0.5, "(No vector edges in mesh)");
+        pdf_text(
+            buf,
+            "F1",
+            8.0,
+            x + 20.0,
+            y + h * 0.5,
+            "(No vector edges in mesh)",
+        );
         return;
     }
 
@@ -1006,8 +1144,7 @@ fn estimate_card_height(step: &GuideStep) -> f32 {
     } else {
         wrap_text(&step.note, 86).len()
     };
-    let meta_rows = 1
-        + usize::from(step.hardware_sku.is_some() || step.target_face.is_some());
+    let meta_rows = 1 + usize::from(step.hardware_sku.is_some() || step.target_face.is_some());
     52.0 + (meta_rows as f32 * 13.0) + (instr_lines as f32 * 12.0) + (note_lines as f32 * 11.0)
 }
 
@@ -1069,8 +1206,23 @@ fn render_step_page(
         let actual_h = cur_top - card_bot;
 
         // Card container
-        pdf_rect_fill(&mut s, MARGIN, card_bot, content_w, actual_h, [0.99, 0.992, 0.996]);
-        pdf_rect_stroke(&mut s, MARGIN, card_bot, content_w, actual_h, 0.7, [0.76, 0.81, 0.88]);
+        pdf_rect_fill(
+            &mut s,
+            MARGIN,
+            card_bot,
+            content_w,
+            actual_h,
+            [0.99, 0.992, 0.996],
+        );
+        pdf_rect_stroke(
+            &mut s,
+            MARGIN,
+            card_bot,
+            content_w,
+            actual_h,
+            0.7,
+            [0.76, 0.81, 0.88],
+        );
 
         // Step header ribbon
         let hdr_h = 24.0;
@@ -1086,7 +1238,14 @@ fn render_step_page(
             &format!("STEP {:02}", step.step_number),
         );
 
-        pdf_rect_fill(&mut s, MARGIN + 58.0, hdr_y, content_w - 58.0, hdr_h, [0.92, 0.94, 0.97]);
+        pdf_rect_fill(
+            &mut s,
+            MARGIN + 58.0,
+            hdr_y,
+            content_w - 58.0,
+            hdr_h,
+            [0.92, 0.94, 0.97],
+        );
         s.push_str("0.10 0.15 0.22 rg\n");
         pdf_text(
             &mut s,
@@ -1100,7 +1259,14 @@ fn render_step_page(
         // Tool badge aligned right inside header
         let tool_badge = format!("TOOL: {}", truncate_ascii(&step.tool, 24));
         s.push_str("0.20 0.34 0.50 rg\n");
-        pdf_text(&mut s, "F3", 7.5, A4_W - MARGIN - 165.0, hdr_y + 8.5, &tool_badge);
+        pdf_text(
+            &mut s,
+            "F3",
+            7.5,
+            A4_W - MARGIN - 165.0,
+            hdr_y + 8.5,
+            &tool_badge,
+        );
 
         let mut text_y = hdr_y - 14.0;
 
@@ -1132,7 +1298,14 @@ fn render_step_page(
                 bits.push(format!("Target Face: {face}"));
             }
             s.push_str("0.12 0.32 0.48 rg\n");
-            pdf_text(&mut s, "F3", 7.8, MARGIN + 10.0, text_y, &bits.join("   |   "));
+            pdf_text(
+                &mut s,
+                "F3",
+                7.8,
+                MARGIN + 10.0,
+                text_y,
+                &bits.join("   |   "),
+            );
             text_y -= 13.0;
         }
 
@@ -1148,7 +1321,14 @@ fn render_step_page(
             s.push_str("0.38 0.43 0.50 rg\n");
             for (i, line) in wrap_text(&step.note, 86).iter().enumerate() {
                 let prefix = if i == 0 { "Note: " } else { "      " };
-                pdf_text(&mut s, "F1", 8.0, MARGIN + 10.0, text_y, &format!("{prefix}{line}"));
+                pdf_text(
+                    &mut s,
+                    "F1",
+                    8.0,
+                    MARGIN + 10.0,
+                    text_y,
+                    &format!("{prefix}{line}"),
+                );
                 text_y -= 11.0;
             }
         }

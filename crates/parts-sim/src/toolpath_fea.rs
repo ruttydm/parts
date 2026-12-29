@@ -35,7 +35,9 @@ impl RoadVoxelKind {
         match self {
             Self::OuterPerimeter | Self::SolidMetal => 1.00,
             Self::InnerPerimeter => 0.98,
-            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0)).powf(1.65).max(0.03),
+            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0))
+                .powf(1.65)
+                .max(0.03),
             Self::Bridge => 0.72,
             // Micro-notch/weld at seam retains near-bulk elastic stiffness while sharply reducing weld strength
             Self::Seam => 0.96,
@@ -49,7 +51,9 @@ impl RoadVoxelKind {
             Self::OuterPerimeter | Self::SolidMetal => 1.00,
             Self::InnerPerimeter => 0.97,
             // Ashby cellular plastic collapse scales as rho^1.5 while stiffness scales as rho^1.65
-            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0)).powf(1.50).max(0.04),
+            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0))
+                .powf(1.50)
+                .max(0.04),
             Self::Bridge => 0.68,
             Self::Seam => 0.58,
             Self::ScarfSeam => 0.86,
@@ -61,7 +65,9 @@ impl RoadVoxelKind {
         match self {
             Self::OuterPerimeter | Self::SolidMetal => 1.00,
             Self::InnerPerimeter => 0.97,
-            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0)).powf(1.50).max(0.04),
+            Self::Infill => f64::from(infill_density.clamp(0.10, 1.0))
+                .powf(1.50)
+                .max(0.04),
             Self::Bridge => 0.68,
             Self::Seam => 0.78,
             Self::ScarfSeam => 0.92,
@@ -204,9 +210,8 @@ impl ToolpathField {
                         };
                         let is_bridge = layer_idx > 0
                             && z - layer_h * 1.2 > bounds.min.z + 0.05
-                            && probe_below.is_some_and(|pb| {
-                                !bvhs.iter().any(|bvh| bvh.point_inside(pb))
-                            });
+                            && probe_below
+                                .is_some_and(|pb| !bvhs.iter().any(|bvh| bvh.point_inside(pb)));
                         let kind = if is_bridge {
                             RoadVoxelKind::Bridge
                         } else {
@@ -548,7 +553,11 @@ pub fn solve_toolpath_exact_box_cantilever(
         props = ovr.apply_to(props);
     }
 
-    let nz = if cfg.target_voxels_longest >= 20 { 6 } else { 4 };
+    let nz = if cfg.target_voxels_longest >= 20 {
+        6
+    } else {
+        4
+    };
     let hz = f64::from(height_mm.max(0.5)) / nz as f64;
     let nx = ((f64::from(length_mm.max(1.0)) / hz).round() as usize).clamp(10, 36);
     let ny = if f64::from(width_mm) > 2.2 * f64::from(height_mm) {
@@ -1032,9 +1041,8 @@ fn build_mesh_toolpath_voxel_problem(
         return None;
     }
 
-    let grid = TpVoxelGrid::from_active_mask(
-        bounds.min, hx, hy, hz, nx, ny, nz, &active, field, material,
-    );
+    let grid =
+        TpVoxelGrid::from_active_mask(bounds.min, hx, hy, hz, nx, ny, nz, &active, field, material);
     let n_dofs = grid.node_coords.len() * 3;
     let mut fixed = vec![false; n_dofs];
     let mut rhs = vec![0.0f64; n_dofs];
@@ -1661,11 +1669,7 @@ fn sample_tp_nodal_vm(grid: &TpVoxelGrid, nodal_vm: &[f64], p: Vec3) -> f64 {
             wsum += w;
         }
     }
-    if wsum > 1e-9 {
-        weighted / wsum
-    } else {
-        0.0
-    }
+    if wsum > 1e-9 { weighted / wsum } else { 0.0 }
 }
 
 fn h8_b_matrix(hx: f64, hy: f64, hz: f64, xi: f64, eta: f64, zeta: f64) -> [[f64; 24]; 6] {
@@ -1807,7 +1811,7 @@ fn directional_stresses(s: [f64; 6], orientation: PrintOrientation) -> (f64, f64
     let tau_inter2 = s[3 + a2];
     let sigma_interlayer = (sigma_build_tens * sigma_build_tens
         + 1.5 * (tau_inter1 * tau_inter1 + tau_inter2 * tau_inter2))
-    .sqrt();
+        .sqrt();
     (sigma_inplane, sigma_interlayer)
 }
 
@@ -2235,7 +2239,9 @@ pub fn simulate_print_warpage(mesh: &SceneMesh, cfg: &WarpConfig) -> WarpReport 
     let bottom_pts: Vec<(f64, f64)> = mesh
         .vertices
         .iter()
-        .filter(|v| (!filter_printed || printed_ids.contains(&v.part_id)) && v.pos[2] <= min_z + z_tol)
+        .filter(|v| {
+            (!filter_printed || printed_ids.contains(&v.part_id)) && v.pos[2] <= min_z + z_tol
+        })
         .map(|v| (f64::from(v.pos[0]), f64::from(v.pos[1])))
         .collect();
     let hull = convex_hull_2d(bottom_pts);
@@ -2564,9 +2570,7 @@ pub fn evaluate_thermal_creep_fatigue(
         ThermalPolymerKind::Aluminum6061 => {
             cfg.ambient_c <= 220.0 && stiffness_retention >= cfg.min_stiffness_retention
         }
-        _ => {
-            cfg.ambient_c <= tp.tg_c - 5.0 && stiffness_retention >= cfg.min_stiffness_retention
-        }
+        _ => cfg.ambient_c <= tp.tg_c - 5.0 && stiffness_retention >= cfg.min_stiffness_retention,
     };
 
     let creep_passed = (creep_mult as f32) <= cfg.max_creep_multiplier;

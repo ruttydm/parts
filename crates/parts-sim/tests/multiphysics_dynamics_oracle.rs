@@ -15,16 +15,15 @@
 
 use parts_lang::{build_scene_for_doc, parse_parts, sample_electronics_enclosure_source};
 use parts_sim::{
-    ActuatorKind, CantileverModalSpec, ChtConfig, CoolingFan, CylinderMagnet, DropSurface,
-    DropTestSpec, DrivetrainSpec, HeatSource, HelmholtzSpec, KlipperShaper, LbmDuctSpec,
-    MagnetGrade, PsdVibrationSpec, ThermalMaterial, analyze_bore_rattle, analyze_drivetrain,
-    analyze_helmholtz_cavity, analyze_involute_gear_mesh, analyze_leadscrew, analyze_psd_vibration,
-    analytical_cantilever_modes_hz, analytical_fin_efficiency, axial_b_field_tesla,
-    biot_savart_b_field_tesla, hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n,
-    magnet_to_magnet_force_n, simulate_drop_test, simulate_elastic_rebound_energy_check,
-    solve_1d_fin_fvm, solve_cantilever_modal, solve_conjugate_heat_transfer,
-    solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd, solve_lbm_duct_cfd_on_mesh,
-    solve_mesh_modal_vibration,
+    ActuatorKind, CantileverModalSpec, ChtConfig, CoolingFan, CylinderMagnet, DrivetrainSpec,
+    DropSurface, DropTestSpec, HeatSource, HelmholtzSpec, KlipperShaper, LbmDuctSpec, MagnetGrade,
+    PsdVibrationSpec, ThermalMaterial, analytical_cantilever_modes_hz, analytical_fin_efficiency,
+    analyze_bore_rattle, analyze_drivetrain, analyze_helmholtz_cavity, analyze_involute_gear_mesh,
+    analyze_leadscrew, analyze_psd_vibration, axial_b_field_tesla, biot_savart_b_field_tesla,
+    hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n, magnet_to_magnet_force_n,
+    simulate_drop_test, simulate_elastic_rebound_energy_check, solve_1d_fin_fvm,
+    solve_cantilever_modal, solve_conjugate_heat_transfer, solve_conjugate_heat_transfer_on_mesh,
+    solve_lbm_duct_cfd, solve_lbm_duct_cfd_on_mesh, solve_mesh_modal_vibration,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -94,7 +93,10 @@ fn oracle_cfd_01_d3q19_poiseuille_rectangular_and_circular_under_3_pct() {
     let doc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
     let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
     let mapped = solve_lbm_duct_cfd_on_mesh(&rect_spec, &mesh);
-    assert_eq!(mapped.velocity_field.vertex_stress_01.len(), mesh.vertices.len());
+    assert_eq!(
+        mapped.velocity_field.vertex_stress_01.len(),
+        mesh.vertices.len()
+    );
 
     eprintln!(
         "[oracle_cfd_01] square err={:.3}% (ΔP={:.4} Pa), 2:1 err={:.3}%, circular err={:.3}%",
@@ -173,7 +175,10 @@ fn oracle_thermal_02_passive_petg_fails_while_4010_fan_al6061_passes() {
         max_wall_temp_c: 55.0,
     };
     let passive = solve_conjugate_heat_transfer(&passive_cfg);
-    assert!(!passive.soc_passed, "passive 15 W PETG SoC must exceed 75°C");
+    assert!(
+        !passive.soc_passed,
+        "passive 15 W PETG SoC must exceed 75°C"
+    );
     assert!(
         !passive.wall_tg_passed,
         "passive 15 W PETG wall must exceed 55°C / Tg guard"
@@ -198,15 +203,26 @@ fn oracle_thermal_02_passive_petg_fails_while_4010_fan_al6061_passes() {
     let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
     let active = solve_conjugate_heat_transfer_on_mesh(&active_cfg, &mesh);
 
-    assert!(active.soc_passed, "4010 + Al6061 SoC should stay < 75°C: {}", active.summary);
-    assert!(active.wall_tg_passed, "4010 + Al6061 wall should stay < 55°C: {}", active.summary);
+    assert!(
+        active.soc_passed,
+        "4010 + Al6061 SoC should stay < 75°C: {}",
+        active.summary
+    );
+    assert!(
+        active.wall_tg_passed,
+        "4010 + Al6061 wall should stay < 55°C: {}",
+        active.summary
+    );
     assert!(active.passed);
     assert!(
         active.fvm_vs_analytical_error_pct < 5.0,
         "active FVM vs analytical error = {:.2}% (must be < 5%)",
         active.fvm_vs_analytical_error_pct
     );
-    assert_eq!(active.thermal_field.vertex_stress_01.len(), mesh.vertices.len());
+    assert_eq!(
+        active.thermal_field.vertex_stress_01.len(),
+        mesh.vertices.len()
+    );
 
     eprintln!(
         "[oracle_thermal_02] passive PETG: SoC={:.1}°C, wall={:.1}°C (FAIL); active 4010+Al6061: SoC={:.1}°C, wall={:.1}°C, FVM err={:.2}% (PASS)",
@@ -293,7 +309,9 @@ fn oracle_magnetics_01_biot_savart_vs_axial_and_n52_kj_benchmark() {
     // Magnet-to-magnet force at 2*gap closely matches steel-keeper pull (within recoil boost < 8%)
     let m2m_24 = magnet_to_magnet_force_n(&n52, &n52, 2.4);
     assert!(
-        m2m_24 > 2.8 && m2m_24 < pull_12.pull_force_n && ((pull_12.pull_force_n - m2m_24) / m2m_24) < 0.08,
+        m2m_24 > 2.8
+            && m2m_24 < pull_12.pull_force_n
+            && ((pull_12.pull_force_n - m2m_24) / m2m_24) < 0.08,
         "m2m(2.4mm)={m2m_24:.3} N vs steel(1.2mm)={:.3} N",
         pull_12.pull_force_n
     );
@@ -417,7 +435,11 @@ fn oracle_dynamics_02_lanczos_cantilever_modes_1_to_5_within_2_pct() {
         );
     }
 
-    assert!(rep.passed, "120 mm Al6061 8 mm cantilever f1={:.1} Hz should exceed 180 Hz", rep.fundamental_hz);
+    assert!(
+        rep.passed,
+        "120 mm Al6061 8 mm cantilever f1={:.1} Hz should exceed 180 Hz",
+        rep.fundamental_hz
+    );
     assert_eq!(rep.klipper_shaper, KlipperShaper::Zv);
     assert!(rep.klipper_max_accel_mm_s2 > 5000.0);
 
@@ -425,8 +447,17 @@ fn oracle_dynamics_02_lanczos_cantilever_modes_1_to_5_within_2_pct() {
     let doc = parse_parts(sample_electronics_enclosure_source(), None).unwrap();
     let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();
     let mesh_modal = solve_mesh_modal_vibration(&mesh, 2100.0, 1.27, 100.0);
-    assert_eq!(mesh_modal.mode_field.vertex_stress_01.len(), mesh.vertices.len());
-    assert!(mesh_modal.mode_field.vertex_stress_01.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    assert_eq!(
+        mesh_modal.mode_field.vertex_stress_01.len(),
+        mesh.vertices.len()
+    );
+    assert!(
+        mesh_modal
+            .mode_field
+            .vertex_stress_01
+            .iter()
+            .all(|&v| (0.0..=1.0).contains(&v))
+    );
 
     // Miles' equation PSD random vibration oracle (`5 G RMS, 10..500 Hz`)
     let psd = analyze_psd_vibration(&PsdVibrationSpec {
@@ -539,7 +570,11 @@ fn oracle_dynamics_03_explicit_drop_test_energy_and_boss_shear() {
         strong.boss_shear_sf,
         weak.boss_shear_sf
     );
-    assert!(strong.passed, "reinforced M3 boss should pass 1.5 m drop: {}", strong.summary);
+    assert!(
+        strong.passed,
+        "reinforced M3 boss should pass 1.5 m drop: {}",
+        strong.summary
+    );
 
     // Concrete drop yields higher impact G than softer wood drop
     let wood = simulate_drop_test(&DropTestSpec {

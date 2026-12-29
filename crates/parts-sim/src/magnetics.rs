@@ -288,11 +288,7 @@ const GL16_W: [f64; 16] = [
 /// cylindrical bound surface current of `m2`.
 ///
 /// Positive return value indicates attraction (same axial polarity).
-pub fn magnet_to_magnet_force_n(
-    m1: &CylinderMagnet,
-    m2: &CylinderMagnet,
-    air_gap_mm: f64,
-) -> f64 {
+pub fn magnet_to_magnet_force_n(m1: &CylinderMagnet, m2: &CylinderMagnet, air_gap_mm: f64) -> f64 {
     let br1 = m1.grade.br_tesla();
     let br2 = m2.grade.br_tesla();
     let r1 = m1.radius_mm();
@@ -368,8 +364,13 @@ pub fn magnet_pull_force_steel_keeper_n(
     for i in 0..8 {
         let u = 0.5 * (GL16_X[8 + i] + 1.0); // maps (0, 1)
         let rho = r_mm * u.sqrt(); // uniform in area r^2
-        let (_br, bz) =
-            biot_savart_local_rz(magnet.grade.br_tesla(), r_mm, magnet.length_mm(), rho, z_face);
+        let (_br, bz) = biot_savart_local_rz(
+            magnet.grade.br_tesla(),
+            r_mm,
+            magnet.length_mm(),
+            rho,
+            z_face,
+        );
         flux_avg_t += GL16_W[8 + i] * (2.0 * bz);
     }
     // GL16 weights on [0, 1] sum to 1.0, so `flux_avg_t` is the exact pole-face mean B_z (T)

@@ -500,17 +500,37 @@ impl CadGpuEngine {
             triad_pipeline,
             uniform_buf,
             uniform_bind_group,
-            solid_vb: make_buf("parts_solid_vb", 256, BufferUsages::VERTEX | BufferUsages::COPY_DST),
-            solid_ib: make_buf("parts_solid_ib", 256, BufferUsages::INDEX | BufferUsages::COPY_DST),
+            solid_vb: make_buf(
+                "parts_solid_vb",
+                256,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
+            solid_ib: make_buf(
+                "parts_solid_ib",
+                256,
+                BufferUsages::INDEX | BufferUsages::COPY_DST,
+            ),
             solid_index_count: 0,
-            edge_vb: make_buf("parts_edge_vb", 256, BufferUsages::VERTEX | BufferUsages::COPY_DST),
+            edge_vb: make_buf(
+                "parts_edge_vb",
+                256,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             edge_vertex_count: 0,
             mesh_key: None,
-            grid_vb: make_buf("parts_grid_vb", 256, BufferUsages::VERTEX | BufferUsages::COPY_DST),
+            grid_vb: make_buf(
+                "parts_grid_vb",
+                256,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             grid_vertex_count: 0,
             grid_key: None,
             grid_extent: 120.0,
-            caliper_vb: make_buf("parts_caliper_vb", 4096, BufferUsages::VERTEX | BufferUsages::COPY_DST),
+            caliper_vb: make_buf(
+                "parts_caliper_vb",
+                4096,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             caliper_vertex_count: 0,
             cam_toolpath_vb: make_buf(
                 "parts_cam_toolpath_vb",
@@ -519,7 +539,11 @@ impl CadGpuEngine {
             ),
             cam_toolpath_vertex_count: 0,
             cam_toolpath_rev: 0,
-            triad_vb: make_buf("parts_triad_vb", 16384, BufferUsages::VERTEX | BufferUsages::COPY_DST),
+            triad_vb: make_buf(
+                "parts_triad_vb",
+                16384,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             triad_vertex_count: 0,
             paint_module,
             paint_bgl,
@@ -810,7 +834,8 @@ impl CadGpuEngine {
             && let Some(cam) = params.cam_preview
             && !cam.toolpath_segments.is_empty()
         {
-            if self.cam_toolpath_rev != params.cam_preview_rev || self.cam_toolpath_vertex_count == 0
+            if self.cam_toolpath_rev != params.cam_preview_rev
+                || self.cam_toolpath_vertex_count == 0
             {
                 let tp_f = build_cam_toolpath_overlay_geometry(&cam.toolpath_segments);
                 let tp_bytes: &[u8] = bytemuck::cast_slice(&tp_f);
@@ -851,12 +876,8 @@ impl CadGpuEngine {
             self.caliper_vertex_count = 0;
         }
 
-        let triad_f = build_triad_geometry(
-            &params.camera,
-            target_w as f32,
-            target_h as f32,
-            is_light,
-        );
+        let triad_f =
+            build_triad_geometry(&params.camera, target_w as f32, target_h as f32, is_light);
         let triad_bytes: &[u8] = bytemuck::cast_slice(&triad_f);
         if !triad_bytes.is_empty() {
             ensure_buffer_cap(
@@ -871,7 +892,10 @@ impl CadGpuEngine {
         self.triad_vertex_count = (triad_f.len() / TRIAD_VERTEX_FLOATS) as u32;
 
         // 4. Record single depth-buffered 3D render pass (backdrop -> solid -> grid/edges -> triad).
-        let targets = self.targets.as_ref().expect("offscreen targets initialized");
+        let targets = self
+            .targets
+            .as_ref()
+            .expect("offscreen targets initialized");
         let bg_imm: [f32; 4] = [
             params.bg_color[0],
             params.bg_color[1],
@@ -1026,16 +1050,14 @@ struct HeadlessContext {
 
 static HEADLESS_CTX: OnceLock<Mutex<Option<HeadlessContext>>> = OnceLock::new();
 
-fn with_headless_ctx<R>(f: impl FnOnce(&mut HeadlessContext) -> Result<R, String>) -> Result<R, String> {
+fn with_headless_ctx<R>(
+    f: impl FnOnce(&mut HeadlessContext) -> Result<R, String>,
+) -> Result<R, String> {
     let lock = HEADLESS_CTX.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        let gpu = Gpu::try_with_features(
-            Gpu::instance(),
-            None,
-            rune_gpu::Features::IMMEDIATES,
-        )
-        .map_err(|e| format!("failed to acquire headless GPU adapter/device: {e}"))?;
+        let gpu = Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::IMMEDIATES)
+            .map_err(|e| format!("failed to acquire headless GPU adapter/device: {e}"))?;
         let engine = CadGpuEngine::new(&gpu.device, None);
         *guard = Some(HeadlessContext {
             gpu,
@@ -1074,7 +1096,10 @@ pub fn render_headless_rgba(
     with_headless_ctx(|ctx| {
         let mut bounds = effective_bounds(mesh);
         if opts.mode == RenderMode::CamStock
-            && let Some(cam_b) = opts.cam_preview.as_deref().and_then(CamPreviewOverlay::bounds)
+            && let Some(cam_b) = opts
+                .cam_preview
+                .as_deref()
+                .and_then(CamPreviewOverlay::bounds)
         {
             if bounds.is_valid() {
                 bounds.include_aabb(cam_b);

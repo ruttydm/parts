@@ -29,8 +29,7 @@ pub fn load_external_cad(path: &Path) -> Result<SceneMesh, String> {
         .and_then(|s| s.to_str())
         .unwrap_or("imported")
         .to_string();
-    let bytes =
-        fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
 
     match ext.as_str() {
         "stl" => load_stl_bytes(&bytes, &stem),
@@ -59,7 +58,9 @@ pub fn export_stl(mesh: &SceneMesh, path: &Path) -> Result<(), String> {
         let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].pos);
         let p2 = Vec3::from_array(mesh.vertices[tri[2] as usize].pos);
         let n = p1.sub(p0).cross(p2.sub(p0)).normalize();
-        for v in [n.x, n.y, n.z, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z] {
+        for v in [
+            n.x, n.y, n.z, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z,
+        ] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         buf.extend_from_slice(&0u16.to_le_bytes());
@@ -200,12 +201,8 @@ fn load_stl_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
             for i in 0..count {
                 let off = 84 + i * 50 + 12; // skip 12-byte facet normal
                 let read_v = |o: usize| -> Vec3 {
-                    let x = f32::from_le_bytes([
-                        bytes[o],
-                        bytes[o + 1],
-                        bytes[o + 2],
-                        bytes[o + 3],
-                    ]);
+                    let x =
+                        f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
                     let y = f32::from_le_bytes([
                         bytes[o + 4],
                         bytes[o + 5],
@@ -227,8 +224,9 @@ fn load_stl_bytes(bytes: &[u8], name: &str) -> Result<SceneMesh, String> {
     }
 
     // ASCII STL parser
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "invalid STL file: neither valid binary STL nor UTF-8 ASCII STL".to_string())?;
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        "invalid STL file: neither valid binary STL nor UTF-8 ASCII STL".to_string()
+    })?;
     let mut tris = Vec::new();
     let mut cur = Vec::with_capacity(3);
     for line in text.lines() {
@@ -656,9 +654,7 @@ fn read_zip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::with_capacity(entry_count);
 
     for _ in 0..entry_count {
-        if cursor + 46 > bytes.len()
-            || bytes[cursor..cursor + 4] != 0x0201_4b50u32.to_le_bytes()
-        {
+        if cursor + 46 > bytes.len() || bytes[cursor..cursor + 4] != 0x0201_4b50u32.to_le_bytes() {
             return Err("corrupt ZIP/3MF central directory".into());
         }
         let method = u16::from_le_bytes([bytes[cursor + 10], bytes[cursor + 11]]);

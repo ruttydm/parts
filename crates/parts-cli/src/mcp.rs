@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Sixteen-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! Eighteen-verb stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
-//! `parts_measure`, `parts_drawing`, `parts_cam`, `parts_solve`, `parts_decompile`, and
-//! `parts_board` directly over newline-delimited stdin/stdout with zero external transport
-//! dependencies.
+//! `parts_measure`, `parts_drawing`, `parts_cam`, `parts_solve`, `parts_decompile`,
+//! `parts_board`, `parts_review`, and `parts_set` directly over newline-delimited
+//! stdin/stdout with zero external transport dependencies.
 
+use crate::cli::agent::{build_review_payload, execute_set_params, parse_set_assignment};
 use crate::cli::{
     FEA_PROVENANCE_NOTE, OrientationArg, caliper_measurement_json, fea_summary_json,
     load_git_head_mesh, load_model_for_cli_at, parse_cnc_fit_arg, parse_cnc_material,
@@ -46,11 +47,19 @@ pub fn serve_io<R: BufRead, W: Write>(reader: R, mut writer: W) -> i32 {
             return 2;
         };
         if let Some(resp) = handle_jsonrpc_line(&line) {
-            if writeln!(writer, "{resp}").is_err() {
-                return 2;
+            if let Err(e) = writeln!(writer, "{resp}") {
+                return if e.kind() == io::ErrorKind::BrokenPipe {
+                    0
+                } else {
+                    2
+                };
             }
-            if writer.flush().is_err() {
-                return 2;
+            if let Err(e) = writer.flush() {
+                return if e.kind() == io::ErrorKind::BrokenPipe {
+                    0
+                } else {
+                    2
+                };
             }
         }
     }
@@ -102,9 +111,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     };
 
     // Notifications never elicit a response.
-    if method == "notifications/initialized"
-        || method.starts_with("notifications/")
-        || id.is_none()
+    if method == "notifications/initialized" || method.starts_with("notifications/") || id.is_none()
     {
         return None;
     }
@@ -139,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 16 MCP verbs.
+/// Returns the JSON Schema definitions for all 18 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -727,6 +734,63 @@ pub fn tool_definitions() -> Value {
                 "required": ["file"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "parts_review",
+            "description": "One-shot agent engineering briefing combining review pins from `.view.toml`, failing/warning checks with source lines, declared parameters, git/baseline diff, top adjoint parametric sensitivity levers, and copy-pasteable `next_actions`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Path to `.parts`, `.part`, `.step`, `.3mf`, `.stl`, or built-in sample."
+                    },
+                    "cal": {
+                        "type": "string",
+                        "description": "Optional path to a dated printer calibration TOML file."
+                    },
+                    "params": params_schema
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "parts_set",
+            "description": "Surgically mutate one or more bounded `.parts` parameters preserving comments and range declarations, validating existence (`#REF!` with suggestions), unit compatibility (`#UNIT!`), and bounds (`#RANGE!` unless `force: true`), optionally running before/after proof checks (`check: true`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Writable path to a `.parts` file on disk."
+                    },
+                    "assignments": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of `name=value[unit]` strings, e.g. `[\"wall=5.5mm\", \"pitch=56mm\"]`."
+                    },
+                    "params": {
+                        "type": "object",
+                        "description": "Optional map of parameter name -> numeric value or string with unit (e.g. `{\"wall\": \"5.5mm\"}` or `{\"wall\": 5.5}`).",
+                        "additionalProperties": { "type": ["number", "string"] }
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Allow values outside declared `in min..max` range (default: false)."
+                    },
+                    "check": {
+                        "type": "boolean",
+                        "description": "Run `parts check` before & after mutation and return proof & mass deltas (default: false)."
+                    },
+                    "cal": {
+                        "type": "string",
+                        "description": "Optional calibration TOML profile used when `check: true`."
+                    }
+                },
+                "required": ["file"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -768,6 +832,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         "parts_solve" => call_parts_solve(args),
         "parts_decompile" => call_parts_decompile(args),
         "parts_board" => call_parts_board(args),
+        "parts_review" => call_parts_review(args),
+        "parts_set" => call_parts_set(args),
         other => {
             return jsonrpc_error(id, -32602, format!("Unknown tool: {other}"));
         }
@@ -914,9 +980,13 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     let topo = optional_bool(args, "topo")?.unwrap_or(false)
         || optional_bool(args, "optimize")?.unwrap_or(false);
     let cam_sim = optional_f32(args, "cam_sim")?.map(|v| v.clamp(0.0, 1.0));
-    let latch_deg = optional_f32(args, "latch")?.unwrap_or(0.0).clamp(0.0, 115.0);
+    let latch_deg = optional_f32(args, "latch")?
+        .unwrap_or(0.0)
+        .clamp(0.0, 115.0);
     let section_str = optional_str(args, "section")?.unwrap_or_else(|| "none".into());
-    let explode = optional_f32(args, "explode")?.unwrap_or(0.0).clamp(0.0, 2.0);
+    let explode = optional_f32(args, "explode")?
+        .unwrap_or(0.0)
+        .clamp(0.0, 2.0);
     let theme_str = optional_str(args, "theme")?.unwrap_or_else(|| "graphite".into());
     let out_opt = optional_str(args, "out")?;
     let overrides = parse_params_map(args.get("params"))?;
@@ -979,10 +1049,8 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
     }
     let (render_mesh, stress_values, cam_preview, fea_meta) = if mode == RenderMode::CamStock {
         let bundle = multiphysics::run_cam_suite(&loaded.doc, &loaded.mesh, None);
-        let overlay = multiphysics::build_cam_preview_overlay(
-            &bundle.program,
-            cam_sim.unwrap_or(0.65),
-        );
+        let overlay =
+            multiphysics::build_cam_preview_overlay(&bundle.program, cam_sim.unwrap_or(0.65));
         (loaded.mesh, None, Some(Arc::new(overlay)), None)
     } else if mode == RenderMode::TopoDensity {
         let rep = parts_sim::optimize_part_for_doc(
@@ -1213,12 +1281,8 @@ fn call_parts_notes(args: &Map<String, Value>) -> Result<Value, Value> {
                 }));
             }
 
-            let existing_ids: HashSet<String> = loaded
-                .sidecar
-                .pins
-                .iter()
-                .map(|p| p.id.clone())
-                .collect();
+            let existing_ids: HashSet<String> =
+                loaded.sidecar.pins.iter().map(|p| p.id.clone()).collect();
             let mut next_num = loaded.sidecar.pins.len() + 1;
             let mut pin_id = format!("pin-{next_num}");
             while existing_ids.contains(&pin_id) {
@@ -1263,7 +1327,9 @@ fn call_parts_notes(args: &Map<String, Value>) -> Result<Value, Value> {
 fn call_parts_try(args: &Map<String, Value>) -> Result<Value, Value> {
     let file = require_str(args, "file")?;
     let load_n_opt = optional_f32(args, "load_n")?.map(|n| n.max(0.1));
-    let latch_deg = optional_f32(args, "latch_deg")?.unwrap_or(0.0).clamp(0.0, 115.0);
+    let latch_deg = optional_f32(args, "latch_deg")?
+        .unwrap_or(0.0)
+        .clamp(0.0, 115.0);
     let creep_hours = optional_f32(args, "creep_hours")?.unwrap_or(0.0).max(0.0);
     let mat_opt = optional_str(args, "material")?;
     let orient_str = optional_str(args, "orientation")?.unwrap_or_else(|| "upright".into());
@@ -1879,9 +1945,9 @@ fn call_parts_drawing(args: &Map<String, Value>) -> Result<Value, Value> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("model");
-    let out_path = out_opt.map(PathBuf::from).unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("parts_mcp_drawing_{stem}.pdf"))
-    });
+    let out_path = out_opt
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("parts_mcp_drawing_{stem}.pdf")));
     let fab = parts_fab::plan_build(&loaded.doc, &loaded.mesh, 0.5);
     let opts = DrawingOptions {
         paper,
@@ -1891,14 +1957,9 @@ fn call_parts_drawing(args: &Map<String, Value>) -> Result<Value, Value> {
         ..DrawingOptions::default()
     };
 
-    let report = parts_fab::write_engineering_drawing_pdf(
-        &out_path,
-        &loaded.doc,
-        &loaded.mesh,
-        &fab,
-        &opts,
-    )
-    .map_err(err_json)?;
+    let report =
+        parts_fab::write_engineering_drawing_pdf(&out_path, &loaded.doc, &loaded.mesh, &fab, &opts)
+            .map_err(err_json)?;
     let kb = (report.pdf_bytes as f64 / 1024.0).max(0.1);
 
     Ok(json!({
@@ -2148,6 +2209,78 @@ fn call_parts_board(args: &Map<String, Value>) -> Result<Value, Value> {
     serde_json::to_value(&report).map_err(|e| err_json(e.to_string()))
 }
 
+fn call_parts_review(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let cal_opt = optional_str(args, "cal")?;
+    let overrides = parse_params_map(args.get("params"))?;
+    let payload = build_review_payload(&file, cal_opt.as_deref().map(Path::new), &overrides)
+        .map_err(|e| e.to_json_value())?;
+    serde_json::to_value(&payload).map_err(|e| err_json(e.to_string()))
+}
+
+fn call_parts_set(args: &Map<String, Value>) -> Result<Value, Value> {
+    let file = require_str(args, "file")?;
+    let force = optional_bool(args, "force")?.unwrap_or(false);
+    let run_check = optional_bool(args, "check")?.unwrap_or(false);
+    let cal_opt = optional_str(args, "cal")?;
+
+    let mut parsed: Vec<(String, f32, String)> = Vec::new();
+    if let Some(arr_val) = args.get("assignments")
+        && !arr_val.is_null()
+    {
+        let Some(arr) = arr_val.as_array() else {
+            return Err(err_json(
+                "argument 'assignments' must be an array of strings".into(),
+            ));
+        };
+        for item in arr {
+            let Some(raw) = item.as_str() else {
+                return Err(err_json(
+                    "each element of 'assignments' must be a string".into(),
+                ));
+            };
+            let entry = parse_set_assignment(raw).map_err(err_json)?;
+            parsed.push(entry);
+        }
+    }
+    if let Some(params_val) = args.get("params")
+        && !params_val.is_null()
+    {
+        let Some(obj) = params_val.as_object() else {
+            return Err(err_json("argument 'params' must be an object".into()));
+        };
+        for (k, v) in obj {
+            match v {
+                Value::Number(n) => {
+                    let Some(f) = n.as_f64() else {
+                        return Err(err_json(format!("params.{k} must be a finite number")));
+                    };
+                    parsed.push((k.clone(), f as f32, String::new()));
+                }
+                Value::String(s) => {
+                    let entry = parse_set_assignment(&format!("{k}={s}")).map_err(err_json)?;
+                    parsed.push(entry);
+                }
+                _ => {
+                    return Err(err_json(format!(
+                        "params.{k} must be a number or unit string (e.g. \"5.5mm\")"
+                    )));
+                }
+            }
+        }
+    }
+
+    let payload = execute_set_params(
+        &file,
+        &parsed,
+        force,
+        run_check,
+        cal_opt.as_deref().map(Path::new),
+    )
+    .map_err(|e| e.to_json_value())?;
+    serde_json::to_value(&payload).map_err(|e| err_json(e.to_string()))
+}
+
 // ============================================================================
 // Model Loading & JSON Argument Helpers
 // ============================================================================
@@ -2312,13 +2445,10 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 16 verbs
+        // tools/list returns exact 18 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
-        let names: Vec<&str> = tools
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
             vec![
@@ -2337,7 +2467,9 @@ mod tests {
                 "parts_cam",
                 "parts_solve",
                 "parts_decompile",
-                "parts_board"
+                "parts_board",
+                "parts_review",
+                "parts_set"
             ]
         );
     }
@@ -2503,7 +2635,10 @@ mod tests {
         let (list_body, is_err) = extract_tool_json(&r2);
         assert!(!is_err);
         let pins = list_body["pins"].as_array().unwrap();
-        assert!(pins.iter().any(|p| p["text"] == "Verify bearing press clearance"));
+        assert!(
+            pins.iter()
+                .any(|p| p["text"] == "Verify bearing press clearance")
+        );
 
         let _ = std::fs::remove_file(&render_png);
         let _ = std::fs::remove_file(model_path.with_extension("view.toml"));

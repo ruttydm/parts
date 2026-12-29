@@ -68,11 +68,7 @@ struct MarbCase {
 // Geometry & Document Builders
 // ============================================================================
 
-fn declarative_doc(
-    title: &str,
-    bought: Vec<(&str, &str, u32)>,
-    must_rules: Vec<&str>,
-) -> PartDoc {
+fn declarative_doc(title: &str, bought: Vec<(&str, &str, u32)>, must_rules: Vec<&str>) -> PartDoc {
     let cal = default_calibration();
     PartDoc {
         source_path: None,
@@ -177,7 +173,10 @@ fn build_horizontal_bearing_housing(
     s = ops::add_bore(&s, hspec).expect("horizontal bearing seat bore");
 
     if bolt_pitch > 0.0 && bolt_d > 0.0 {
-        for (tag, sx) in [("mount_l", -bolt_pitch * 0.5), ("mount_r", bolt_pitch * 0.5)] {
+        for (tag, sx) in [
+            ("mount_l", -bolt_pitch * 0.5),
+            ("mount_r", bolt_pitch * 0.5),
+        ] {
             let bspec = ops::BoreSpec::through(tag, [sx, 0.0], bolt_d);
             s = ops::add_bore(&s, bspec).expect("vertical mount bore");
         }
@@ -258,12 +257,46 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
 
         // V03..V05: Custom B-rep horizontal bearing blocks (608-2RS & 623-2RS variants)
         let pb_specs = [
-            ("V03_horiz_housing_608_m4", "skf/608-2rs", "din912/m4x12", 56.0, 14.0, 32.0, 22.22, 16.0, 42.0, 4.5),
-            ("V04_horiz_housing_623_m3", "skf/623-2rs", "din912/m3x10", 36.0, 10.0, 18.0, 10.22, 9.0, 24.0, 3.4),
-            ("V05_horiz_housing_623_m4", "skf/623-2rs", "din912/m4x12", 42.0, 12.0, 20.0, 10.24, 10.0, 28.0, 4.5),
+            (
+                "V03_horiz_housing_608_m4",
+                "skf/608-2rs",
+                "din912/m4x12",
+                56.0,
+                14.0,
+                32.0,
+                22.22,
+                16.0,
+                42.0,
+                4.5,
+            ),
+            (
+                "V04_horiz_housing_623_m3",
+                "skf/623-2rs",
+                "din912/m3x10",
+                36.0,
+                10.0,
+                18.0,
+                10.22,
+                9.0,
+                24.0,
+                3.4,
+            ),
+            (
+                "V05_horiz_housing_623_m4",
+                "skf/623-2rs",
+                "din912/m4x12",
+                42.0,
+                12.0,
+                20.0,
+                10.24,
+                10.0,
+                28.0,
+                4.5,
+            ),
         ];
         for (id, b_sku, s_sku, w, dy, h, bore_d, bz, pitch, bolt_d) in pb_specs {
-            let housing = build_horizontal_bearing_housing("housing", w, dy, h, bore_d, bz, pitch, bolt_d);
+            let housing =
+                build_horizontal_bearing_housing("housing", w, dy, h, bore_d, bz, pitch, bolt_d);
             let bspec = lookup_hardware(b_sku).unwrap();
             let bearing = hw_solid(
                 b_sku,
@@ -296,11 +329,61 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let flange_specs = [
-            ("V06_flange_608_2xm4", "skf/608-2rs", "din912/m4x12", 60.0, 38.0, 9.0, 22.22, 4.5, 2),
-            ("V07_flange_608_4xm3", "skf/608-2rs", "din912/m3x10", 52.0, 52.0, 9.0, 22.24, 3.4, 4),
-            ("V08_flange_623_2xm3", "skf/623-2rs", "din912/m3x10", 38.0, 24.0, 6.0, 10.22, 3.4, 2),
-            ("V09_flange_623_4xm3", "skf/623-2rs", "din912/m3x10", 36.0, 36.0, 6.0, 10.20, 3.4, 4),
-            ("V10_flange_608_2xm5", "skf/608-2rs", "din912/m5x16", 68.0, 42.0, 10.0, 22.22, 5.5, 2),
+            (
+                "V06_flange_608_2xm4",
+                "skf/608-2rs",
+                "din912/m4x12",
+                60.0,
+                38.0,
+                9.0,
+                22.22,
+                4.5,
+                2,
+            ),
+            (
+                "V07_flange_608_4xm3",
+                "skf/608-2rs",
+                "din912/m3x10",
+                52.0,
+                52.0,
+                9.0,
+                22.24,
+                3.4,
+                4,
+            ),
+            (
+                "V08_flange_623_2xm3",
+                "skf/623-2rs",
+                "din912/m3x10",
+                38.0,
+                24.0,
+                6.0,
+                10.22,
+                3.4,
+                2,
+            ),
+            (
+                "V09_flange_623_4xm3",
+                "skf/623-2rs",
+                "din912/m3x10",
+                36.0,
+                36.0,
+                6.0,
+                10.20,
+                3.4,
+                4,
+            ),
+            (
+                "V10_flange_608_2xm5",
+                "skf/608-2rs",
+                "din912/m5x16",
+                68.0,
+                42.0,
+                10.0,
+                22.22,
+                5.5,
+                2,
+            ),
         ];
         for (id, b_sku, s_sku, w, d, h, bore_d, bolt_d, n_bolts) in flange_specs {
             let mut bores: Vec<(&str, [f32; 2], f32, Option<f32>)> =
@@ -322,7 +405,10 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
                 bores.push((bn, xy, bolt_d, None));
             }
             let plate = build_plate_with_bores("flange", w, d, h, &bores);
-            let mut solids = vec![plate, hw_solid(b_sku, "bearing", Vec3::new(0.0, 0.0, h), Vec3::Z)];
+            let mut solids = vec![
+                plate,
+                hw_solid(b_sku, "bearing", Vec3::new(0.0, 0.0, h), Vec3::Z),
+            ];
             for &(bn, xy) in &bolt_coords {
                 solids.push(hw_solid(s_sku, bn, Vec3::new(xy[0], xy[1], h), Vec3::Z));
             }
@@ -375,8 +461,26 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
 
         // V14..V15: Custom 2-piece lidded tray boxes with Ruthex M3/M4 inserts + removable top lid + DIN 912 screws
         let box_variants = [
-            ("V14_tray_lid_m3", "ruthex/rx-m3x5.7", "din912/m3x10", 60.0, 44.0, 14.0, 4.14, 3.40),
-            ("V15_tray_lid_m4", "ruthex/rx-m4x8.1", "din912/m4x12", 76.0, 54.0, 18.0, 5.74, 4.50),
+            (
+                "V14_tray_lid_m3",
+                "ruthex/rx-m3x5.7",
+                "din912/m3x10",
+                60.0,
+                44.0,
+                14.0,
+                4.14,
+                3.40,
+            ),
+            (
+                "V15_tray_lid_m4",
+                "ruthex/rx-m4x8.1",
+                "din912/m4x12",
+                76.0,
+                54.0,
+                18.0,
+                5.74,
+                4.50,
+            ),
         ];
         for (id, ins_sku, scr_sku, w, d, bh, ins_d, scr_d) in box_variants {
             let cx = w * 0.5 - 8.0;
@@ -446,10 +550,42 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let motor_specs = [
-            ("V16_nema17_mount_m3", 46.0, 6.0, 22.24, 31.0, "din912/m3x10", 3.40),
-            ("V17_nema17_thick_m3", 50.0, 8.0, 22.24, 31.0, "din912/m3x20", 3.40),
-            ("V18_nema23_mount_m4", 64.0, 8.0, 38.40, 47.14, "din912/m4x12", 4.50),
-            ("V19_nema23_mount_m5", 68.0, 10.0, 38.40, 47.14, "din912/m5x16", 5.50),
+            (
+                "V16_nema17_mount_m3",
+                46.0,
+                6.0,
+                22.24,
+                31.0,
+                "din912/m3x10",
+                3.40,
+            ),
+            (
+                "V17_nema17_thick_m3",
+                50.0,
+                8.0,
+                22.24,
+                31.0,
+                "din912/m3x20",
+                3.40,
+            ),
+            (
+                "V18_nema23_mount_m4",
+                64.0,
+                8.0,
+                38.40,
+                47.14,
+                "din912/m4x12",
+                4.50,
+            ),
+            (
+                "V19_nema23_mount_m5",
+                68.0,
+                10.0,
+                38.40,
+                47.14,
+                "din912/m5x16",
+                5.50,
+            ),
         ];
         for (id, size, h, pilot_d, pitch, sku, bolt_d) in motor_specs {
             let hp = pitch * 0.5;
@@ -488,10 +624,42 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let coup_specs = [
-            ("V20_coupling_d38_m3", 38.0, 8.0, 8.22, 13.0, "din912/m3x10", 3.40),
-            ("V21_coupling_d44_m4", 44.0, 10.0, 10.22, 16.0, "din912/m4x12", 4.50),
-            ("V22_coupling_d52_m5", 52.0, 10.0, 12.22, 19.0, "din912/m5x16", 5.50),
-            ("V23_coupling_pinned", 42.0, 9.0, 8.22, 14.0, "din912/m3x10", 3.40),
+            (
+                "V20_coupling_d38_m3",
+                38.0,
+                8.0,
+                8.22,
+                13.0,
+                "din912/m3x10",
+                3.40,
+            ),
+            (
+                "V21_coupling_d44_m4",
+                44.0,
+                10.0,
+                10.22,
+                16.0,
+                "din912/m4x12",
+                4.50,
+            ),
+            (
+                "V22_coupling_d52_m5",
+                52.0,
+                10.0,
+                12.22,
+                19.0,
+                "din912/m5x16",
+                5.50,
+            ),
+            (
+                "V23_coupling_pinned",
+                42.0,
+                9.0,
+                8.22,
+                14.0,
+                "din912/m3x10",
+                3.40,
+            ),
         ];
         for (idx, &(id, od, h, shaft_d, r_bolt, sku, bolt_d)) in coup_specs.iter().enumerate() {
             let mut disc = printed(ops::cylinder_solid(od, h, "hub").unwrap(), "hub");
@@ -509,8 +677,9 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
                 // Add 2 DIN 6325 alignment dowel pins on ±Y
                 bought.push(("pins", "din6325/d3x16-steel", 2));
                 for (tag, sy) in [("pin_f", -r_bolt), ("pin_b", r_bolt)] {
-                    disc = ops::add_bore(&disc, ops::BoreSpec::through(tag, [0.0, sy], DOWEL_BORE_D))
-                        .expect("coupling dowel bore");
+                    disc =
+                        ops::add_bore(&disc, ops::BoreSpec::through(tag, [0.0, sy], DOWEL_BORE_D))
+                            .expect("coupling dowel bore");
                     solids.push(hw_solid(
                         "din6325/d3x16-steel",
                         tag,
@@ -539,10 +708,46 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let gear_specs = [
-            ("V24_bushing_bracket_608_m3", "skf/608-2rs", "ruthex/rx-m3x5.7", 62.0, 36.0, 9.0, 22.22, 4.14),
-            ("V25_bushing_bracket_623_m3", "skf/623-2rs", "ruthex/rx-m3x5.7", 44.0, 26.0, 8.0, 10.22, 4.14),
-            ("V26_bushing_bracket_608_m4", "skf/608-2rs", "ruthex/rx-m4x8.1", 68.0, 40.0, 11.0, 22.24, 5.74),
-            ("V27_bushing_bracket_623_m25", "skf/623-2rs", "ruthex/rx-m2.5x4", 40.0, 24.0, 7.0, 10.20, 3.34),
+            (
+                "V24_bushing_bracket_608_m3",
+                "skf/608-2rs",
+                "ruthex/rx-m3x5.7",
+                62.0,
+                36.0,
+                9.0,
+                22.22,
+                4.14,
+            ),
+            (
+                "V25_bushing_bracket_623_m3",
+                "skf/623-2rs",
+                "ruthex/rx-m3x5.7",
+                44.0,
+                26.0,
+                8.0,
+                10.22,
+                4.14,
+            ),
+            (
+                "V26_bushing_bracket_608_m4",
+                "skf/608-2rs",
+                "ruthex/rx-m4x8.1",
+                68.0,
+                40.0,
+                11.0,
+                22.24,
+                5.74,
+            ),
+            (
+                "V27_bushing_bracket_623_m25",
+                "skf/623-2rs",
+                "ruthex/rx-m2.5x4",
+                40.0,
+                24.0,
+                7.0,
+                10.20,
+                3.34,
+            ),
         ];
         for (id, b_sku, ins_sku, w, d, h, bore_d, ins_d) in gear_specs {
             let ix = w * 0.5 - 8.0;
@@ -617,8 +822,26 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
 
         // V30..V31: 2-piece bolted cable saddle clamps (base with Ruthex inserts + top saddle cap + screws)
         let clamp_specs = [
-            ("V30_saddle_clamp_m3", "ruthex/rx-m3x5.7", "din912/m3x10", 42.0, 18.0, 10.0, 4.14, 3.40),
-            ("V31_saddle_clamp_m4", "ruthex/rx-m4x8.1", "din912/m4x12", 52.0, 22.0, 12.0, 5.74, 4.50),
+            (
+                "V30_saddle_clamp_m3",
+                "ruthex/rx-m3x5.7",
+                "din912/m3x10",
+                42.0,
+                18.0,
+                10.0,
+                4.14,
+                3.40,
+            ),
+            (
+                "V31_saddle_clamp_m4",
+                "ruthex/rx-m4x8.1",
+                "din912/m4x12",
+                52.0,
+                22.0,
+                12.0,
+                5.74,
+                4.50,
+            ),
         ];
         for (id, ins_sku, scr_sku, w, d, bh, ins_d, scr_d) in clamp_specs {
             let ex = w * 0.5 - 7.0;
@@ -638,7 +861,10 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
                 w,
                 d,
                 cap_h,
-                &[("s_l", [-ex, 0.0], scr_d, None), ("s_r", [ex, 0.0], scr_d, None)],
+                &[
+                    ("s_l", [-ex, 0.0], scr_d, None),
+                    ("s_r", [ex, 0.0], scr_d, None),
+                ],
             );
             let cap = ops::translate(&cap_raw, 0.0, 0.0, bh + 0.15).with_meta(
                 "Clamp Cap",
@@ -653,8 +879,18 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
                 cap,
                 hw_solid(ins_sku, "ins_l", Vec3::new(-ex, 0.0, bh), Vec3::Z),
                 hw_solid(ins_sku, "ins_r", Vec3::new(ex, 0.0, bh), Vec3::Z),
-                hw_solid(scr_sku, "scr_l", Vec3::new(-ex, 0.0, bh + 0.15 + cap_h), Vec3::Z),
-                hw_solid(scr_sku, "scr_r", Vec3::new(ex, 0.0, bh + 0.15 + cap_h), Vec3::Z),
+                hw_solid(
+                    scr_sku,
+                    "scr_l",
+                    Vec3::new(-ex, 0.0, bh + 0.15 + cap_h),
+                    Vec3::Z,
+                ),
+                hw_solid(
+                    scr_sku,
+                    "scr_r",
+                    Vec3::new(ex, 0.0, bh + 0.15 + cap_h),
+                    Vec3::Z,
+                ),
             ];
             let mesh = ops::combine_solids(id, &solids, 0.08);
             let doc = declarative_doc(
@@ -679,10 +915,54 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let carriage_specs = [
-            ("V32_dual_carriage_608_vert", "skf/608-2rs", "din912/m4x12", 78.0, 36.0, 9.0, 22.22, 4.5, 18.0, false),
-            ("V33_dual_carriage_623_vert", "skf/623-2rs", "din912/m3x10", 58.0, 24.0, 6.0, 10.22, 3.4, 11.0, false),
-            ("V34_dual_carriage_623_horiz", "skf/623-2rs", "din912/m3x10", 52.0, 10.0, 18.0, 10.22, 3.4, 10.0, true),
-            ("V35_dual_carriage_608_m5", "skf/608-2rs", "din912/m5x16", 84.0, 40.0, 10.0, 22.24, 5.5, 20.0, false),
+            (
+                "V32_dual_carriage_608_vert",
+                "skf/608-2rs",
+                "din912/m4x12",
+                78.0,
+                36.0,
+                9.0,
+                22.22,
+                4.5,
+                18.0,
+                false,
+            ),
+            (
+                "V33_dual_carriage_623_vert",
+                "skf/623-2rs",
+                "din912/m3x10",
+                58.0,
+                24.0,
+                6.0,
+                10.22,
+                3.4,
+                11.0,
+                false,
+            ),
+            (
+                "V34_dual_carriage_623_horiz",
+                "skf/623-2rs",
+                "din912/m3x10",
+                52.0,
+                10.0,
+                18.0,
+                10.22,
+                3.4,
+                10.0,
+                true,
+            ),
+            (
+                "V35_dual_carriage_608_m5",
+                "skf/608-2rs",
+                "din912/m5x16",
+                84.0,
+                40.0,
+                10.0,
+                22.24,
+                5.5,
+                20.0,
+                false,
+            ),
         ];
         for (id, b_sku, s_sku, w, d, h, bore_d, bolt_d, bx_off, is_horiz) in carriage_specs {
             let mut solids = Vec::new();
@@ -722,8 +1002,18 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
                     ],
                 );
                 solids.push(plate);
-                solids.push(hw_solid(b_sku, "bearing_l", Vec3::new(-bx_off, 0.0, h), Vec3::Z));
-                solids.push(hw_solid(b_sku, "bearing_r", Vec3::new(bx_off, 0.0, h), Vec3::Z));
+                solids.push(hw_solid(
+                    b_sku,
+                    "bearing_l",
+                    Vec3::new(-bx_off, 0.0, h),
+                    Vec3::Z,
+                ));
+                solids.push(hw_solid(
+                    b_sku,
+                    "bearing_r",
+                    Vec3::new(bx_off, 0.0, h),
+                    Vec3::Z,
+                ));
                 solids.push(hw_solid(s_sku, "bolt_l", Vec3::new(-mx, 0.0, h), Vec3::Z));
                 solids.push(hw_solid(s_sku, "bolt_r", Vec3::new(mx, 0.0, h), Vec3::Z));
             }
@@ -750,10 +1040,42 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let mag_specs = [
-            ("V36_mag_latch_6x3_single", "magnet/n52-6x3", 24.0, 20.0, 6.0, 6.24, 1),
-            ("V37_mag_latch_8x3_single", "magnet/n52-8x3", 28.0, 22.0, 6.0, 8.24, 1),
-            ("V38_mag_latch_6x3_pair", "magnet/n52-6x3", 44.0, 20.0, 6.5, 6.24, 2),
-            ("V39_mag_latch_8x3_pair", "magnet/n52-8x3", 52.0, 24.0, 6.5, 8.24, 2),
+            (
+                "V36_mag_latch_6x3_single",
+                "magnet/n52-6x3",
+                24.0,
+                20.0,
+                6.0,
+                6.24,
+                1,
+            ),
+            (
+                "V37_mag_latch_8x3_single",
+                "magnet/n52-8x3",
+                28.0,
+                22.0,
+                6.0,
+                8.24,
+                1,
+            ),
+            (
+                "V38_mag_latch_6x3_pair",
+                "magnet/n52-6x3",
+                44.0,
+                20.0,
+                6.5,
+                6.24,
+                2,
+            ),
+            (
+                "V39_mag_latch_8x3_pair",
+                "magnet/n52-8x3",
+                52.0,
+                24.0,
+                6.5,
+                8.24,
+                2,
+            ),
         ];
         for (id, sku, w, d, h, bore_d, qty) in mag_specs {
             let coords: Vec<(&str, [f32; 2])> = if qty == 1 {
@@ -789,15 +1111,48 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
     // ------------------------------------------------------------------------
     {
         let standoff_specs = [
-            ("V40_standoff_stack_m2", "ruthex/rx-m2x4", 36.0, 28.0, 7.0, 3.34),
-            ("V41_standoff_stack_m25", "ruthex/rx-m2.5x4", 40.0, 30.0, 7.0, 3.34),
-            ("V42_standoff_stack_m3", "ruthex/rx-m3x5.7", 48.0, 36.0, 9.0, 4.14),
-            ("V43_standoff_stack_m5", "ruthex/rx-m5x9.5", 64.0, 48.0, 12.0, 6.54),
+            (
+                "V40_standoff_stack_m2",
+                "ruthex/rx-m2x4",
+                36.0,
+                28.0,
+                7.0,
+                3.34,
+            ),
+            (
+                "V41_standoff_stack_m25",
+                "ruthex/rx-m2.5x4",
+                40.0,
+                30.0,
+                7.0,
+                3.34,
+            ),
+            (
+                "V42_standoff_stack_m3",
+                "ruthex/rx-m3x5.7",
+                48.0,
+                36.0,
+                9.0,
+                4.14,
+            ),
+            (
+                "V43_standoff_stack_m5",
+                "ruthex/rx-m5x9.5",
+                64.0,
+                48.0,
+                12.0,
+                6.54,
+            ),
         ];
         for (id, ins_sku, w, d, h, ins_d) in standoff_specs {
             let cx = w * 0.5 - 8.0;
             let cy = d * 0.5 - 8.0;
-            let pts = [("p0", [-cx, -cy]), ("p1", [cx, -cy]), ("p2", [-cx, cy]), ("p3", [cx, cy])];
+            let pts = [
+                ("p0", [-cx, -cy]),
+                ("p1", [cx, -cy]),
+                ("p2", [-cx, cy]),
+                ("p3", [cx, cy]),
+            ];
             let bores: Vec<(&str, [f32; 2], f32, Option<f32>)> =
                 pts.iter().map(|&(n, xy)| (n, xy, ins_d, None)).collect();
             let deck = build_plate_with_bores("standoff_deck", w, d, h, &bores);
@@ -842,11 +1197,26 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
             let jig = build_plate_with_bores("jig", w, d, h, &bores);
             let mut solids = vec![
                 jig,
-                hw_solid("din6325/d3x16-steel", "pin_l", Vec3::new(-px, 0.0, h * 0.5), Vec3::Z),
-                hw_solid("din6325/d3x16-steel", "pin_r", Vec3::new(px, 0.0, h * 0.5), Vec3::Z),
+                hw_solid(
+                    "din6325/d3x16-steel",
+                    "pin_l",
+                    Vec3::new(-px, 0.0, h * 0.5),
+                    Vec3::Z,
+                ),
+                hw_solid(
+                    "din6325/d3x16-steel",
+                    "pin_r",
+                    Vec3::new(px, 0.0, h * 0.5),
+                    Vec3::Z,
+                ),
             ];
             if with_bolt {
-                solids.push(hw_solid("din912/m4x12", "clamp_bolt", Vec3::new(0.0, 0.0, h), Vec3::Z));
+                solids.push(hw_solid(
+                    "din912/m4x12",
+                    "clamp_bolt",
+                    Vec3::new(0.0, 0.0, h),
+                    Vec3::Z,
+                ));
             }
             let mesh = ops::combine_solids(id, &solids, 0.08);
             let doc = declarative_doc(id, bought, vec![]);
@@ -906,7 +1276,12 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
             "V50_sensor_bracket",
             &[
                 plate50,
-                hw_solid("ruthex/rx-m3x5.7", "ins", Vec3::new(-14.0, 0.0, 8.0), Vec3::Z),
+                hw_solid(
+                    "ruthex/rx-m3x5.7",
+                    "ins",
+                    Vec3::new(-14.0, 0.0, 8.0),
+                    Vec3::Z,
+                ),
                 hw_solid("din912/m3x10", "bolt", Vec3::new(14.0, 0.0, 8.0), Vec3::Z),
             ],
             0.08,
@@ -940,7 +1315,11 @@ fn build_51_valid_assemblies() -> Vec<MarbCase> {
         });
     }
 
-    assert_eq!(cases.len(), 51, "must construct exactly 51 valid reference assemblies");
+    assert_eq!(
+        cases.len(),
+        51,
+        "must construct exactly 51 valid reference assemblies"
+    );
     cases
 }
 
@@ -964,8 +1343,14 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
             ("D04_clash_collar_penetrating_base", 6.0, 0.0, 2.0),
         ];
         for (id, dx, dy, dz) in pp_overlaps {
-            let a = printed(ops::box_solid(24.0, 24.0, 10.0, "part_a").unwrap(), "part_a");
-            let b_raw = printed(ops::box_solid(24.0, 24.0, 10.0, "part_b").unwrap(), "part_b");
+            let a = printed(
+                ops::box_solid(24.0, 24.0, 10.0, "part_a").unwrap(),
+                "part_a",
+            );
+            let b_raw = printed(
+                ops::box_solid(24.0, 24.0, 10.0, "part_b").unwrap(),
+                "part_b",
+            );
             let b = ops::translate(&b_raw, dx, dy, dz);
             let mesh = ops::combine_solids(id, &[a, b], 0.08);
             cases.push(MarbCase {
@@ -998,14 +1383,24 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D06: Screw shank piercing solid unbored plate (with bore offset so it clashes)
         {
-            let plate = build_plate_with_bores("plate", 40.0, 26.0, 8.0, &[("hole", [-12.0, 0.0], 4.5, None)]);
+            let plate = build_plate_with_bores(
+                "plate",
+                40.0,
+                26.0,
+                8.0,
+                &[("hole", [-12.0, 0.0], 4.5, None)],
+            );
             let screw = hw_solid("din912/m4x12", "bolt", Vec3::new(10.0, 0.0, 8.0), Vec3::Z);
             let mesh = ops::combine_solids("D06_clash_screw_in_solid_wall", &[plate, screw], 0.08);
             cases.push(MarbCase {
                 id: "D06_clash_screw_in_solid_wall".into(),
                 family: "defect_clash",
                 expected: ExpectedOutcome::Defect(DefectClass::Clash),
-                doc: declarative_doc("D06_clash_screw_in_solid_wall", vec![("bolt", "din912/m4x12", 1)], vec![]),
+                doc: declarative_doc(
+                    "D06_clash_screw_in_solid_wall",
+                    vec![("bolt", "din912/m4x12", 1)],
+                    vec![],
+                ),
                 mesh,
                 params: BTreeMap::new(),
                 cal: cal.clone(),
@@ -1014,14 +1409,24 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D07: Bearing shifted laterally into flange solid wall
         {
-            let plate = build_plate_with_bores("flange", 54.0, 44.0, 8.0, &[("seat", [0.0, 0.0], 22.22, None)]);
+            let plate = build_plate_with_bores(
+                "flange",
+                54.0,
+                44.0,
+                8.0,
+                &[("seat", [0.0, 0.0], 22.22, None)],
+            );
             let bearing = hw_solid("skf/608-2rs", "bearing", Vec3::new(6.0, 0.0, 8.0), Vec3::Z);
             let mesh = ops::combine_solids("D07_clash_offset_bearing", &[plate, bearing], 0.08);
             cases.push(MarbCase {
                 id: "D07_clash_offset_bearing".into(),
                 family: "defect_clash",
                 expected: ExpectedOutcome::Defect(DefectClass::Clash),
-                doc: declarative_doc("D07_clash_offset_bearing", vec![("bearing", "skf/608-2rs", 1)], vec![]),
+                doc: declarative_doc(
+                    "D07_clash_offset_bearing",
+                    vec![("bearing", "skf/608-2rs", 1)],
+                    vec![],
+                ),
                 mesh,
                 params: BTreeMap::new(),
                 cal: cal.clone(),
@@ -1030,14 +1435,29 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D08: Dowel pin shifted into solid block wall
         {
-            let jig = build_plate_with_bores("jig", 44.0, 26.0, 10.0, &[("pin_hole", [-12.0, 0.0], DOWEL_BORE_D, None)]);
-            let pin = hw_solid("din6325/d3x16-steel", "pin", Vec3::new(10.0, 0.0, 5.0), Vec3::Z);
+            let jig = build_plate_with_bores(
+                "jig",
+                44.0,
+                26.0,
+                10.0,
+                &[("pin_hole", [-12.0, 0.0], DOWEL_BORE_D, None)],
+            );
+            let pin = hw_solid(
+                "din6325/d3x16-steel",
+                "pin",
+                Vec3::new(10.0, 0.0, 5.0),
+                Vec3::Z,
+            );
             let mesh = ops::combine_solids("D08_clash_offset_dowel_pin", &[jig, pin], 0.08);
             cases.push(MarbCase {
                 id: "D08_clash_offset_dowel_pin".into(),
                 family: "defect_clash",
                 expected: ExpectedOutcome::Defect(DefectClass::Clash),
-                doc: declarative_doc("D08_clash_offset_dowel_pin", vec![("pin", "din6325/d3x16-steel", 1)], vec![]),
+                doc: declarative_doc(
+                    "D08_clash_offset_dowel_pin",
+                    vec![("pin", "din6325/d3x16-steel", 1)],
+                    vec![],
+                ),
                 mesh,
                 params: BTreeMap::new(),
                 cal: cal.clone(),
@@ -1052,7 +1472,10 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
                 36.0,
                 24.0,
                 8.0,
-                &[("b0", [-2.2, 0.0], 4.5, None), ("b1", [2.2, 0.0], 4.5, None)],
+                &[
+                    ("b0", [-2.2, 0.0], 4.5, None),
+                    ("b1", [2.2, 0.0], 4.5, None),
+                ],
             );
             let s0 = hw_solid("din912/m4x12", "s0", Vec3::new(-2.2, 0.0, 8.0), Vec3::Z);
             let s1 = hw_solid("din912/m4x12", "s1", Vec3::new(2.2, 0.0, 8.0), Vec3::Z);
@@ -1061,17 +1484,28 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
                 id: "D09_clash_bolt_heads".into(),
                 family: "defect_clash",
                 expected: ExpectedOutcome::Defect(DefectClass::Clash),
-                doc: declarative_doc("D09_clash_bolt_heads", vec![("bolts", "din912/m4x12", 2)], vec![]),
+                doc: declarative_doc(
+                    "D09_clash_bolt_heads",
+                    vec![("bolts", "din912/m4x12", 2)],
+                    vec![],
+                ),
                 mesh,
                 params: BTreeMap::new(),
                 cal: cal.clone(),
             });
 
             // D10: Two overlapping 608-2RS bearings colliding laterally & axially
-            let plate = build_plate_with_bores("plate", 46.0, 46.0, 10.0, &[("seat", [0.0, 0.0], 22.22, None)]);
+            let plate = build_plate_with_bores(
+                "plate",
+                46.0,
+                46.0,
+                10.0,
+                &[("seat", [0.0, 0.0], 22.22, None)],
+            );
             let b0 = hw_solid("skf/608-2rs", "b0", Vec3::new(0.0, 0.0, 10.0), Vec3::Z);
             let b1 = hw_solid("skf/608-2rs", "b1", Vec3::new(3.0, 0.0, 7.0), Vec3::Z);
-            let mesh = ops::combine_solids("D10_clash_overlapping_bearings", &[plate, b0, b1], 0.08);
+            let mesh =
+                ops::combine_solids("D10_clash_overlapping_bearings", &[plate, b0, b1], 0.08);
             cases.push(MarbCase {
                 id: "D10_clash_overlapping_bearings".into(),
                 family: "defect_clash",
@@ -1083,7 +1517,13 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
             });
 
             // D11: Two overlapping N52 8×3 magnets colliding radially
-            let base = build_plate_with_bores("base", 36.0, 26.0, 6.0, &[("m0", [0.0, 0.0], 8.24, Some(3.2))]);
+            let base = build_plate_with_bores(
+                "base",
+                36.0,
+                26.0,
+                6.0,
+                &[("m0", [0.0, 0.0], 8.24, Some(3.2))],
+            );
             let m0 = hw_solid("magnet/n52-8x3", "m0", Vec3::new(0.0, 0.0, 6.0), Vec3::Z);
             let m1 = hw_solid("magnet/n52-8x3", "m1", Vec3::new(3.0, 0.0, 6.0), Vec3::Z);
             let mesh = ops::combine_solids("D11_clash_overlapping_magnets", &[base, m0, m1], 0.08);
@@ -1104,8 +1544,14 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
             hpin.axis = Vec3::Y;
             blk = ops::add_bore(&blk, hpin).unwrap();
             let screw = hw_solid("din912/m5x16", "screw", Vec3::new(0.0, 0.0, 16.0), Vec3::Z);
-            let pin = hw_solid("din6325/d3x16-steel", "pin", Vec3::new(0.0, 0.0, 8.0), Vec3::Y);
-            let mesh = ops::combine_solids("D12_clash_crossing_bolt_and_pin", &[blk, screw, pin], 0.08);
+            let pin = hw_solid(
+                "din6325/d3x16-steel",
+                "pin",
+                Vec3::new(0.0, 0.0, 8.0),
+                Vec3::Y,
+            );
+            let mesh =
+                ops::combine_solids("D12_clash_crossing_bolt_and_pin", &[blk, screw, pin], 0.08);
             cases.push(MarbCase {
                 id: "D12_clash_crossing_bolt_and_pin".into(),
                 family: "defect_clash",
@@ -1125,17 +1571,26 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         // D13..D15: Tight vertical bores (608-2RS, Ruthex M3 insert, N52 8×3 magnet)
         let tight_vert = [
             ("D13_fit_tight_vert_608", "skf/608-2rs", 44.0, 8.0, 22.05),
-            ("D14_fit_tight_vert_ruthex_m3", "ruthex/rx-m3x5.7", 24.0, 8.0, 3.80),
-            ("D15_fit_tight_vert_magnet_8x3", "magnet/n52-8x3", 28.0, 6.0, 8.02),
+            (
+                "D14_fit_tight_vert_ruthex_m3",
+                "ruthex/rx-m3x5.7",
+                24.0,
+                8.0,
+                3.80,
+            ),
+            (
+                "D15_fit_tight_vert_magnet_8x3",
+                "magnet/n52-8x3",
+                28.0,
+                6.0,
+                8.02,
+            ),
         ];
         for (id, sku, w, h, bore_d) in tight_vert {
-            let plate = build_plate_with_bores("plate", w, w, h, &[("seat", [0.0, 0.0], bore_d, None)]);
+            let plate =
+                build_plate_with_bores("plate", w, w, h, &[("seat", [0.0, 0.0], bore_d, None)]);
             let mesh = ops::combine_solids(id, &[plate], 0.08);
-            let doc = declarative_doc(
-                id,
-                vec![("hw", sku, 1)],
-                vec!["must fit(hw in plate.seat)"],
-            );
+            let doc = declarative_doc(id, vec![("hw", sku, 1)], vec!["must fit(hw in plate.seat)"]);
             cases.push(MarbCase {
                 id: id.into(),
                 family: "defect_fit",
@@ -1150,17 +1605,26 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         // D16..D18: Loose vertical bores (623-2RS, DIN 912 M4 screw, Ruthex M4 insert)
         let loose_vert = [
             ("D16_fit_loose_vert_623", "skf/623-2rs", 32.0, 8.0, 10.65),
-            ("D17_fit_loose_vert_m4_screw", "din912/m4x12", 28.0, 8.0, 5.20),
-            ("D18_fit_loose_vert_ruthex_m4", "ruthex/rx-m4x8.1", 30.0, 10.0, 6.25),
+            (
+                "D17_fit_loose_vert_m4_screw",
+                "din912/m4x12",
+                28.0,
+                8.0,
+                5.20,
+            ),
+            (
+                "D18_fit_loose_vert_ruthex_m4",
+                "ruthex/rx-m4x8.1",
+                30.0,
+                10.0,
+                6.25,
+            ),
         ];
         for (id, sku, w, h, bore_d) in loose_vert {
-            let plate = build_plate_with_bores("plate", w, w, h, &[("seat", [0.0, 0.0], bore_d, None)]);
+            let plate =
+                build_plate_with_bores("plate", w, w, h, &[("seat", [0.0, 0.0], bore_d, None)]);
             let mesh = ops::combine_solids(id, &[plate], 0.08);
-            let doc = declarative_doc(
-                id,
-                vec![("hw", sku, 1)],
-                vec!["must fit(hw in plate.seat)"],
-            );
+            let doc = declarative_doc(id, vec![("hw", sku, 1)], vec!["must fit(hw in plate.seat)"]);
             cases.push(MarbCase {
                 id: id.into(),
                 family: "defect_fit",
@@ -1191,7 +1655,8 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D20: Tight horizontal 623-2RS bearing block
         {
-            let h = build_horizontal_bearing_housing("housing", 34.0, 10.0, 18.0, 10.06, 9.0, 0.0, 0.0);
+            let h =
+                build_horizontal_bearing_housing("housing", 34.0, 10.0, 18.0, 10.06, 9.0, 0.0, 0.0);
             let mesh = ops::combine_solids("D20_fit_tight_horiz_623", &[h], 0.08);
             let doc = declarative_doc(
                 "D20_fit_tight_horiz_623",
@@ -1228,7 +1693,13 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D22: 1-to-1 Bore Metrology defect (2 bearings required, only 1 unique bore cut!)
         {
-            let plate = build_plate_with_bores("plate", 60.0, 44.0, 8.0, &[("seat", [0.0, 0.0], 22.22, None)]);
+            let plate = build_plate_with_bores(
+                "plate",
+                60.0,
+                44.0,
+                8.0,
+                &[("seat", [0.0, 0.0], 22.22, None)],
+            );
             let mesh = ops::combine_solids("D22_fit_duplicate_bore_claim", &[plate], 0.08);
             let doc = declarative_doc(
                 "D22_fit_duplicate_bore_claim",
@@ -1277,7 +1748,8 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D24: Declarative horizontal 623-2RS block with vertical-only calibration
         {
-            let h = build_horizontal_bearing_housing("housing", 36.0, 10.0, 18.0, 10.22, 9.0, 0.0, 0.0);
+            let h =
+                build_horizontal_bearing_housing("housing", 36.0, 10.0, 18.0, 10.22, 9.0, 0.0, 0.0);
             let mesh = ops::combine_solids("D24_cal_horiz_missing_623", &[h], 0.08);
             let doc = declarative_doc(
                 "D24_cal_horiz_missing_623",
@@ -1352,7 +1824,13 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D28: Declarative vertical flange plate with horizontal-only calibration
         {
-            let plate = build_plate_with_bores("flange", 44.0, 44.0, 8.0, &[("seat", [0.0, 0.0], 22.22, None)]);
+            let plate = build_plate_with_bores(
+                "flange",
+                44.0,
+                44.0,
+                8.0,
+                &[("seat", [0.0, 0.0], 22.22, None)],
+            );
             let mesh = ops::combine_solids("D28_cal_vert_missing_flange", &[plate], 0.08);
             let doc = declarative_doc(
                 "D28_cal_vert_missing_flange",
@@ -1374,9 +1852,19 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         {
             let mut no_date_cal = cal.clone();
             no_date_cal.calibrated_date.clear();
-            let plate = build_plate_with_bores("plate", 36.0, 36.0, 8.0, &[("seat", [0.0, 0.0], 10.22, None)]);
+            let plate = build_plate_with_bores(
+                "plate",
+                36.0,
+                36.0,
+                8.0,
+                &[("seat", [0.0, 0.0], 10.22, None)],
+            );
             let mesh = ops::combine_solids("D29_cal_missing_date", &[plate], 0.08);
-            let doc = declarative_doc("D29_cal_missing_date", vec![("b", "skf/623-2rs", 1)], vec![]);
+            let doc = declarative_doc(
+                "D29_cal_missing_date",
+                vec![("b", "skf/623-2rs", 1)],
+                vec![],
+            );
             cases.push(MarbCase {
                 id: "D29_cal_missing_date".into(),
                 family: "defect_cal",
@@ -1393,9 +1881,19 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
             let mut stale_cal = cal.clone();
             stale_cal.calibrated_date = "2025-02-01".into();
             stale_cal.vertical_bore = Some(BoreCalibration::new(0.12, 0.02));
-            let plate = build_plate_with_bores("plate", 36.0, 36.0, 8.0, &[("seat", [0.0, 0.0], 10.22, None)]);
+            let plate = build_plate_with_bores(
+                "plate",
+                36.0,
+                36.0,
+                8.0,
+                &[("seat", [0.0, 0.0], 10.22, None)],
+            );
             let mesh = ops::combine_solids("D30_cal_stale_coupon", &[plate], 0.08);
-            let doc = declarative_doc("D30_cal_stale_coupon", vec![("b", "skf/623-2rs", 1)], vec![]);
+            let doc = declarative_doc(
+                "D30_cal_stale_coupon",
+                vec![("b", "skf/623-2rs", 1)],
+                vec![],
+            );
             cases.push(MarbCase {
                 id: "D30_cal_stale_coupon".into(),
                 family: "defect_cal",
@@ -1421,7 +1919,13 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         for (id, sku, bore_d, roof_z) in tool_block_specs {
             // Bored lower deck (`z in [0, 8]`) + fixed gantry arch whose roof sits at `roof_z`
             // (clears the screw head with 0 clash, but obstructs the 30 mm Allen-key tool cylinder!).
-            let base = build_plate_with_bores("base", 40.0, 24.0, 8.0, &[("mount", [0.0, 0.0], bore_d, None)]);
+            let base = build_plate_with_bores(
+                "base",
+                40.0,
+                24.0,
+                8.0,
+                &[("mount", [0.0, 0.0], bore_d, None)],
+            );
             let arch_raw = build_bridge_arch("gantry_frame", 16.0, 5.0, roof_z - 8.0, 4.0, 24.0);
             let gantry = ops::translate(&arch_raw, 0.0, 0.0, 8.1);
             let screw = hw_solid(sku, "bolt", Vec3::new(0.0, 0.0, 8.0), Vec3::Z);
@@ -1440,20 +1944,33 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D34: Trapped horizontal 608-2RS bearing blocked on BOTH -Y and +Y sides (ZERO clash!)
         {
-            let housing = build_horizontal_bearing_housing("housing", 44.0, 12.0, 32.0, 22.22, 16.0, 0.0, 0.0);
+            let housing = build_horizontal_bearing_housing(
+                "housing", 44.0, 12.0, 32.0, 22.22, 16.0, 0.0, 0.0,
+            );
             let wall_front = ops::translate(
-                &printed(ops::box_solid(44.0, 4.0, 32.0, "end_wall_front").unwrap(), "end_wall_front"),
+                &printed(
+                    ops::box_solid(44.0, 4.0, 32.0, "end_wall_front").unwrap(),
+                    "end_wall_front",
+                ),
                 0.0,
                 -14.0,
                 0.0,
             );
             let wall_back = ops::translate(
-                &printed(ops::box_solid(44.0, 4.0, 32.0, "end_wall_back").unwrap(), "end_wall_back"),
+                &printed(
+                    ops::box_solid(44.0, 4.0, 32.0, "end_wall_back").unwrap(),
+                    "end_wall_back",
+                ),
                 0.0,
                 14.0,
                 0.0,
             );
-            let bearing = hw_solid("skf/608-2rs", "bearing", Vec3::new(0.0, -3.5, 16.0), Vec3::new(0.0, -1.0, 0.0));
+            let bearing = hw_solid(
+                "skf/608-2rs",
+                "bearing",
+                Vec3::new(0.0, -3.5, 16.0),
+                Vec3::new(0.0, -1.0, 0.0),
+            );
             let mesh = ops::combine_solids(
                 "D34_retain_trapped_bearing_both_sides",
                 &[housing, wall_front, wall_back, bearing],
@@ -1477,15 +1994,22 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D35: Blocked straight-line insertion for Ruthex M3 heat-set insert under fixed gantry roof
         {
-            let base = build_plate_with_bores("base", 40.0, 24.0, 8.0, &[("ins", [0.0, 0.0], 4.14, None)]);
+            let base =
+                build_plate_with_bores("base", 40.0, 24.0, 8.0, &[("ins", [0.0, 0.0], 4.14, None)]);
             let gantry = ops::translate(
                 &build_bridge_arch("gantry_frame", 14.0, 5.0, 8.0, 4.0, 24.0),
                 0.0,
                 0.0,
                 8.1,
             );
-            let insert = hw_solid("ruthex/rx-m3x5.7", "insert_m3", Vec3::new(0.0, 0.0, 8.0), Vec3::Z);
-            let mesh = ops::combine_solids("D35_retain_blocked_insert", &[base, gantry, insert], 0.08);
+            let insert = hw_solid(
+                "ruthex/rx-m3x5.7",
+                "insert_m3",
+                Vec3::new(0.0, 0.0, 8.0),
+                Vec3::Z,
+            );
+            let mesh =
+                ops::combine_solids("D35_retain_blocked_insert", &[base, gantry, insert], 0.08);
             let doc = declarative_doc(
                 "D35_retain_blocked_insert",
                 vec![("insert", "ruthex/rx-m3x5.7", 1)],
@@ -1504,14 +2028,25 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D36: Blocked straight-line insertion for N52 8×3 magnet under fixed gantry roof
         {
-            let base = build_plate_with_bores("base", 40.0, 24.0, 8.0, &[("mag", [0.0, 0.0], 8.24, Some(3.2))]);
+            let base = build_plate_with_bores(
+                "base",
+                40.0,
+                24.0,
+                8.0,
+                &[("mag", [0.0, 0.0], 8.24, Some(3.2))],
+            );
             let gantry = ops::translate(
                 &build_bridge_arch("gantry_frame", 14.0, 5.0, 8.0, 4.0, 24.0),
                 0.0,
                 0.0,
                 8.1,
             );
-            let mag = hw_solid("magnet/n52-8x3", "mag_8x3", Vec3::new(0.0, 0.0, 8.0), Vec3::Z);
+            let mag = hw_solid(
+                "magnet/n52-8x3",
+                "mag_8x3",
+                Vec3::new(0.0, 0.0, 8.0),
+                Vec3::Z,
+            );
             let mesh = ops::combine_solids("D36_retain_blocked_magnet", &[base, gantry, mag], 0.08);
             let doc = declarative_doc(
                 "D36_retain_blocked_magnet",
@@ -1531,8 +2066,19 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D37: Floating loose M4 screw 14 mm away from printed plate
         {
-            let plate = build_plate_with_bores("plate", 30.0, 24.0, 8.0, &[("mount", [0.0, 0.0], 4.5, None)]);
-            let loose_bolt = hw_solid("din912/m4x12", "loose_bolt", Vec3::new(35.0, 0.0, 16.0), Vec3::Z);
+            let plate = build_plate_with_bores(
+                "plate",
+                30.0,
+                24.0,
+                8.0,
+                &[("mount", [0.0, 0.0], 4.5, None)],
+            );
+            let loose_bolt = hw_solid(
+                "din912/m4x12",
+                "loose_bolt",
+                Vec3::new(35.0, 0.0, 16.0),
+                Vec3::Z,
+            );
             let mesh = ops::combine_solids("D37_retain_floating_screw", &[plate, loose_bolt], 0.08);
             let doc = declarative_doc(
                 "D37_retain_floating_screw",
@@ -1552,8 +2098,19 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D38: Floating loose N52 6×3 magnet suspended 12 mm above printed base
         {
-            let plate = build_plate_with_bores("plate", 28.0, 22.0, 6.0, &[("pocket", [0.0, 0.0], 6.24, Some(3.2))]);
-            let loose_mag = hw_solid("magnet/n52-6x3", "loose_mag", Vec3::new(0.0, 0.0, 24.0), Vec3::Z);
+            let plate = build_plate_with_bores(
+                "plate",
+                28.0,
+                22.0,
+                6.0,
+                &[("pocket", [0.0, 0.0], 6.24, Some(3.2))],
+            );
+            let loose_mag = hw_solid(
+                "magnet/n52-6x3",
+                "loose_mag",
+                Vec3::new(0.0, 0.0, 24.0),
+                Vec3::Z,
+            );
             let mesh = ops::combine_solids("D38_retain_floating_magnet", &[plate, loose_mag], 0.08);
             let doc = declarative_doc(
                 "D38_retain_floating_magnet",
@@ -1681,7 +2238,10 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
     {
         // D45: Open triangle shell (dropped triangle -> open edges, even with watertight flag lying!)
         {
-            let b = printed(ops::box_solid(28.0, 24.0, 10.0, "broken_box").unwrap(), "broken_box");
+            let b = printed(
+                ops::box_solid(28.0, 24.0, 10.0, "broken_box").unwrap(),
+                "broken_box",
+            );
             let mut mesh = ops::combine_solids("D45_solid_open_shell", &[b], 0.08);
             mesh.indices.truncate(mesh.indices.len() - 3);
             cases.push(MarbCase {
@@ -1697,7 +2257,10 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D46: Non-manifold duplicated triangle face
         {
-            let b = printed(ops::box_solid(28.0, 24.0, 10.0, "nm_box").unwrap(), "nm_box");
+            let b = printed(
+                ops::box_solid(28.0, 24.0, 10.0, "nm_box").unwrap(),
+                "nm_box",
+            );
             let mut mesh = ops::combine_solids("D46_solid_non_manifold", &[b], 0.08);
             let dup = [mesh.indices[0], mesh.indices[1], mesh.indices[2]];
             mesh.indices.extend_from_slice(&dup);
@@ -1758,14 +2321,18 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
 
         // D49: Disconnected floating unprinted lump merged into a single printed part at z = 12 mm!
         {
-            let base = printed(ops::box_solid(30.0, 26.0, 6.0, "part_with_island").unwrap(), "part_with_island");
+            let base = printed(
+                ops::box_solid(30.0, 26.0, 6.0, "part_with_island").unwrap(),
+                "part_with_island",
+            );
             let lump = ops::translate(
                 &printed(ops::box_solid(8.0, 8.0, 4.0, "lump").unwrap(), "lump"),
                 0.0,
                 0.0,
                 12.0,
             );
-            let mut mesh = ops::combine_solids("D49_overhang_floating_island_lump", &[base, lump], 0.08);
+            let mut mesh =
+                ops::combine_solids("D49_overhang_floating_island_lump", &[base, lump], 0.08);
             // Collapse both shells into one printed part_id = 0 to model an accidental floating island
             let target_pid = mesh.parts[0].part_id;
             for v in &mut mesh.vertices {
@@ -1791,7 +2358,8 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         // D50: Excessive 34 mm unsupported horizontal bridge span (> 25 mm limit!)
         {
             let long_bridge = build_bridge_arch("long_bridge", 34.0, 5.0, 10.0, 3.0, 18.0);
-            let mesh = ops::combine_solids("D50_overhang_excessive_bridge_34mm", &[long_bridge], 0.08);
+            let mesh =
+                ops::combine_solids("D50_overhang_excessive_bridge_34mm", &[long_bridge], 0.08);
             cases.push(MarbCase {
                 id: "D50_overhang_excessive_bridge_34mm".into(),
                 family: "defect_solid_overhang",
@@ -1804,7 +2372,11 @@ fn build_50_perturbed_assemblies() -> Vec<MarbCase> {
         }
     }
 
-    assert_eq!(cases.len(), 50, "must construct exactly 50 perturbed assemblies");
+    assert_eq!(
+        cases.len(),
+        50,
+        "must construct exactly 50 perturbed assemblies"
+    );
     cases
 }
 
@@ -1817,7 +2389,11 @@ fn marb_101_case_mechanical_assembly_ci_oracle() {
     let mut all_cases = build_51_valid_assemblies();
     let perturbed = build_50_perturbed_assemblies();
     all_cases.extend(perturbed);
-    assert_eq!(all_cases.len(), 101, "MARB oracle must evaluate exactly 101 assemblies");
+    assert_eq!(
+        all_cases.len(),
+        101,
+        "MARB oracle must evaluate exactly 101 assemblies"
+    );
 
     // Confusion matrix (Positive = Defective assembly rejected by `parts-proof`)
     let mut tp = 0usize; // Defective assembly correctly rejected (`!passed`)
@@ -1852,7 +2428,12 @@ fn marb_101_case_mechanical_assembly_ci_oracle() {
                         .filter(|c| c.severity == Severity::Fail)
                         .map(|c| format!("{} ({}): {}", c.code.as_str(), c.title, c.detail))
                         .collect();
-                    fp_details.push(format!("{} [{}]: {}", case.id, case.family, fails.join(" | ")));
+                    fp_details.push(format!(
+                        "{} [{}]: {}",
+                        case.id,
+                        case.family,
+                        fails.join(" | ")
+                    ));
                 }
             }
             ExpectedOutcome::Defect(cls) => {
@@ -1896,13 +2477,13 @@ fn marb_101_case_mechanical_assembly_ci_oracle() {
     };
 
     println!("\n================ MARB 101-Case Mechanical Assembly Oracle ================");
-    println!("Total cases : {} (51 valid reference + 50 perturbed defective)", all_cases.len());
+    println!(
+        "Total cases : {} (51 valid reference + 50 perturbed defective)",
+        all_cases.len()
+    );
     println!("TP = {tp:>2}  |  FP = {fp:>2}");
     println!("FN = {fn_count:>2}  |  TN = {tn:>2}");
-    println!(
-        "Precision   : {:.2}%  (gate >= 95.00%)",
-        precision * 100.0
-    );
+    println!("Precision   : {:.2}%  (gate >= 95.00%)", precision * 100.0);
     println!(
         "Recall      : {:.2}%  (gate >= 95.00%, FN must be 0)",
         recall * 100.0

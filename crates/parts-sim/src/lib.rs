@@ -25,19 +25,19 @@ pub use cfd_thermal::{
     solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd, solve_lbm_duct_cfd_on_mesh,
 };
 pub use dynamics_v2::{
-    ActuatorKind, BoreRattleReport, CANTILEVER_BETA_L, CantileverModalSpec, DropOrientation,
-    DropOrientationResult, DropSurface, DropTestReport, DropTestSpec, DrivetrainReport,
-    DrivetrainSpec, ElasticReboundReport, GearMeshReport, HelmholtzReport, HelmholtzSpec,
+    ActuatorKind, BoreRattleReport, CANTILEVER_BETA_L, CantileverModalSpec, DrivetrainReport,
+    DrivetrainSpec, DropOrientation, DropOrientationResult, DropSurface, DropTestReport,
+    DropTestSpec, ElasticReboundReport, GearMeshReport, HelmholtzReport, HelmholtzSpec,
     KlipperShaper, LeadscrewReport, ModalVibrationReport, PsdVibrationReport, PsdVibrationSpec,
-    analyze_bore_rattle, analyze_bore_rattle_with_length, analyze_drivetrain,
-    analyze_helmholtz_cavity, analyze_involute_gear_mesh, analyze_leadscrew,
-    analyze_psd_vibration, analytical_cantilever_modes_hz, simulate_drop_test,
-    simulate_elastic_rebound_energy_check, solve_cantilever_modal, solve_mesh_modal_vibration,
+    analytical_cantilever_modes_hz, analyze_bore_rattle, analyze_bore_rattle_with_length,
+    analyze_drivetrain, analyze_helmholtz_cavity, analyze_involute_gear_mesh, analyze_leadscrew,
+    analyze_psd_vibration, simulate_drop_test, simulate_elastic_rebound_energy_check,
+    solve_cantilever_modal, solve_mesh_modal_vibration,
 };
 pub use fea::{
-    FeaConfig, FeaResult, FilamentKind, FilamentProps, PrintOrientation,
-    WorldEngineeringConstants, compare_orientations_fea, export_calculix_hollow_inp,
-    export_calculix_inp, export_calculix_uniaxial_inp, h8_element_stiffness, is_stiffness_spd,
+    FeaConfig, FeaResult, FilamentKind, FilamentProps, PrintOrientation, WorldEngineeringConstants,
+    compare_orientations_fea, export_calculix_hollow_inp, export_calculix_inp,
+    export_calculix_uniaxial_inp, h8_element_stiffness, is_stiffness_spd,
     orthotropic_stiffness_matrix, solve_h8_box_cantilever, solve_h8_box_uniaxial,
     solve_h8_hollow_box_cantilever, solve_h8_mesh_fea, world_engineering_constants,
 };
@@ -56,12 +56,12 @@ pub use milling_physics::{
 pub use nonlinear::{
     BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, HertzContactReport, HertzContactSpec,
     HertzGeometry, HyperelasticModel, HyperelasticStretchReport, HyperelasticStretchStep,
-    HyperelasticTensorState, J2CyclePoint, J2CycleReport, J2State, J2StepResult,
-    LivingHingeReport, LivingHingeSpec, MetricFastenerSize, NonlinearSnapReport, NonlinearSnapSpec,
-    PlasticMaterial, RiksCurvePoint, closed_form_uniaxial_cauchy, evaluate_hyperelastic_state,
-    j2_radial_return_3d, solve_bolted_flange_contact, solve_column_buckling,
-    solve_column_buckling_loaded, solve_hertzian_contact, solve_hyperelastic_stretch,
-    solve_j2_elastoplastic_cycle, solve_nonlinear_snap_fit, solve_tpu_living_hinge,
+    HyperelasticTensorState, J2CyclePoint, J2CycleReport, J2State, J2StepResult, LivingHingeReport,
+    LivingHingeSpec, MetricFastenerSize, NonlinearSnapReport, NonlinearSnapSpec, PlasticMaterial,
+    RiksCurvePoint, closed_form_uniaxial_cauchy, evaluate_hyperelastic_state, j2_radial_return_3d,
+    solve_bolted_flange_contact, solve_column_buckling, solve_column_buckling_loaded,
+    solve_hertzian_contact, solve_hyperelastic_stretch, solve_j2_elastoplastic_cycle,
+    solve_nonlinear_snap_fit, solve_tpu_living_hinge,
 };
 pub use solve::{
     ConstraintMargin, DesignEvaluation, ParamBound, ParetoPoint, SolveConfig, SolveIteration,
@@ -83,8 +83,8 @@ pub use topo_opt::{
     optimize_part_for_doc,
 };
 pub use xpbd::{
-    TryItAssertion, TryItSuiteReport, XPBD_DT, XPBD_DT_HZ, XPBD_SUBSTEPS, XpbdBody,
-    XpbdConstraint, XpbdFrame, XpbdWorld, run_try_it_suite,
+    TryItAssertion, TryItSuiteReport, XPBD_DT, XPBD_DT_HZ, XPBD_SUBSTEPS, XpbdBody, XpbdConstraint,
+    XpbdFrame, XpbdWorld, run_try_it_suite,
 };
 
 use parts_geom::{PartKind, SceneMesh, measure_part_min_wall};
@@ -322,7 +322,9 @@ fn simulate_cable_clip(
     } else if ang > 118.0 {
         (
             true,
-            format!("Latch swung past {ang:.1}° — rear heel collides with clamp hinge boss (max 118°)."),
+            format!(
+                "Latch swung past {ang:.1}° — rear heel collides with clamp hinge boss (max 118°)."
+            ),
         )
     } else {
         (
@@ -491,8 +493,7 @@ fn simulate_servo_bracket(
     let i_web = (ligament_w * eff_h.powi(3)) / 12.0;
     let sigma_bend = 1.35 * (0.5 * load_n * span_mm * 0.5) / z_web.max(1.0);
     let tau_shear = load_n / (2.0 * ligament_w * eff_h).max(1.0);
-    let peak_stress_mpa =
-        ((sigma_bore + sigma_bend).powi(2) + 3.0 * tau_shear * tau_shear).sqrt();
+    let peak_stress_mpa = ((sigma_bore + sigma_bend).powi(2) + 3.0 * tau_shear * tau_shear).sqrt();
     let deflection_mm =
         (load_n * (span_mm * 0.5).powi(3)) / (12.0 * AL6061_MODULUS_MPA * i_web.max(1.0));
 
@@ -562,7 +563,9 @@ fn simulate_actuator_pod(
         deflection_mm: defl_tab,
         critical_face: critical_face.clone(),
         swept_collision: false,
-        swept_note: "Forced-air PA12-CF pod housing + 6061-T6 heatsink + N52 magnetic quick-access lid".into(),
+        swept_note:
+            "Forced-air PA12-CF pod housing + 6061-T6 heatsink + N52 magnetic quick-access lid"
+                .into(),
         summary: format!(
             "PA12-CF actuator pod mounting check ({load_n:.0} N radial + {torque_nm:.2} N·m torque): peak {peak_stress_mpa:.2} MPa on {critical_face} (XY SF {sf_xy:.2}×, Z-layer SF {sf_z:.2}×, δ {defl_tab:.4} mm)."
         ),
@@ -593,10 +596,12 @@ fn simulate_declarative(
             critical_face = Some(face);
         }
     }
-    let param_wall = params
-        .get("wall")
-        .copied()
-        .or_else(|| doc.params.iter().find(|p| p.name == "wall").map(|p| p.value));
+    let param_wall = params.get("wall").copied().or_else(|| {
+        doc.params
+            .iter()
+            .find(|p| p.name == "wall")
+            .map(|p| p.value)
+    });
 
     let t_eff = if bvh_wall.is_finite() {
         param_wall.map_or(bvh_wall, |pw| bvh_wall.min(pw))
@@ -775,7 +780,11 @@ mod tests {
         let eparams = edoc.current_params();
         let emesh = build_scene_for_doc(&edoc, &BTreeMap::new(), 0.0).unwrap();
         let erep = simulate(&edoc, &emesh, &eparams, &SimInputs::default());
-        assert!(erep.passed, "default enclosure should pass sim: {}", erep.summary);
+        assert!(
+            erep.passed,
+            "default enclosure should pass sim: {}",
+            erep.summary
+        );
         assert!(erep.safety_factor_z < erep.safety_factor_xy);
         assert!(erep.critical_face == "lid.top" || erep.critical_face == "body.boss[0]");
 
@@ -796,8 +805,16 @@ mod tests {
         )
         .unwrap();
         let thin_mesh = build_scene_for_doc(&thin_doc, &BTreeMap::new(), 0.0).unwrap();
-        let thin_rep = simulate(&thin_doc, &thin_mesh, &BTreeMap::new(), &SimInputs::default());
+        let thin_rep = simulate(
+            &thin_doc,
+            &thin_mesh,
+            &BTreeMap::new(),
+            &SimInputs::default(),
+        );
         assert!(thin_rep.safety_factor_z < thin_rep.safety_factor_xy);
-        assert!(!thin_rep.passed, "thin 1.2 mm cantilevered shell should fail 35 N load");
+        assert!(
+            !thin_rep.passed,
+            "thin 1.2 mm cantilevered shell should fail 35 N load"
+        );
     }
 }

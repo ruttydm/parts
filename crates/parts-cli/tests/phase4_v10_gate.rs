@@ -4,7 +4,7 @@ use parts_cli::ui;
 use parts_fab::{parse_and_verify_dxf, validate_urdf};
 use parts_geom::{check_part_interference, import_ap242_step};
 use parts_lang::ModelKind;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -185,22 +185,28 @@ fn p4_build_ap242_roundtrips_pure_rust_and_python_occt_oracle() {
     // Pure-Rust AP242 import verification
     let step_text = std::fs::read_to_string(&step_path).expect("read exported AP242 STEP");
     let ap_doc = import_ap242_step(&step_text).expect("import_ap242_step");
-    assert!(ap_doc
-        .schema
-        .contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING"));
+    assert!(
+        ap_doc
+            .schema
+            .contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING")
+    );
     assert_eq!(ap_doc.solid_count, 7);
     assert_eq!(ap_doc.open_shell_count, 1);
     assert!(ap_doc.nurbs_surfaces.len() >= 3);
     assert!(ap_doc.pmi.len() >= 8);
     assert!(ap_doc.colors.len() >= 6);
-    assert!(ap_doc
-        .nurbs_face_names
-        .iter()
-        .any(|n| n == "nurbs_shroud.skin"));
-    assert!(ap_doc
-        .analytic_face_names
-        .iter()
-        .any(|n| n == "cnc_base.bearing_bore"));
+    assert!(
+        ap_doc
+            .nurbs_face_names
+            .iter()
+            .any(|n| n == "nurbs_shroud.skin")
+    );
+    assert!(
+        ap_doc
+            .analytic_face_names
+            .iter()
+            .any(|n| n == "cnc_base.bearing_bore")
+    );
 
     // External Python STEP Oracle verification (`tests/oracles/step_occt_oracle.py`)
     let (bb_min, bb_max) = ap_doc.bbox_mm.expect("AP242 bbox");
@@ -417,34 +423,38 @@ fn p4_unfold_emits_valid_dxf_r12_and_exact_1to1_pdf_template() {
     // Also verify `parts build --format dxf` and `--format cut-pdf`
     let build_dxf = dir.join("build_flat.dxf");
     let build_pdf = dir.join("build_cut.pdf");
-    assert!(Command::new(parts_bin())
-        .current_dir(repo_root())
-        .args([
-            "build",
-            "servo-bracket",
-            "--format",
-            "dxf",
-            "-o",
-            build_dxf.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap()
-        .status
-        .success());
-    assert!(Command::new(parts_bin())
-        .current_dir(repo_root())
-        .args([
-            "build",
-            "servo-bracket",
-            "--format",
-            "cut-pdf",
-            "-o",
-            build_pdf.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    assert!(
+        Command::new(parts_bin())
+            .current_dir(repo_root())
+            .args([
+                "build",
+                "servo-bracket",
+                "--format",
+                "dxf",
+                "-o",
+                build_dxf.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        Command::new(parts_bin())
+            .current_dir(repo_root())
+            .args([
+                "build",
+                "servo-bracket",
+                "--format",
+                "cut-pdf",
+                "-o",
+                build_pdf.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert!(parse_and_verify_dxf(&std::fs::read_to_string(&build_dxf).unwrap()).is_ok());
     assert!(std::fs::read(&build_pdf).unwrap().starts_with(b"%PDF-1.4"));
 
@@ -659,12 +669,12 @@ fn p4_mcp_exposes_8_tools_and_skill_under_2000_tokens() {
         .collect();
     assert_eq!(responses.len(), 4);
 
-    // Check exact 16 tools
+    // Check exact 18 tools
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 18);
     for expected in [
         "parts_check",
         "parts_diff",

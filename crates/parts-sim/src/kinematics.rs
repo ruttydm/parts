@@ -85,7 +85,6 @@ pub fn check_joint_sweep(mesh: &SceneMesh, joint: &JointDef, steps: usize) -> Sw
         extract_pair_mesh(mesh, ground_inst.part_id, moving_inst.part_id);
     let ground_tris = collect_part_tris(mesh, ground_inst.part_id);
     let ground_bvh = MeshBvh::from_part(mesh, ground_inst.part_id);
-    let _ = ground_bvh.tri_count();
 
     let n_steps = steps.max(2);
     let samples = build_sweep_samples(joint.kind, n_steps);
@@ -593,8 +592,7 @@ pub fn check_tipping_stability(
         let b_coeff = weight_n * h_com;
 
         let m_ext_e = if let Some((p_ext, f_ext)) = external_load {
-            let d_ext_e =
-                (f64::from(p_ext.x) - a.0) * nin_x + (f64::from(p_ext.y) - a.1) * nin_y;
+            let d_ext_e = (f64::from(p_ext.x) - a.0) * nin_x + (f64::from(p_ext.y) - a.1) * nin_y;
             let h_ext = f64::from(p_ext.z) - z0;
             let f_out = f64::from(f_ext.x) * nout_x + f64::from(f_ext.y) * nout_y;
             (-f64::from(f_ext.z)) * d_ext_e - h_ext * f_out

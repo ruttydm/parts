@@ -63,7 +63,10 @@ fn tpms_stress_graded_gyroid_schwarzp_diamond_watertight_and_mass_saving() {
             "{kind:?}: Marching Tetrahedra mesh must have 0 open boundary edges"
         );
         assert!(report.is_manifold, "{kind:?}: TPMS mesh must be manifold");
-        assert!(mesh.watertight, "{kind:?}: SceneMesh must report watertight");
+        assert!(
+            mesh.watertight,
+            "{kind:?}: SceneMesh must report watertight"
+        );
         assert!(
             report.mass_saving_pct >= 35.0 && report.mass_saving_pct <= 85.0,
             "{kind:?}: expected mass saving in 35%..85%, got {:.1}% (solid_frac={:.3})",

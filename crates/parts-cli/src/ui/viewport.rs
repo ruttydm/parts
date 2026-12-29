@@ -1,0 +1,730 @@
+//! The View tab: the lit stage, its floating controls, and the parameter tray.
+
+use super::controls::{
+    Glyph, SliderLook, divider, glyph, hud, hud_button, list_row, menu, nudge, quiet_button,
+    sans_width, slider, soft_button, step_decimals,
+};
+use super::overlays::{caliper_pill, cam_stock_pill, face_sheet, mode_legend, pin_markers};
+use super::sidebar::Process;
+use super::words::{capitalised, plural, selected_face};
+use super::{Frame, LABEL, META, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL};
+use crate::multiphysics;
+use crate::state::AppState;
+use crate::theme::Palette;
+use parts_view::{RenderMode, SectionAxis, VIEWPORT_SLOT, ViewPreset};
+use rune::{
+    Cursor, Drag, El, Phase, PointerButton, PointerEvent, ScrollSpec, Tx, WheelEvent, col, el, row,
+    text,
+};
+
+pub(super) fn view_tab(s: &AppState, p: &Palette, frame: Frame) -> El {
+    col()
+        .key("tab_body_view")
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(
+            viewport_stage(s, p, frame, true)
+                .child(
+                    tool_stack()
+                        .child(tool_dock(s, p))
+                        .children(cam_stock_pill(s, p))
+                        .children(caliper_pill(s, p, frame.content_w() - 28.0)),
+                )
+                .child(camera_dock(p)),
+        )
+        .child(params_rail(s, p, frame))
+}
+
+/// The floating controls in the top left corner, one under the other, so none can cover the next
+/// however long its words get.
+pub(super) fn tool_stack() -> El {
+    col()
+        .key("viewport_tool_stack")
+        .pin(Some(14.0), Some(14.0), None, None)
+        .gap(8.0)
+        .items_start()
+        .hover_passes_below()
+        .wheel_passes_below()
+}
+
+pub(super) const LENS_BUTTON: &str = "btn_overlay";
+
+/// One analysis the model can be coloured by.
+pub(super) struct Lens {
+    pub(super) key: &'static str,
+    pub(super) label: &'static str,
+    /// What it shows, in words that need no manual.
+    about: &'static str,
+    pub(super) mode: RenderMode,
+    shortcut: Option<&'static str>,
+}
+
+/// The overlays that have something to say about this model. The one on screen is always among
+/// them, so it can be read and switched off.
+pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
+    let lens = |key, label, about, mode, shortcut| Lens {
+        key,
+        label,
+        about,
+        mode,
+        shortcut,
+    };
+    let heated = multiphysics::doc_has_thermal_source(&s.doc);
+    let printed = s.mesh.parts.iter().any(|part| {
+        matches!(
+            Process::of_part_in_doc(part, &s.doc),
+            Process::Print | Process::Tpms
+        )
+    });
+    let all = [
+        (
+            printed,
+            lens(
+                "mode_dfm",
+                "Overhang",
+                "Where a print needs support",
+                RenderMode::DfmOverhang,
+                Some("D"),
+            ),
+        ),
+        (
+            true,
+            lens(
+                "mode_fea",
+                "FEA",
+                "Stress under the working load",
+                RenderMode::FeaStress,
+                Some("F"),
+            ),
+        ),
+        (
+            heated,
+            lens(
+                "mode_thermal",
+                "Thermal",
+                "Temperature at full power",
+                RenderMode::Thermal,
+                None,
+            ),
+        ),
+        (
+            heated,
+            lens(
+                "mode_flow",
+                "Flow",
+                "Air speed along the surface",
+                RenderMode::FlowVelocity,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                "mode_modal",
+                "Modal",
+                "How it moves when it vibrates",
+                RenderMode::ModalMode,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                "mode_topo",
+                "Topo",
+                "Which material carries the load",
+                RenderMode::TopoDensity,
+                None,
+            ),
+        ),
+        (
+            s.has_cam_or_cnc(),
+            lens(
+                "mode_cam",
+                "CAM",
+                "Stock left as the mill cuts",
+                RenderMode::CamStock,
+                None,
+            ),
+        ),
+    ];
+    let current = s.render_mode();
+    all.into_iter()
+        .filter(|(relevant, lens)| *relevant || lens.mode == current)
+        .map(|(_, lens)| lens)
+        .collect()
+}
+
+/// Two groups: what the model is coloured by, and the tools to look into it.
+fn tool_dock(s: &AppState, p: &Palette) -> El {
+    let mode = s.render_mode();
+    let axis = s.section_axis();
+    let word = |label: &'static str, active: bool| {
+        text(label)
+            .font(META_STRONG)
+            .color(if active { p.text } else { p.text_muted })
+    };
+    let view = |key: &'static str, label: &'static str, target: RenderMode, help: &'static str| {
+        let active = mode == target;
+        hud_button(key, active, p)
+            .px(9.0)
+            .help(help)
+            .on_press(move |st: &mut AppState| st.set_render_mode(target))
+            .child(word(label, active))
+    };
+    let lens = lenses(s).into_iter().find(|lens| lens.mode == mode);
+    let lit = lens.is_some();
+    let overlay = hud_button(LENS_BUTTON, lit || s.lens_menu_open, p)
+        .pl(9.0)
+        .pr(7.0)
+        .gap(4.0)
+        .label("Analysis overlay")
+        .help("Colour the model by an analysis")
+        .on_press(|st: &mut AppState| {
+            let open = !st.lens_menu_open;
+            st.close_menus();
+            st.lens_menu_open = open;
+        })
+        .child(word(lens.map_or("Overlay", |lens| lens.label), lit))
+        .child(glyph(
+            Glyph::ChevronDown,
+            10.0,
+            if lit { p.text_muted } else { p.text_dim },
+        ));
+
+    let section_note = match axis {
+        SectionAxis::None => None,
+        SectionAxis::X => Some("X"),
+        SectionAxis::Y => Some("Y"),
+        SectionAxis::Z => Some("Z"),
+    }
+    .map(|a| {
+        let frac = s.viewport.lock().map_or(0.52, |vp| vp.section_frac);
+        format!("{a} {:.0}%", frac * 100.0)
+    });
+
+    hud(p)
+        .key("viewport_toolbar")
+        .child(view(
+            "mode_shaded",
+            "Shaded",
+            RenderMode::Shaded,
+            "The parts in their own colours",
+        ))
+        .child(view(
+            "mode_diff",
+            "Changes",
+            RenderMode::SpatialDiff,
+            "What moved since the kept file (C)",
+        ))
+        .child(overlay)
+        .child(divider(p).mx(5.0))
+        .child(hud_toggle(
+            "toggle_explode",
+            Glyph::Explode,
+            "Explode (Space)",
+            s.explode_amount() > 0.01,
+            None,
+            p,
+            AppState::toggle_explode,
+        ))
+        .child(hud_toggle(
+            "toggle_section",
+            Glyph::Section,
+            "Section: off, X, Y, Z (X)",
+            axis != SectionAxis::None,
+            section_note,
+            p,
+            AppState::cycle_section,
+        ))
+        .child(hud_toggle(
+            "toggle_edges",
+            Glyph::Edges,
+            "Edges",
+            s.show_edges(),
+            None,
+            p,
+            AppState::toggle_edges,
+        ))
+        .child(hud_toggle(
+            "toggle_grid",
+            Glyph::Grid,
+            "Plate grid",
+            s.show_grid(),
+            None,
+            p,
+            AppState::toggle_grid,
+        ))
+        .child(hud_toggle(
+            "toggle_caliper",
+            Glyph::Caliper,
+            "Measure between two faces (M)",
+            s.caliper_mode || s.caliper_measurement.is_some(),
+            None,
+            p,
+            AppState::toggle_caliper_mode,
+        ))
+}
+
+/// The overlays, each with what it shows. Pressing the lit one gives the plain model back.
+pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
+    let current = s.render_mode();
+    let mut list = menu("lens_menu", LENS_BUTTON, 292.0, p);
+    for lens in lenses(s) {
+        let active = lens.mode == current;
+        let target = if active {
+            RenderMode::Shaded
+        } else {
+            lens.mode
+        };
+        list = list.child(
+            list_row(lens.key.to_string(), active, p)
+                .h(28.0)
+                .on_press(move |st: &mut AppState| {
+                    st.close_menus();
+                    st.set_render_mode(target);
+                })
+                .child(text(lens.label).w(62.0).font(LABEL).color(p.text))
+                .child(text(lens.about).font(META).color(p.text_muted))
+                .child(el().grow(1.0))
+                .children(
+                    lens.shortcut
+                        .map(|key| text(key).font(MONO_SMALL).color(p.text_muted)),
+                ),
+        );
+    }
+    list
+}
+
+fn hud_toggle(
+    key: &'static str,
+    icon: Glyph,
+    help: &'static str,
+    active: bool,
+    note: Option<String>,
+    p: &Palette,
+    action: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let ink = if active { p.text } else { p.text_dim };
+    let mut btn = hud_button(key, active, p)
+        .px(6.0)
+        .gap(6.0)
+        .label(help)
+        .help(help)
+        .on_press(move |st: &mut AppState| action(st))
+        .child(glyph(icon, 14.0, ink));
+    if let Some(note) = note {
+        btn = btn.child(text(note).font(META_STRONG).color(p.text));
+    }
+    btn
+}
+
+fn camera_dock(p: &Palette) -> El {
+    let presets = [
+        ("cam_iso", "Iso", ViewPreset::Iso),
+        ("cam_front", "Front", ViewPreset::Front),
+        ("cam_right", "Right", ViewPreset::Right),
+        ("cam_top", "Top", ViewPreset::Top),
+    ];
+    let mut dock = hud(p)
+        .key("camera_dock")
+        .pin(None, None, Some(14.0), Some(14.0));
+    for (key, label, preset) in presets {
+        dock = dock.child(
+            hud_button(key, false, p)
+                .px(9.0)
+                .on_press(move |st: &mut AppState| st.set_view_preset(preset))
+                .child(text(label).font(META_STRONG).color(p.text_muted)),
+        );
+    }
+    dock
+}
+
+/// The shared 3D viewport. `inspect` adds what only the View tab needs: pins and the face sheet.
+pub(super) fn viewport_stage(s: &AppState, p: &Palette, frame: Frame, inspect: bool) -> El {
+    let surface = rune::effect(VIEWPORT_SLOT)
+        .key("cad_viewport")
+        .w_full()
+        .h_full()
+        .cursor(Cursor::Grab)
+        .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+        .on_layout(|st: &mut AppState, rect: [f32; 4]| st.set_viewport_rect(rect))
+        .on_drag(
+            |st: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
+                Phase::Down => st.drag_last = [d.x, d.y],
+                Phase::Move => {
+                    let dx = d.x - st.drag_last[0];
+                    let dy = d.y - st.drag_last[1];
+                    st.drag_last = [d.x, d.y];
+                    let pan = matches!(
+                        tx.button(),
+                        PointerButton::Secondary | PointerButton::Middle
+                    ) || d.press_mods.shift;
+                    if pan {
+                        st.pan_viewport(dx, dy);
+                    } else {
+                        st.orbit_viewport(dx, dy);
+                    }
+                }
+                Phase::Up => {
+                    if !d.cancelled()
+                        && tx.button() == PointerButton::Primary
+                        && d.dx.hypot(d.dy) <= 4.0
+                    {
+                        st.pick_at_local(d.x, d.y, d.w, d.h, true);
+                    }
+                }
+            },
+        )
+        .on_wheel(|st: &mut AppState, w: WheelEvent, _tx: &mut Tx| {
+            let delta = w.unrouted_dy.unwrap_or(w.dy);
+            st.zoom_viewport((1.0 + delta * 0.0022).clamp(0.75, 1.35));
+            true
+        })
+        .on_pointer_move_local(|st: &mut AppState, pt: PointerEvent, _tx: &mut Tx| {
+            if !pt.pressing {
+                st.pick_at_local(pt.x, pt.y, pt.w, pt.h, false);
+            }
+        });
+
+    let mut stage = el()
+        .key("cad_viewport_stage")
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .w_full()
+        .h_full()
+        .clip_rounded(0.0)
+        .child(surface);
+
+    if let Some(legend) = mode_legend(s, p, frame, inspect) {
+        stage = stage.child(legend);
+    }
+    if !inspect {
+        return stage;
+    }
+
+    // Pins mark faces of the finished part. The stock simulation shows a billet in its place, and
+    // they would hang in the air above it.
+    if s.render_mode() != RenderMode::CamStock {
+        for marker in pin_markers(s, p) {
+            stage = stage.child(marker);
+        }
+    }
+    // While measuring, a click picks an end of the measurement and the pill has the answer.
+    if let Some(face) = selected_face(s).filter(|_| !s.caliper_mode) {
+        stage = stage.child(face_sheet(s, face, p));
+    }
+    stage
+}
+
+/// How the parameters are laid out for one width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RailPlan {
+    per_row: usize,
+    cell_w: f32,
+    rows: usize,
+}
+
+impl RailPlan {
+    const ROWS: usize = 2;
+    const PAD: f32 = 20.0;
+    const GAP: f32 = 22.0;
+    const LEAST_W: f32 = 138.0;
+
+    /// At most two rows are ever on screen, so the model keeps its height. A longer list scrolls.
+    fn new(count: usize, content_w: f32) -> Self {
+        let whole = content_w - Self::PAD * 2.0;
+        let fit = ((whole + Self::GAP) / (Self::LEAST_W + Self::GAP)).floor() as usize;
+        let rows = count.div_ceil(fit.clamp(1, count.max(1))).max(1);
+        // As many rows as it takes, and the parameters spread evenly over them.
+        let per_row = count.div_ceil(rows).max(1);
+        Self {
+            per_row,
+            cell_w: (whole - Self::GAP * (per_row - 1) as f32) / per_row as f32,
+            rows,
+        }
+    }
+
+    fn scrolls(self) -> bool {
+        self.rows > Self::ROWS
+    }
+}
+
+/// A short list stands open. A long one starts as a single line and leaves the window to the part.
+pub(super) fn params_open(s: &AppState) -> bool {
+    const SHORT: usize = 5;
+    s.params_expanded
+        .unwrap_or(s.doc.params.len() <= SHORT && !s.doc.params.is_empty())
+}
+
+/// The parameter tray. Its sliders only preview: the file changes when the agent runs the copied
+/// command, or when a person presses `Keep`.
+fn params_rail(s: &AppState, p: &Palette, frame: Frame) -> El {
+    const CELL_H: f32 = 38.0;
+    const ROW_GAP: f32 = 12.0;
+    /// How much of a third row shows, so a list that scrolls looks like one.
+    const PEEK: f32 = 14.0;
+
+    let params = &s.doc.params;
+    let tray = col()
+        .key("params_dock")
+        .w_full()
+        .px(RailPlan::PAD)
+        .fill(p.sidebar)
+        .child(params_header(s, p, frame));
+    if !params_open(s) || params.is_empty() {
+        return tray;
+    }
+
+    let plan = RailPlan::new(params.len(), frame.content_w());
+    let mut cells = col().key("param_cells").w_full().gap(ROW_GAP);
+    for start in (0..params.len()).step_by(plan.per_row) {
+        let mut line = row().w_full().h(CELL_H).gap(RailPlan::GAP);
+        for idx in start..start + plan.per_row {
+            line = line.child(if idx < params.len() {
+                param_cell(s, idx, plan.cell_w, p)
+            } else {
+                el().w(0.0).grow(1.0)
+            });
+        }
+        cells = cells.child(line);
+    }
+    if plan.scrolls() {
+        let shown = RailPlan::ROWS as f32;
+        cells = cells
+            .h(shown * (CELL_H + ROW_GAP) + PEEK)
+            .pb(12.0)
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(PEEK);
+    } else {
+        cells = cells.pb(12.0);
+    }
+    tray.child(cells)
+}
+
+/// The one line that is always there: the way into the tray, and what its values are.
+fn params_header(s: &AppState, p: &Palette, frame: Frame) -> El {
+    let count = s.doc.params.len();
+    if count == 0 {
+        return row().h(36.0).items_center().child(
+            text("This file declares no bounded parameters")
+                .font(META)
+                .color(p.text_dim),
+        );
+    }
+    let open = params_open(s);
+    let toggle = quiet_button("params_toggle", p)
+        .h(24.0)
+        .px(8.0)
+        .ml(-8.0)
+        .gap(6.0)
+        .label(if open {
+            "Hide parameters"
+        } else {
+            "Show parameters"
+        })
+        .on_press(move |st: &mut AppState| st.params_expanded = Some(!open))
+        .child(
+            text(format!("Parameters · {count}"))
+                .font(META_STRONG.features("'tnum' 1"))
+                .color(p.text_muted),
+        )
+        .child(glyph(
+            if open {
+                Glyph::ChevronUp
+            } else {
+                Glyph::ChevronDown
+            },
+            10.0,
+            p.text_dim,
+        ));
+    row()
+        .key("params_header")
+        .w_full()
+        .h(36.0)
+        .gap(16.0)
+        .items_center()
+        .justify_between()
+        .child(toggle)
+        .child(param_actions(s, p, frame))
+}
+
+fn param_cell(s: &AppState, idx: usize, cell_w: f32, p: &Palette) -> El {
+    const PAD: f32 = 3.0;
+    const GAP: f32 = 8.0;
+
+    let spec = &s.doc.params[idx];
+    let val = s.param_value(&spec.name);
+    let modified = s.is_param_modified(&spec.name);
+    let (min_v, max_v) = (spec.min, spec.max);
+    let span = (max_v - min_v).max(1e-4);
+    let decimals = step_decimals(spec.step);
+    let (dec, inc, drag) = (spec.name.clone(), spec.name.clone(), spec.name.clone());
+
+    let value = format!("{val:.decimals$} {}", spec.unit);
+    let value_w = value.chars().count() as f32 * MONO.size * MONO_ADVANCE;
+    let label = fit_label(&spec.label, META.size, cell_w - PAD * 2.0 - GAP - value_w);
+
+    col()
+        .key(format!("param_card_{idx}"))
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .help(format!(
+            "{} ({}): {min_v:.decimals$} to {max_v:.decimals$} {}",
+            spec.label, spec.name, spec.unit
+        ))
+        .child(
+            row()
+                .w_full()
+                .px(PAD)
+                .items_baseline()
+                .justify_between()
+                .gap(GAP)
+                .child(
+                    text(label)
+                        .font(META)
+                        .color(if modified { p.text } else { p.text_muted })
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(text(value).font(MONO).color(p.text)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(2.0)
+                .items_center()
+                .child(nudge(
+                    format!("param_dec_{idx}"),
+                    Glyph::Minus,
+                    p,
+                    move |st| st.step_param(&dec, -1.0),
+                ))
+                .child(slider(
+                    format!("param_slider_{idx}"),
+                    SliderLook {
+                        frac: (val - min_v) / span,
+                        origin: modified.then_some((spec.value - min_v) / span),
+                        fill: if modified { p.accent } else { p.text_dim },
+                    },
+                    p,
+                    move |st, t| st.set_param(&drag, min_v + t * (max_v - min_v)),
+                ))
+                .child(nudge(
+                    format!("param_inc_{idx}"),
+                    Glyph::Plus,
+                    p,
+                    move |st| st.step_param(&inc, 1.0),
+                )),
+        )
+}
+
+/// A label that fits `budget` points. Its last words name the thing and the first ones qualify
+/// it, so qualifiers go first: `5052-H32 sheet thickness` → `Sheet thickness`.
+pub(super) fn fit_label(label: &str, size: f32, budget: f32) -> String {
+    if sans_width(label, size) <= budget {
+        return label.to_string();
+    }
+    let words: Vec<&str> = label.split_whitespace().collect();
+    // Two words stay: `Ø` or `radius` alone names nothing.
+    (1..words.len().saturating_sub(1))
+        .map(|skip| capitalised(&words[skip..].join(" ")))
+        .find(|short| sans_width(short, size) <= budget)
+        .unwrap_or_else(|| label.to_string())
+}
+
+/// What is being previewed: the one value that moved, or how many did.
+pub(super) fn preview_words(s: &AppState) -> (String, String) {
+    let moved: Vec<_> = s
+        .doc
+        .params
+        .iter()
+        .filter(|spec| s.is_param_modified(&spec.name))
+        .collect();
+    let short = format!(
+        "Preview · {} {}",
+        moved.len(),
+        plural(moved.len(), "change", "changes")
+    );
+    let long = match &moved[..] {
+        [spec] => {
+            let decimals = step_decimals(spec.step);
+            format!(
+                "Preview · {} {:.decimals$} → {:.decimals$} {}",
+                spec.label,
+                spec.value,
+                s.param_value(&spec.name),
+                spec.unit
+            )
+        }
+        _ => format!("{short}, not in the file"),
+    };
+    (long, short)
+}
+
+/// `Copy edit` is the one accent-filled control in the app, and it exists only while there is
+/// something to hand over.
+fn param_actions(s: &AppState, p: &Palette, frame: Frame) -> El {
+    /// The toggle, three buttons and the gaps around them.
+    const BESIDE: f32 = 340.0;
+    if !s.has_unsaved_edits() {
+        let note = if s.source_error.is_some() {
+            "Last good values"
+        } else if params_open(s) {
+            "Preview only · matches the file"
+        } else {
+            "Matches the file"
+        };
+        return row()
+            .key("param_synced")
+            .child(text(note).font(META).color(p.text_dim));
+    }
+    let (long, short) = preview_words(s);
+    let words = if sans_width(&long, META.size) <= frame.content_w() - BESIDE {
+        long
+    } else {
+        short
+    };
+    let button = |key: &'static str| soft_button(key, p).h(24.0).px(11.0);
+    row()
+        .key("param_actions")
+        .gap(6.0)
+        .items_center()
+        .child(
+            text(words)
+                .key("param_preview")
+                .font(META_STRONG.features("'tnum' 1"))
+                .color(p.accent_ink)
+                .mr(8.0),
+        )
+        .child(
+            button("btn_copy_edit")
+                .fill(p.accent)
+                .hover_brightness(1.06)
+                .help("Copy the `parts set` command for your agent to run")
+                .on_press(|st: &mut AppState| {
+                    st.copy_agent_set_command();
+                })
+                .child(text("Copy edit").font(META_STRONG).color(p.on_accent)),
+        )
+        .child(
+            button("btn_keep_edits")
+                .help("Write these values into the file yourself")
+                .on_press(|st: &mut AppState| st.keep_edits())
+                .child(text("Keep").font(META_STRONG).color(p.text)),
+        )
+        .child(
+            quiet_button("btn_reset_edits", p)
+                .h(24.0)
+                .px(9.0)
+                .mr(-9.0)
+                .help("Back to the values in the file")
+                .on_press(|st: &mut AppState| st.reset_edits())
+                .child(text("Reset").font(META_STRONG).color(p.text_muted)),
+        )
+}

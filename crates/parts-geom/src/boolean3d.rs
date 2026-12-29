@@ -112,7 +112,15 @@ pub fn boolean_scene_meshes(
                 dens,
             )
         })
-        .unwrap_or_else(|| ("PETG".into(), PartKind::Printed, [0.85, 0.48, 0.24], Vec3::ZERO, 1.27));
+        .unwrap_or_else(|| {
+            (
+                "PETG".into(),
+                PartKind::Printed,
+                [0.85, 0.48, 0.24],
+                Vec3::ZERO,
+                1.27,
+            )
+        });
 
     let mut scene = SceneBuilder::new(name);
     let mut pb = scene.start_part(name, name, mat, kind, color, explode_dir, density);
@@ -163,10 +171,7 @@ fn rename_solid_with_prefix(src: &BRepSolid, name: &str, prefix: &str) -> BRepSo
     out.name = name.to_string();
     for f in &mut out.faces {
         let old = f.path.clone();
-        let role = old
-            .split_once('.')
-            .map(|(_, r)| r)
-            .unwrap_or(old.as_str());
+        let role = old.split_once('.').map(|(_, r)| r).unwrap_or(old.as_str());
         f.path = format!("{name}.{prefix}_{role}");
         f.lineage.history.push(old);
     }
@@ -324,10 +329,7 @@ fn try_analytic_cylinder_subtract(a: &BRepSolid, b: &BRepSolid, name: &str) -> O
         out.name = name.to_string();
         for f in &mut out.faces {
             let old = f.path.clone();
-            let role = old
-                .split_once('.')
-                .map(|(_, r)| r)
-                .unwrap_or(old.as_str());
+            let role = old.split_once('.').map(|(_, r)| r).unwrap_or(old.as_str());
             if !role.starts_with("b_") {
                 f.path = format!("{name}.a_{role}");
             } else {
@@ -577,11 +579,7 @@ enum TriClass {
     CoplanarOpp,
 }
 
-fn extract_csg_tris(
-    mesh: &SceneMesh,
-    prefix: &str,
-    pool: &mut VertPool,
-) -> Vec<CsgTri> {
+fn extract_csg_tris(mesh: &SceneMesh, prefix: &str, pool: &mut VertPool) -> Vec<CsgTri> {
     let face_map: HashMap<u32, (&str, SurfaceKind, [f32; 3])> = mesh
         .faces
         .iter()
@@ -610,10 +608,11 @@ fn extract_csg_tris(
         }
         let normal = cross.normalize();
         let d = normal.dot(q0);
-        let (orig_path, surface_kind, color) = face_map
-            .get(&v0.face_id)
-            .copied()
-            .unwrap_or(("face", SurfaceKind::Plane, v0.color));
+        let (orig_path, surface_kind, color) =
+            face_map
+                .get(&v0.face_id)
+                .copied()
+                .unwrap_or(("face", SurfaceKind::Plane, v0.color));
         let role = orig_path
             .split_once('.')
             .map(|(_, r)| r)
@@ -639,7 +638,11 @@ fn canon_edge(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-fn run_mesh_csg(mesh_a: &SceneMesh, mesh_b: &SceneMesh, op: BooleanOp) -> Result<CsgResult, String> {
+fn run_mesh_csg(
+    mesh_a: &SceneMesh,
+    mesh_b: &SceneMesh,
+    op: BooleanOp,
+) -> Result<CsgResult, String> {
     let mut pool = VertPool::new(WELD_EPS);
     let tris_a = extract_csg_tris(mesh_a, "a", &mut pool);
     let tris_b = extract_csg_tris(mesh_b, "b", &mut pool);
@@ -729,8 +732,16 @@ fn intersect_tri_pair(
     segs_b: &mut Vec<(usize, usize)>,
     pts_b: &mut Vec<usize>,
 ) {
-    let pa = [pool.verts[ta.v[0]], pool.verts[ta.v[1]], pool.verts[ta.v[2]]];
-    let pb = [pool.verts[tb.v[0]], pool.verts[tb.v[1]], pool.verts[tb.v[2]]];
+    let pa = [
+        pool.verts[ta.v[0]],
+        pool.verts[ta.v[1]],
+        pool.verts[ta.v[2]],
+    ];
+    let pb = [
+        pool.verts[tb.v[0]],
+        pool.verts[tb.v[1]],
+        pool.verts[tb.v[2]],
+    ];
 
     let snap_d = |val: f64| if val.abs() < PLANE_EPS { 0.0 } else { val };
     let sa = [
@@ -738,8 +749,7 @@ fn intersect_tri_pair(
         snap_d(tb.normal.dot(pa[1]) - tb.d),
         snap_d(tb.normal.dot(pa[2]) - tb.d),
     ];
-    if (sa[0] > 0.0 && sa[1] > 0.0 && sa[2] > 0.0) || (sa[0] < 0.0 && sa[1] < 0.0 && sa[2] < 0.0)
-    {
+    if (sa[0] > 0.0 && sa[1] > 0.0 && sa[2] > 0.0) || (sa[0] < 0.0 && sa[1] < 0.0 && sa[2] < 0.0) {
         return;
     }
 
@@ -748,8 +758,7 @@ fn intersect_tri_pair(
         snap_d(ta.normal.dot(pb[1]) - ta.d),
         snap_d(ta.normal.dot(pb[2]) - ta.d),
     ];
-    if (sb[0] > 0.0 && sb[1] > 0.0 && sb[2] > 0.0) || (sb[0] < 0.0 && sb[1] < 0.0 && sb[2] < 0.0)
-    {
+    if (sb[0] > 0.0 && sb[1] > 0.0 && sb[2] > 0.0) || (sb[0] < 0.0 && sb[1] < 0.0 && sb[2] < 0.0) {
         return;
     }
 
@@ -941,7 +950,10 @@ fn clip_seg_to_ccw_tri(
     if t1 < t0 - 1e-7 {
         return None;
     }
-    Some(((p0.0 + dx * t0, p0.1 + dy * t0), (p0.0 + dx * t1, p0.1 + dy * t1)))
+    Some((
+        (p0.0 + dx * t0, p0.1 + dy * t0),
+        (p0.0 + dx * t1, p0.1 + dy * t1),
+    ))
 }
 
 /// Subdivide every triangle in one mesh consistently (with global edge-split propagation so
@@ -1961,12 +1973,7 @@ fn exact_winding_inside(q: DVec3, verts: &[DVec3], tris: &[CsgTri]) -> bool {
     omega_sum > 2.0 * PI
 }
 
-fn fast_ray_inside(
-    origin: DVec3,
-    verts: &[DVec3],
-    tris: &[CsgTri],
-    bvh: &DBvh,
-) -> Option<bool> {
+fn fast_ray_inside(origin: DVec3, verts: &[DVec3], tris: &[CsgTri], bvh: &DBvh) -> Option<bool> {
     let dirs = [
         DVec3::new(0.813_733_471, 0.488_240_082, 0.315_493_124).normalize(),
         DVec3::new(-0.371_390_676, 0.784_464_541, 0.496_903_995).normalize(),
@@ -2240,7 +2247,8 @@ fn cancel_opposite_duplicate_tris(tris: &mut Vec<CsgTri>) {
 fn stitch_t_junctions(verts: &[DVec3], tris: &mut Vec<CsgTri>) {
     for _pass in 0..256 {
         let mut dir_counts: HashMap<(usize, usize), usize> = HashMap::with_capacity(tris.len() * 3);
-        let mut edge_to_tri: HashMap<(usize, usize), usize> = HashMap::with_capacity(tris.len() * 3);
+        let mut edge_to_tri: HashMap<(usize, usize), usize> =
+            HashMap::with_capacity(tris.len() * 3);
         for (ti, t) in tris.iter().enumerate() {
             for e in 0..3 {
                 let a = t.v[e];
@@ -2309,9 +2317,9 @@ fn stitch_t_junctions(verts: &[DVec3], tris: &mut Vec<CsgTri>) {
             }
             // Refuse to split if any resulting sub-edge (w0 -> w1) already exists in `dir_counts`
             // (prevents creating overlapping double-sheets / f=2 non-manifold edges!).
-            let creates_dup = chain.windows(2).any(|w| {
-                dir_counts.get(&(w[0], w[1])).copied().unwrap_or(0) > 0
-            });
+            let creates_dup = chain
+                .windows(2)
+                .any(|w| dir_counts.get(&(w[0], w[1])).copied().unwrap_or(0) > 0);
             if creates_dup {
                 continue;
             }
@@ -2376,7 +2384,11 @@ fn stitch_t_junctions(verts: &[DVec3], tris: &mut Vec<CsgTri>) {
 
 /// Convert a clean closed manifold `CsgResult` into a valid, watertight `BRepSolid` with shared
 /// vertices/edges and preserved `FaceLineage`.
-fn build_brep_from_csg(csg: &CsgResult, template: &BRepSolid, name: &str) -> Result<BRepSolid, String> {
+fn build_brep_from_csg(
+    csg: &CsgResult,
+    template: &BRepSolid,
+    name: &str,
+) -> Result<BRepSolid, String> {
     let mut solid = BRepSolid::new(name);
     for &p in &csg.verts {
         solid.add_vertex(p.to_vec3());
@@ -2401,10 +2413,14 @@ fn build_brep_from_csg(csg: &CsgResult, template: &BRepSolid, name: &str) -> Res
 
         let mut coedges = Vec::with_capacity(3);
         for (a, b) in [(t.v[0], t.v[1]), (t.v[1], t.v[2]), (t.v[2], t.v[0])] {
-            let (key, reversed) = if a < b { ((a, b), false) } else { ((b, a), true) };
-            let eid = *edge_map.entry(key).or_insert_with(|| {
-                solid.add_edge(key.0 as u32, key.1 as u32, EdgeCurve::Line)
-            });
+            let (key, reversed) = if a < b {
+                ((a, b), false)
+            } else {
+                ((b, a), true)
+            };
+            let eid = *edge_map
+                .entry(key)
+                .or_insert_with(|| solid.add_edge(key.0 as u32, key.1 as u32, EdgeCurve::Line));
             coedges.push(CoEdge {
                 edge_id: eid,
                 reversed,
@@ -2509,25 +2525,50 @@ mod tests {
     #[test]
     fn boolean_union_subtract_intersect_overlapping_boxes() {
         let a = box_solid(20.0, 20.0, 20.0, "box_a").unwrap();
-        let b = translate(&box_solid(20.0, 20.0, 20.0, "box_b").unwrap(), 10.0, 0.0, 0.0);
+        let b = translate(
+            &box_solid(20.0, 20.0, 20.0, "box_b").unwrap(),
+            10.0,
+            0.0,
+            0.0,
+        );
 
         let u = boolean_union(&a, &b, "u_box").expect("union");
         let tu = u.validate_topology();
         assert!(tu.valid && tu.watertight, "union errors: {:?}", tu.errors);
         // Expected volume: 20*20*20 * 2 - 10*20*20 = 12000 mm^3
-        assert!((tu.volume_mm3 - 12000.0).abs() < 5.0, "union vol={}", tu.volume_mm3);
+        assert!(
+            (tu.volume_mm3 - 12000.0).abs() < 5.0,
+            "union vol={}",
+            tu.volume_mm3
+        );
 
         let s = boolean_subtract(&a, &b, "s_box").expect("subtract");
         let ts = s.validate_topology();
-        assert!(ts.valid && ts.watertight, "subtract errors: {:?}", ts.errors);
+        assert!(
+            ts.valid && ts.watertight,
+            "subtract errors: {:?}",
+            ts.errors
+        );
         // Expected volume: 8000 - 4000 = 4000 mm^3
-        assert!((ts.volume_mm3 - 4000.0).abs() < 5.0, "sub vol={}", ts.volume_mm3);
+        assert!(
+            (ts.volume_mm3 - 4000.0).abs() < 5.0,
+            "sub vol={}",
+            ts.volume_mm3
+        );
 
         let inter = boolean_intersect(&a, &b, "i_box").expect("intersect");
         let ti = inter.validate_topology();
-        assert!(ti.valid && ti.watertight, "intersect errors: {:?}", ti.errors);
+        assert!(
+            ti.valid && ti.watertight,
+            "intersect errors: {:?}",
+            ti.errors
+        );
         // Expected volume: 10*20*20 = 4000 mm^3
-        assert!((ti.volume_mm3 - 4000.0).abs() < 5.0, "inter vol={}", ti.volume_mm3);
+        assert!(
+            (ti.volume_mm3 - 4000.0).abs() < 5.0,
+            "inter vol={}",
+            ti.volume_mm3
+        );
     }
 
     #[test]
@@ -2553,13 +2594,21 @@ mod tests {
         let tilted = translate(&rotate_xyz(&cyl, 25.0, 15.0, 0.0), 0.0, 0.0, -10.0);
         let cut = boolean_subtract(&block, &tilted, "tilted_cut").expect("tilted subtract");
         let topo = cut.validate_topology();
-        assert!(topo.valid && topo.watertight, "tilted errors: {:?}", topo.errors);
+        assert!(
+            topo.valid && topo.watertight,
+            "tilted errors: {:?}",
+            topo.errors
+        );
         assert!(topo.volume_mm3 > 8000.0 && topo.volume_mm3 < 12000.0);
 
         let sph = translate(&sphere_solid(22.0, "ball").unwrap(), 0.0, 0.0, 9.0);
         let rounded = boolean_intersect(&block, &sph, "box_sphere").expect("box ∩ sphere");
         let ts = rounded.validate_topology();
-        assert!(ts.valid && ts.watertight, "sphere intersect errors: {:?}", ts.errors);
+        assert!(
+            ts.valid && ts.watertight,
+            "sphere intersect errors: {:?}",
+            ts.errors
+        );
         assert!(ts.volume_mm3 > 4000.0);
 
         // Also test SceneMesh direct boolean

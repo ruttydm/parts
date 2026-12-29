@@ -1,8 +1,8 @@
 use crate::boolean3d::boolean_subtract;
 use crate::brep::{AnalyticSurface, BRepSolid, CoEdge, EdgeCurve, FaceLineage, FaceLoop};
 use crate::ops::{
-    BoreSpec, add_bore, cone_solid, cylinder_solid, extrude, extract_face_hole_contours_2d,
-    extract_top_face_contour_2d, revolve, shell_open_top, translate,
+    BoreSpec, add_bore, cone_solid, cylinder_solid, extract_face_hole_contours_2d,
+    extract_top_face_contour_2d, extrude, revolve, shell_open_top, translate,
 };
 use crate::profile2d::{Contour2D, ContourKind, Profile2D, Vec2, triangulate_polygon_with_holes};
 use crate::{DiffTag, Vec3};
@@ -161,7 +161,11 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
     // Allocate helical grid vertices: H[k][row]
     let mut h_verts: Vec<Vec<u32>> = Vec::with_capacity(n_seg);
     for k in 0..n_seg {
-        let rows = if k == 0 { total_rows_k0 } else { total_rows_int };
+        let rows = if k == 0 {
+            total_rows_k0
+        } else {
+            total_rows_int
+        };
         let mut col = Vec::with_capacity(rows);
         for row in 0..rows {
             let turn = (row / p_steps) as f32;
@@ -187,8 +191,16 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
     let mut bot_core = Vec::with_capacity(n_seg);
     let mut top_core = Vec::with_capacity(n_seg);
     for k in 0..n_seg {
-        bot_core.push(solid.add_vertex(Vec3::new(base_r * cos_t[k], base_r * sin_t[k], z_bot_core)));
-        top_core.push(solid.add_vertex(Vec3::new(base_r * cos_t[k], base_r * sin_t[k], z_top_core)));
+        bot_core.push(solid.add_vertex(Vec3::new(
+            base_r * cos_t[k],
+            base_r * sin_t[k],
+            z_bot_core,
+        )));
+        top_core.push(solid.add_vertex(Vec3::new(
+            base_r * cos_t[k],
+            base_r * sin_t[k],
+            z_top_core,
+        )));
     }
 
     // Optional chamfer end rings at z = 0 and z = length
@@ -269,8 +281,22 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
     }
     // Seam fan at k = n_seg - 1 closing B[N-1] -> B[0] -> H[0][0..=4] -> H[N-1][0]
     let anchor_bot = h_verts[n_seg - 1][0];
-    push_tri(&mut tris, anchor_bot, bot_core[n_seg - 1], bot_core[0], "core", flip_helix);
-    push_tri(&mut tris, anchor_bot, bot_core[0], h_verts[0][0], "core", flip_helix);
+    push_tri(
+        &mut tris,
+        anchor_bot,
+        bot_core[n_seg - 1],
+        bot_core[0],
+        "core",
+        flip_helix,
+    );
+    push_tri(
+        &mut tris,
+        anchor_bot,
+        bot_core[0],
+        h_verts[0][0],
+        "core",
+        flip_helix,
+    );
     for p in 0..p_steps {
         push_tri(
             &mut tris,
@@ -357,7 +383,12 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
         let mut bot_ces = Vec::with_capacity(n_seg);
         for k in (0..n_seg).rev() {
             let kn = (k + 1) % n_seg;
-            bot_ces.push(intern_coedge(&mut solid, &mut edge_map, bot_end[kn], bot_end[k]));
+            bot_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                bot_end[kn],
+                bot_end[k],
+            ));
         }
         solid.add_face(
             format!("{name}.bottom"),
@@ -380,7 +411,12 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
         let mut top_ces = Vec::with_capacity(n_seg);
         for k in 0..n_seg {
             let kn = (k + 1) % n_seg;
-            top_ces.push(intern_coedge(&mut solid, &mut edge_map, top_end[k], top_end[kn]));
+            top_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                top_end[k],
+                top_end[kn],
+            ));
         }
         solid.add_face(
             format!("{name}.top"),
@@ -410,7 +446,15 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
         for k in 0..n_seg {
             let kn = (k + 1) % n_seg;
             // Outer cylinder wall (outward)
-            push_quad(&mut tris, out_bot[k], out_bot[kn], out_top[kn], out_top[k], "outer", false);
+            push_quad(
+                &mut tris,
+                out_bot[k],
+                out_bot[kn],
+                out_top[kn],
+                out_top[k],
+                "outer",
+                false,
+            );
         }
         emit_faceted_triangles(&mut solid, &mut edge_map, &tris, name, "helical_thread");
 
@@ -419,11 +463,21 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
         let mut bot_inner_ces = Vec::with_capacity(n_seg);
         for k in (0..n_seg).rev() {
             let kn = (k + 1) % n_seg;
-            bot_outer_ces.push(intern_coedge(&mut solid, &mut edge_map, out_bot[kn], out_bot[k]));
+            bot_outer_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                out_bot[kn],
+                out_bot[k],
+            ));
         }
         for k in 0..n_seg {
             let kn = (k + 1) % n_seg;
-            bot_inner_ces.push(intern_coedge(&mut solid, &mut edge_map, bot_end[k], bot_end[kn]));
+            bot_inner_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                bot_end[k],
+                bot_end[kn],
+            ));
         }
         solid.add_face(
             format!("{name}.bottom"),
@@ -453,11 +507,21 @@ pub fn helical_thread(spec: &ThreadSpec, name: &str) -> Result<BRepSolid, String
         let mut top_inner_ces = Vec::with_capacity(n_seg);
         for k in 0..n_seg {
             let kn = (k + 1) % n_seg;
-            top_outer_ces.push(intern_coedge(&mut solid, &mut edge_map, out_top[k], out_top[kn]));
+            top_outer_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                out_top[k],
+                out_top[kn],
+            ));
         }
         for k in (0..n_seg).rev() {
             let kn = (k + 1) % n_seg;
-            top_inner_ces.push(intern_coedge(&mut solid, &mut edge_map, top_end[kn], top_end[k]));
+            top_inner_ces.push(intern_coedge(
+                &mut solid,
+                &mut edge_map,
+                top_end[kn],
+                top_end[k],
+            ));
         }
         solid.add_face(
             format!("{name}.top"),
@@ -497,7 +561,9 @@ pub fn sweep_helix(
     name: &str,
 ) -> Result<BRepSolid, String> {
     if radius <= 0.1 || !radius.is_finite() {
-        return Err(format!("sweep_helix: radius must be > 0.1 mm, got {radius}"));
+        return Err(format!(
+            "sweep_helix: radius must be > 0.1 mm, got {radius}"
+        ));
     }
     if pitch.abs() < 0.05 || !pitch.is_finite() {
         return Err(format!("sweep_helix: pitch must be non-zero, got {pitch}"));
@@ -587,7 +653,12 @@ pub fn sweep_helix(
     let mut start_ces = Vec::with_capacity(m);
     for i in 0..m {
         let j = (i + 1) % m;
-        start_ces.push(intern_coedge(&mut solid, &mut edge_map, rings[0][i], rings[0][j]));
+        start_ces.push(intern_coedge(
+            &mut solid,
+            &mut edge_map,
+            rings[0][i],
+            rings[0][j],
+        ));
     }
     solid.add_face(
         format!("{name}.cap_start"),
@@ -613,7 +684,12 @@ pub fn sweep_helix(
     let mut end_ces = Vec::with_capacity(m);
     for i in (0..m).rev() {
         let j = (i + 1) % m;
-        end_ces.push(intern_coedge(&mut solid, &mut edge_map, end_ring[j], end_ring[i]));
+        end_ces.push(intern_coedge(
+            &mut solid,
+            &mut edge_map,
+            end_ring[j],
+            end_ring[i],
+        ));
     }
     solid.add_face(
         format!("{name}.cap_end"),
@@ -674,7 +750,10 @@ pub fn loft(sections: &[LoftSection], name: &str) -> Result<BRepSolid, String> {
     let mut ordered: Vec<&LoftSection> = sections.iter().collect();
     for s in &ordered {
         if !s.z.is_finite() || !s.scale.is_finite() || s.scale <= 1e-4 {
-            return Err(format!("loft section has invalid z={} or scale={}", s.z, s.scale));
+            return Err(format!(
+                "loft section has invalid z={} or scale={}",
+                s.z, s.scale
+            ));
         }
         if s.profile.outer.points.len() < 3 {
             return Err("loft section outer contour has fewer than 3 points".into());
@@ -703,10 +782,19 @@ pub fn loft(sections: &[LoftSection], name: &str) -> Result<BRepSolid, String> {
                 center: c1,
                 radius: r1,
             },
-        ) = (&ordered[0].profile.outer.kind, &ordered[1].profile.outer.kind)
+        ) = (
+            &ordered[0].profile.outer.kind,
+            &ordered[1].profile.outer.kind,
+        )
     {
-        let p0 = c0.scale(ordered[0].scale).rotate(ordered[0].rot_deg.to_radians()).add(Vec2::new(ordered[0].offset_xy[0], ordered[0].offset_xy[1]));
-        let p1 = c1.scale(ordered[1].scale).rotate(ordered[1].rot_deg.to_radians()).add(Vec2::new(ordered[1].offset_xy[0], ordered[1].offset_xy[1]));
+        let p0 = c0
+            .scale(ordered[0].scale)
+            .rotate(ordered[0].rot_deg.to_radians())
+            .add(Vec2::new(ordered[0].offset_xy[0], ordered[0].offset_xy[1]));
+        let p1 = c1
+            .scale(ordered[1].scale)
+            .rotate(ordered[1].rot_deg.to_radians())
+            .add(Vec2::new(ordered[1].offset_xy[0], ordered[1].offset_xy[1]));
         if p0.dist(p1) < 1e-3 {
             let rad0 = r0 * ordered[0].scale;
             let rad1 = r1 * ordered[1].scale;
@@ -718,7 +806,10 @@ pub fn loft(sections: &[LoftSection], name: &str) -> Result<BRepSolid, String> {
             };
             s = translate(&s, p0.x, p0.y, ordered[0].z);
             for f in &mut s.faces {
-                if matches!(f.surface, AnalyticSurface::Cylinder { .. } | AnalyticSurface::Cone { .. }) {
+                if matches!(
+                    f.surface,
+                    AnalyticSurface::Cylinder { .. } | AnalyticSurface::Cone { .. }
+                ) {
                     f.path = format!("{name}.skin");
                     f.lineage = FaceLineage::new("loft", "skin");
                 }
@@ -823,7 +914,14 @@ pub fn loft(sections: &[LoftSection], name: &str) -> Result<BRepSolid, String> {
     let mut bot_loops = vec![FaceLoop {
         coedges: (0..n_outer)
             .rev()
-            .map(|i| intern_coedge(&mut solid, &mut edge_map, bot_ring[(i + 1) % n_outer], bot_ring[i]))
+            .map(|i| {
+                intern_coedge(
+                    &mut solid,
+                    &mut edge_map,
+                    bot_ring[(i + 1) % n_outer],
+                    bot_ring[i],
+                )
+            })
             .collect(),
         is_outer: true,
     }];
@@ -855,7 +953,14 @@ pub fn loft(sections: &[LoftSection], name: &str) -> Result<BRepSolid, String> {
     let top_ring = outer_vrings.last().unwrap();
     let mut top_loops = vec![FaceLoop {
         coedges: (0..n_outer)
-            .map(|i| intern_coedge(&mut solid, &mut edge_map, top_ring[i], top_ring[(i + 1) % n_outer]))
+            .map(|i| {
+                intern_coedge(
+                    &mut solid,
+                    &mut edge_map,
+                    top_ring[i],
+                    top_ring[(i + 1) % n_outer],
+                )
+            })
             .collect(),
         is_outer: true,
     }];
@@ -902,7 +1007,9 @@ pub fn draft_extrude(
     name: &str,
 ) -> Result<BRepSolid, String> {
     if height <= 1e-4 || !height.is_finite() {
-        return Err(format!("draft_extrude: height must be positive, got {height}"));
+        return Err(format!(
+            "draft_extrude: height must be positive, got {height}"
+        ));
     }
     if !draft_deg.is_finite() || draft_deg.abs() >= 45.0 {
         return Err(format!(
@@ -980,7 +1087,14 @@ pub fn draft_extrude(
             eb.dot(et) > 1e-5
         });
         if aligned {
-            return build_matched_draft_solid(&bot_outer, &top_outer, &profile.holes, &top_holes, height, name);
+            return build_matched_draft_solid(
+                &bot_outer,
+                &top_outer,
+                &profile.holes,
+                &top_holes,
+                height,
+                name,
+            );
         }
     }
 
@@ -1001,7 +1115,13 @@ pub fn draft_extrude(
             Vec::new()
         },
     };
-    loft(&[LoftSection::new(bot_prof, 0.0), LoftSection::new(top_prof, height)], name)
+    loft(
+        &[
+            LoftSection::new(bot_prof, 0.0),
+            LoftSection::new(top_prof, height),
+        ],
+        name,
+    )
 }
 
 fn build_matched_draft_solid(
@@ -1050,10 +1170,22 @@ fn build_matched_draft_solid(
                     raw_n.scale(-1.0),
                     u.scale(-1.0),
                     vec![
-                        CoEdge { edge_id: eb[i], reversed: true },
-                        CoEdge { edge_id: ev[i], reversed: false },
-                        CoEdge { edge_id: et[i], reversed: false },
-                        CoEdge { edge_id: ev[j], reversed: true },
+                        CoEdge {
+                            edge_id: eb[i],
+                            reversed: true,
+                        },
+                        CoEdge {
+                            edge_id: ev[i],
+                            reversed: false,
+                        },
+                        CoEdge {
+                            edge_id: et[i],
+                            reversed: false,
+                        },
+                        CoEdge {
+                            edge_id: ev[j],
+                            reversed: true,
+                        },
                     ],
                 )
             } else {
@@ -1061,10 +1193,22 @@ fn build_matched_draft_solid(
                     raw_n,
                     u,
                     vec![
-                        CoEdge { edge_id: eb[i], reversed: false },
-                        CoEdge { edge_id: ev[j], reversed: false },
-                        CoEdge { edge_id: et[i], reversed: true },
-                        CoEdge { edge_id: ev[i], reversed: true },
+                        CoEdge {
+                            edge_id: eb[i],
+                            reversed: false,
+                        },
+                        CoEdge {
+                            edge_id: ev[j],
+                            reversed: false,
+                        },
+                        CoEdge {
+                            edge_id: et[i],
+                            reversed: true,
+                        },
+                        CoEdge {
+                            edge_id: ev[i],
+                            reversed: true,
+                        },
                     ],
                 )
             };
@@ -1090,36 +1234,74 @@ fn build_matched_draft_solid(
         if is_hole {
             (
                 FaceLoop {
-                    coedges: eb.iter().map(|&id| CoEdge { edge_id: id, reversed: false }).collect(),
+                    coedges: eb
+                        .iter()
+                        .map(|&id| CoEdge {
+                            edge_id: id,
+                            reversed: false,
+                        })
+                        .collect(),
                     is_outer: false,
                 },
                 FaceLoop {
-                    coedges: et.iter().rev().map(|&id| CoEdge { edge_id: id, reversed: true }).collect(),
+                    coedges: et
+                        .iter()
+                        .rev()
+                        .map(|&id| CoEdge {
+                            edge_id: id,
+                            reversed: true,
+                        })
+                        .collect(),
                     is_outer: false,
                 },
             )
         } else {
             (
                 FaceLoop {
-                    coedges: eb.iter().rev().map(|&id| CoEdge { edge_id: id, reversed: true }).collect(),
+                    coedges: eb
+                        .iter()
+                        .rev()
+                        .map(|&id| CoEdge {
+                            edge_id: id,
+                            reversed: true,
+                        })
+                        .collect(),
                     is_outer: true,
                 },
                 FaceLoop {
-                    coedges: et.iter().map(|&id| CoEdge { edge_id: id, reversed: false }).collect(),
+                    coedges: et
+                        .iter()
+                        .map(|&id| CoEdge {
+                            edge_id: id,
+                            reversed: false,
+                        })
+                        .collect(),
                     is_outer: true,
                 },
             )
         }
     };
 
-    let (bot_out_lp, top_out_lp) = build_ring_band(&mut solid, &bot_outer.points, &top_outer.points, false, "wall");
+    let (bot_out_lp, top_out_lp) = build_ring_band(
+        &mut solid,
+        &bot_outer.points,
+        &top_outer.points,
+        false,
+        "wall",
+    );
     let mut bot_loops = vec![bot_out_lp];
     let mut top_loops = vec![top_out_lp];
 
     for (hi, (bh, th)) in bot_holes.iter().zip(top_holes.iter()).enumerate() {
         let bh_ccw = bh.clone().ensure_ccw();
         let th_ccw = th.clone().ensure_ccw();
-        let (bl, tl) = build_ring_band(&mut solid, &bh_ccw.points, &th_ccw.points, true, &format!("hole[{hi}]"));
+        let (bl, tl) = build_ring_band(
+            &mut solid,
+            &bh_ccw.points,
+            &th_ccw.points,
+            true,
+            &format!("hole[{hi}]"),
+        );
         bot_loops.push(bl);
         top_loops.push(tl);
     }
@@ -1205,7 +1387,9 @@ pub fn shell_solid(
                 .faces
                 .iter()
                 .filter_map(|f| match f.surface {
-                    AnalyticSurface::Plane { origin, normal, .. } if normal.normalize().dot(dir) > 0.92 => {
+                    AnalyticSurface::Plane { origin, normal, .. }
+                        if normal.normalize().dot(dir) > 0.92 =>
+                    {
                         Some((f.id, origin.dot(dir), normal.normalize()))
                     }
                     _ => None,
@@ -1510,8 +1694,9 @@ pub fn fillet_top_bottom_edges(
         ));
     }
 
-    let top_idx = find_top_planar_face(solid)
-        .ok_or_else(|| "fillet_top_bottom_edges: solid has no horizontal top planar face".to_string())?;
+    let top_idx = find_top_planar_face(solid).ok_or_else(|| {
+        "fillet_top_bottom_edges: solid has no horizontal top planar face".to_string()
+    })?;
     let outer = extract_top_face_contour_2d(solid, top_idx)?;
     let holes = extract_face_hole_contours_2d(solid, top_idx);
 
@@ -1784,7 +1969,10 @@ fn build_filleted_prism(
         } = hc.kind
         {
             let hname = hc.name.clone().unwrap_or_else(|| format!("hole[{hi}]"));
-            if let Ok(with_bore) = add_bore(&solid, BoreSpec::through(hname, [h_cent.x, h_cent.y], hr * 2.0)) {
+            if let Ok(with_bore) = add_bore(
+                &solid,
+                BoreSpec::through(hname, [h_cent.x, h_cent.y], hr * 2.0),
+            ) {
                 solid = with_bore;
             }
         }
@@ -1882,7 +2070,11 @@ fn intern_coedge(
     a: u32,
     b: u32,
 ) -> CoEdge {
-    let (key, reversed) = if a < b { ((a, b), false) } else { ((b, a), true) };
+    let (key, reversed) = if a < b {
+        ((a, b), false)
+    } else {
+        ((b, a), true)
+    };
     let eid = *edge_map
         .entry(key)
         .or_insert_with(|| solid.add_edge(key.0, key.1, EdgeCurve::Line));
@@ -1976,7 +2168,11 @@ fn emit_best_diagonal_quad(
 
 fn transform_contour(c: &Contour2D, scale: f32, rot_deg: f32, offset_xy: [f32; 2]) -> Contour2D {
     let rad = rot_deg.to_radians();
-    let xf = |p: Vec2| p.scale(scale).rotate(rad).add(Vec2::new(offset_xy[0], offset_xy[1]));
+    let xf = |p: Vec2| {
+        p.scale(scale)
+            .rotate(rad)
+            .add(Vec2::new(offset_xy[0], offset_xy[1]))
+    };
     let pts: Vec<Vec2> = c.points.iter().map(|&p| xf(p)).collect();
     let kind = match c.kind {
         ContourKind::Polygon => ContourKind::Polygon,
@@ -2107,7 +2303,9 @@ fn find_top_planar_face(solid: &BRepSolid) -> Option<usize> {
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.98))
+        .filter(
+            |(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.98),
+        )
         .max_by(|(_, a), (_, b)| {
             let za = match a.surface {
                 AnalyticSurface::Plane { origin, .. } => origin.z,
@@ -2148,8 +2346,16 @@ mod tests {
         let m8 = helical_thread(&ThreadSpec::external_metric(8.0, 1.25, 12.0), "m8_bolt")
             .expect("m8 thread");
         let topo = m8.validate_topology();
-        assert!(topo.valid && topo.watertight, "m8 errors: {:?}", topo.errors);
-        assert!(topo.volume_mm3 > 350.0 && topo.volume_mm3 < 650.0, "m8 vol={}", topo.volume_mm3);
+        assert!(
+            topo.valid && topo.watertight,
+            "m8 errors: {:?}",
+            topo.errors
+        );
+        assert!(
+            topo.volume_mm3 > 350.0 && topo.volume_mm3 < 650.0,
+            "m8 vol={}",
+            topo.volume_mm3
+        );
 
         for role in [
             "m8_bolt.thread_flank_upper",
@@ -2193,7 +2399,11 @@ mod tests {
         let c1 = LoftSection::new(Profile2D::circle(12.0), 18.0);
         let cone_loft = loft(&[c0, c1], "duct_cone").expect("cone loft");
         let tc = cone_loft.validate_topology();
-        assert!(tc.valid && tc.watertight, "cone loft errors: {:?}", tc.errors);
+        assert!(
+            tc.valid && tc.watertight,
+            "cone loft errors: {:?}",
+            tc.errors
+        );
         assert!(
             cone_loft
                 .faces
@@ -2220,7 +2430,11 @@ mod tests {
         };
         let trans = loft(&[s0, s1, s2], "transition_duct").expect("multi loft");
         let tt = trans.validate_topology();
-        assert!(tt.valid && tt.watertight, "multi loft errors: {:?}", tt.errors);
+        assert!(
+            tt.valid && tt.watertight,
+            "multi loft errors: {:?}",
+            tt.errors
+        );
         assert!(trans.resolve_face("transition_duct.bottom").is_ok());
         assert!(trans.resolve_face("transition_duct.top").is_ok());
         assert!(trans.resolve_face("transition_duct.skin").is_ok());
@@ -2231,33 +2445,67 @@ mod tests {
         // Draft circle -> analytic Cone
         let dc = draft_extrude(&Profile2D::circle(24.0), 16.0, 8.0, "draft_cyl").unwrap();
         let tdc = dc.validate_topology();
-        assert!(tdc.valid && tdc.watertight, "draft cyl errors: {:?}", tdc.errors);
-        assert!(dc.faces.iter().any(|f| matches!(f.surface, AnalyticSurface::Cone { .. })));
+        assert!(
+            tdc.valid && tdc.watertight,
+            "draft cyl errors: {:?}",
+            tdc.errors
+        );
+        assert!(
+            dc.faces
+                .iter()
+                .any(|f| matches!(f.surface, AnalyticSurface::Cone { .. }))
+        );
 
         // Draft polygon (inward & outward)
         let dp = draft_extrude(&Profile2D::rect(30.0, 20.0), 14.0, -10.0, "flared_box").unwrap();
         let tdp = dp.validate_topology();
-        assert!(tdp.valid && tdp.watertight, "draft poly errors: {:?}", tdp.errors);
+        assert!(
+            tdp.valid && tdp.watertight,
+            "draft poly errors: {:?}",
+            tdp.errors
+        );
 
         // Multi-face shell_solid (`["top", "front"]` and `["top", "bottom"]`)
         let bx = box_solid(36.0, 28.0, 18.0, "encl").unwrap();
         let sh2 = shell_solid(&bx, 2.5, &["top", "front"], "open_tray").expect("multi-face shell");
         let tsh2 = sh2.validate_topology();
-        assert!(tsh2.valid && tsh2.watertight, "multi shell errors: {:?}", tsh2.errors);
+        assert!(
+            tsh2.valid && tsh2.watertight,
+            "multi shell errors: {:?}",
+            tsh2.errors
+        );
 
         let tube = shell_solid(&bx, 3.0, &["top", "bottom"], "rect_tube").expect("tube shell");
         let ttb = tube.validate_topology();
-        assert!(ttb.valid && ttb.watertight, "tube shell errors: {:?}", ttb.errors);
+        assert!(
+            ttb.valid && ttb.watertight,
+            "tube shell errors: {:?}",
+            ttb.errors
+        );
 
         // Variable fillet extrude & constant top/bottom edge fillets
-        let vf = variable_fillet_extrude(&Profile2D::rounded_rect(34.0, 24.0, 4.0), 14.0, 1.5, 4.0, "var_fil")
-            .expect("variable fillet");
+        let vf = variable_fillet_extrude(
+            &Profile2D::rounded_rect(34.0, 24.0, 4.0),
+            14.0,
+            1.5,
+            4.0,
+            "var_fil",
+        )
+        .expect("variable fillet");
         let tvf = vf.validate_topology();
-        assert!(tvf.valid && tvf.watertight, "var fillet errors: {:?}", tvf.errors);
+        assert!(
+            tvf.valid && tvf.watertight,
+            "var fillet errors: {:?}",
+            tvf.errors
+        );
 
         let cf = fillet_top_bottom_edges(&bx, 3.0, 2.0, "fil_box").expect("top/bottom fillet");
         let tcf = cf.validate_topology();
-        assert!(tcf.valid && tcf.watertight, "const fillet errors: {:?}", tcf.errors);
+        assert!(
+            tcf.valid && tcf.watertight,
+            "const fillet errors: {:?}",
+            tcf.errors
+        );
 
         // Involute spur gear
         let gprof = involute_gear_2d(14, 1.6, 20.0, 3.25);

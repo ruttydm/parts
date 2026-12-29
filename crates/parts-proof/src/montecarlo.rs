@@ -336,10 +336,7 @@ pub fn run_monte_carlo_stackup(spec: &MonteCarloStackSpec) -> MonteCarloReport {
     } else {
         format!(
             "{} FAILED (N={n}, T=[{t_lo:.0}..{t_hi:.0}°C]): yield {assembly_yield_pct:.2}% < {:.1}% (binding {binding_pct:.2}%, loose {loose_pct:.2}%, Cpk={cpk:.2}, mean={mean_gap_mm:+.4} mm, σ={std_dev_mm:.4} mm, target [{:+.4}, {:+.4}] mm).",
-            spec.name,
-            spec.required_yield_pct,
-            spec.min_clearance_mm,
-            spec.max_clearance_mm
+            spec.name, spec.required_yield_pct, spec.min_clearance_mm, spec.max_clearance_mm
         )
     };
 

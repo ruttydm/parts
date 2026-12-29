@@ -93,13 +93,26 @@ fn emit_box_solid_entities(
         ));
     }
     for i in 0..8 {
-        s.push_str(&format!("#{} = VERTEX_POINT('',#{});\n", base + 8 + i, base + i));
+        s.push_str(&format!(
+            "#{} = VERTEX_POINT('',#{});\n",
+            base + 8 + i,
+            base + i
+        ));
     }
     // 12 edges
     let edges = [
-        (0, 1), (1, 2), (2, 3), (3, 0), // bottom 0..3
-        (4, 5), (5, 6), (6, 7), (7, 4), // top    4..7
-        (0, 4), (1, 5), (2, 6), (3, 7), // vert   8..11
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0), // bottom 0..3
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4), // top    4..7
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7), // vert   8..11
     ];
     let mut next = base + 20;
     let mut ec_ids = Vec::with_capacity(12);
@@ -141,17 +154,47 @@ fn emit_box_solid_entities(
     // 6 faces: (origin_corner, normal, x_dir, [(edge_idx, sense); 4])
     let face_defs = [
         // Bottom (-Z)
-        BoxFaceDef { orig_c: 0, normal: (0.0, 0.0, -1.0), x_dir: (1.0, 0.0, 0.0), edges: [(3, false), (2, false), (1, false), (0, false)] },
+        BoxFaceDef {
+            orig_c: 0,
+            normal: (0.0, 0.0, -1.0),
+            x_dir: (1.0, 0.0, 0.0),
+            edges: [(3, false), (2, false), (1, false), (0, false)],
+        },
         // Top (+Z)
-        BoxFaceDef { orig_c: 4, normal: (0.0, 0.0, 1.0), x_dir: (1.0, 0.0, 0.0), edges: [(4, true), (5, true), (6, true), (7, true)] },
+        BoxFaceDef {
+            orig_c: 4,
+            normal: (0.0, 0.0, 1.0),
+            x_dir: (1.0, 0.0, 0.0),
+            edges: [(4, true), (5, true), (6, true), (7, true)],
+        },
         // Front (-Y)
-        BoxFaceDef { orig_c: 0, normal: (0.0, -1.0, 0.0), x_dir: (1.0, 0.0, 0.0), edges: [(0, true), (9, true), (4, false), (8, false)] },
+        BoxFaceDef {
+            orig_c: 0,
+            normal: (0.0, -1.0, 0.0),
+            x_dir: (1.0, 0.0, 0.0),
+            edges: [(0, true), (9, true), (4, false), (8, false)],
+        },
         // Right (+X)
-        BoxFaceDef { orig_c: 1, normal: (1.0, 0.0, 0.0), x_dir: (0.0, 1.0, 0.0), edges: [(1, true), (10, true), (5, false), (9, false)] },
+        BoxFaceDef {
+            orig_c: 1,
+            normal: (1.0, 0.0, 0.0),
+            x_dir: (0.0, 1.0, 0.0),
+            edges: [(1, true), (10, true), (5, false), (9, false)],
+        },
         // Back (+Y)
-        BoxFaceDef { orig_c: 2, normal: (0.0, 1.0, 0.0), x_dir: (-1.0, 0.0, 0.0), edges: [(2, true), (11, true), (6, false), (10, false)] },
+        BoxFaceDef {
+            orig_c: 2,
+            normal: (0.0, 1.0, 0.0),
+            x_dir: (-1.0, 0.0, 0.0),
+            edges: [(2, true), (11, true), (6, false), (10, false)],
+        },
         // Left (-X)
-        BoxFaceDef { orig_c: 3, normal: (-1.0, 0.0, 0.0), x_dir: (0.0, -1.0, 0.0), edges: [(3, true), (8, true), (7, false), (11, false)] },
+        BoxFaceDef {
+            orig_c: 3,
+            normal: (-1.0, 0.0, 0.0),
+            x_dir: (0.0, -1.0, 0.0),
+            edges: [(3, true), (8, true), (7, false), (11, false)],
+        },
     ];
 
     let mut af_ids = Vec::with_capacity(6);
@@ -197,7 +240,9 @@ fn emit_box_solid_entities(
             base + fd.orig_c
         ));
         s.push_str(&format!("#{pl_id} = PLANE('',#{ax_id});\n"));
-        s.push_str(&format!("#{af_id} = ADVANCED_FACE('',(#{fb_id}),#{pl_id},.T.);\n"));
+        s.push_str(&format!(
+            "#{af_id} = ADVANCED_FACE('',(#{fb_id}),#{pl_id},.T.);\n"
+        ));
         af_ids.push(af_id);
     }
 
@@ -249,7 +294,10 @@ fn oracle_01_solidworks_unnamed_bracket_feature_recognition_and_watertight() {
     let mesh = load_universal_step_bytes(unnamed_step.as_bytes(), "sw_bracket")
         .expect("import unnamed SolidWorks bracket STEP");
     assert_eq!(mesh.parts.len(), 1);
-    assert!(mesh.watertight, "unnamed SolidWorks bracket must stay watertight");
+    assert!(
+        mesh.watertight,
+        "unnamed SolidWorks bracket must stay watertight"
+    );
 
     // Exact bounding box: 60 × 40 × 12 mm
     let sz = mesh.bounds.size();
@@ -263,24 +311,63 @@ fn oracle_01_solidworks_unnamed_bracket_feature_recognition_and_watertight() {
         .iter()
         .filter(|f| matches!(f.kind, SurfaceKind::Cylinder { .. }))
         .collect();
-    assert_eq!(cyl_faces.len(), 4, "expected 4 exact analytic cylindrical bores");
+    assert_eq!(
+        cyl_faces.len(),
+        4,
+        "expected 4 exact analytic cylindrical bores"
+    );
     assert!(
-        mesh.faces.iter().all(|f| !matches!(f.kind, SurfaceKind::Freeform)),
+        mesh.faces
+            .iter()
+            .all(|f| !matches!(f.kind, SurfaceKind::Freeform)),
         "pure analytic bracket must contain zero Freeform faces"
     );
 
     // Verify automatic semantic naming on the mesh!
-    assert!(mesh.face_by_path("sw_bracket.top").is_some(), "missing auto datum .top");
-    assert!(mesh.face_by_path("sw_bracket.bottom").is_some(), "missing auto datum .bottom");
-    assert!(mesh.face_by_path("sw_bracket.left").is_some(), "missing auto datum .left");
-    assert!(mesh.face_by_path("sw_bracket.right").is_some(), "missing auto datum .right");
-    assert!(mesh.face_by_path("sw_bracket.front").is_some(), "missing auto datum .front");
-    assert!(mesh.face_by_path("sw_bracket.back").is_some(), "missing auto datum .back");
-    assert!(mesh.face_by_path("sw_bracket.bore_m4[0]").is_some(), "missing bore_m4[0]");
-    assert!(mesh.face_by_path("sw_bracket.bore_m4[1]").is_some(), "missing bore_m4[1]");
-    assert!(mesh.face_by_path("sw_bracket.bore_m3[0]").is_some(), "missing blind bore_m3[0]");
-    assert!(mesh.face_by_path("sw_bracket.bore_22mm").is_some(), "missing bore_22mm");
-    assert!(mesh.face_by_path("sw_bracket.pocket[0]").is_some(), "missing recessed pocket[0]");
+    assert!(
+        mesh.face_by_path("sw_bracket.top").is_some(),
+        "missing auto datum .top"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.bottom").is_some(),
+        "missing auto datum .bottom"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.left").is_some(),
+        "missing auto datum .left"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.right").is_some(),
+        "missing auto datum .right"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.front").is_some(),
+        "missing auto datum .front"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.back").is_some(),
+        "missing auto datum .back"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.bore_m4[0]").is_some(),
+        "missing bore_m4[0]"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.bore_m4[1]").is_some(),
+        "missing bore_m4[1]"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.bore_m3[0]").is_some(),
+        "missing blind bore_m3[0]"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.bore_22mm").is_some(),
+        "missing bore_22mm"
+    );
+    assert!(
+        mesh.face_by_path("sw_bracket.pocket[0]").is_some(),
+        "missing recessed pocket[0]"
+    );
 
     let m4 = mesh.face_by_path("sw_bracket.bore_m4[0]").unwrap();
     assert!((m4.diameter_mm().unwrap() - 4.5).abs() < 1e-3);
@@ -375,7 +462,8 @@ END-ISO-10303-21;
 #[test]
 fn oracle_02_mcmaster_inch_meter_cm_unit_scaling() {
     // 1.000 in × 2.000 in × 0.500 in block -> 25.400 × 50.800 × 12.700 mm!
-    let (box_body, msb_id) = emit_box_solid_entities(100, "91251A197_inch_block", 1.0, 2.0, 0.5, false);
+    let (box_body, msb_id) =
+        emit_box_solid_entities(100, "91251A197_inch_block", 1.0, 2.0, 0.5, false);
     let inch_step = format!(
         "\
 ISO-10303-21;
@@ -411,9 +499,21 @@ END-ISO-10303-21;
     assert_eq!(mesh.parts.len(), 1);
     assert!(mesh.watertight, "inch block must be watertight");
     let sz = mesh.bounds.size();
-    assert!((sz.x - 25.4).abs() < 0.005, "expected 25.400 mm X, got {}", sz.x);
-    assert!((sz.y - 50.8).abs() < 0.005, "expected 50.800 mm Y, got {}", sz.y);
-    assert!((sz.z - 12.7).abs() < 0.005, "expected 12.700 mm Z, got {}", sz.z);
+    assert!(
+        (sz.x - 25.4).abs() < 0.005,
+        "expected 25.400 mm X, got {}",
+        sz.x
+    );
+    assert!(
+        (sz.y - 50.8).abs() < 0.005,
+        "expected 50.800 mm Y, got {}",
+        sz.y
+    );
+    assert!(
+        (sz.z - 12.7).abs() < 0.005,
+        "expected 12.700 mm Z, got {}",
+        sz.z
+    );
     let exp_vol = 25.4 * 50.8 * 12.7;
     assert!((mesh.parts[0].volume_mm3 - exp_vol).abs() / exp_vol < 1e-3);
 
@@ -434,7 +534,11 @@ END-ISO-10303-21;
     );
     let m_mesh = load_universal_step_bytes(meter_step.as_bytes(), "meter_cube").unwrap();
     let msz = m_mesh.bounds.size();
-    assert!((msz.x - 40.0).abs() < 0.005 && (msz.y - 20.0).abs() < 0.005 && (msz.z - 10.0).abs() < 0.005);
+    assert!(
+        (msz.x - 40.0).abs() < 0.005
+            && (msz.y - 20.0).abs() < 0.005
+            && (msz.z - 10.0).abs() < 0.005
+    );
 
     let (cm_body, cm_msb) = emit_box_solid_entities(100, "cm_cube", 3.0, 2.0, 1.5, false);
     let cm_step = format!(
@@ -452,7 +556,11 @@ END-ISO-10303-21;
     );
     let cm_mesh = load_universal_step_bytes(cm_step.as_bytes(), "cm_cube").unwrap();
     let cmsz = cm_mesh.bounds.size();
-    assert!((cmsz.x - 30.0).abs() < 0.005 && (cmsz.y - 20.0).abs() < 0.005 && (cmsz.z - 15.0).abs() < 0.005);
+    assert!(
+        (cmsz.x - 30.0).abs() < 0.005
+            && (cmsz.y - 20.0).abs() < 0.005
+            && (cmsz.z - 15.0).abs() < 0.005
+    );
 }
 
 // ============================================================================
@@ -468,7 +576,14 @@ fn oracle_03_multipart_assembly_transforms_mapped_item_and_colors() {
     //                        -> local Z=[0..8]  maps to world Z=[5..13]
     //                        orange RGB (0.90, 0.45, 0.12)
     // Part C ("stopper"):    6×6×10 mm instanced via MAPPED_ITEM at (100, 0, 0), green RGB (0.20, 0.75, 0.30)
-    let (base_ent, base_msb) = emit_box_solid_entities(100, "Open CASCADE STEP translator 7.6 1", 40.0, 20.0, 5.0, false);
+    let (base_ent, base_msb) = emit_box_solid_entities(
+        100,
+        "Open CASCADE STEP translator 7.6 1",
+        40.0,
+        20.0,
+        5.0,
+        false,
+    );
     let (arm_ent, arm_msb) = emit_box_solid_entities(300, "Boss-Extrude1", 30.0, 10.0, 8.0, false);
     let (stop_ent, stop_msb) = emit_box_solid_entities(500, "SOLID", 6.0, 6.0, 10.0, false);
 
@@ -602,9 +717,17 @@ END-ISO-10303-21;
     assert_eq!(mesh.parts.len(), 3, "expected base_plate, arm, stopper");
     assert!(mesh.watertight, "all 3 assembly parts must be watertight");
 
-    let base = mesh.parts.iter().find(|p| p.name == "base_plate").expect("base_plate");
+    let base = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "base_plate")
+        .expect("base_plate");
     let arm = mesh.parts.iter().find(|p| p.name == "arm").expect("arm");
-    let stopper = mesh.parts.iter().find(|p| p.name == "stopper").expect("stopper");
+    let stopper = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "stopper")
+        .expect("stopper");
 
     // Verify exact world coordinates of base_plate
     assert!((base.bounds.min.x - 0.0).abs() < 1e-3 && (base.bounds.max.x - 40.0).abs() < 1e-3);
@@ -612,12 +735,36 @@ END-ISO-10303-21;
     assert!((base.bounds.min.z - 0.0).abs() < 1e-3 && (base.bounds.max.z - 5.0).abs() < 1e-3);
 
     // Verify exact world coordinates of rotated + translated arm: X=[40..50], Y=[10..40], Z=[5..13]!
-    assert!((arm.bounds.min.x - 40.0).abs() < 1e-3, "arm min.x={}", arm.bounds.min.x);
-    assert!((arm.bounds.max.x - 50.0).abs() < 1e-3, "arm max.x={}", arm.bounds.max.x);
-    assert!((arm.bounds.min.y - 10.0).abs() < 1e-3, "arm min.y={}", arm.bounds.min.y);
-    assert!((arm.bounds.max.y - 40.0).abs() < 1e-3, "arm max.y={}", arm.bounds.max.y);
-    assert!((arm.bounds.min.z - 5.0).abs() < 1e-3, "arm min.z={}", arm.bounds.min.z);
-    assert!((arm.bounds.max.z - 13.0).abs() < 1e-3, "arm max.z={}", arm.bounds.max.z);
+    assert!(
+        (arm.bounds.min.x - 40.0).abs() < 1e-3,
+        "arm min.x={}",
+        arm.bounds.min.x
+    );
+    assert!(
+        (arm.bounds.max.x - 50.0).abs() < 1e-3,
+        "arm max.x={}",
+        arm.bounds.max.x
+    );
+    assert!(
+        (arm.bounds.min.y - 10.0).abs() < 1e-3,
+        "arm min.y={}",
+        arm.bounds.min.y
+    );
+    assert!(
+        (arm.bounds.max.y - 40.0).abs() < 1e-3,
+        "arm max.y={}",
+        arm.bounds.max.y
+    );
+    assert!(
+        (arm.bounds.min.z - 5.0).abs() < 1e-3,
+        "arm min.z={}",
+        arm.bounds.min.z
+    );
+    assert!(
+        (arm.bounds.max.z - 13.0).abs() < 1e-3,
+        "arm max.z={}",
+        arm.bounds.max.z
+    );
 
     // Verify MAPPED_ITEM instanced stopper at X=[100..106]
     assert!((stopper.bounds.min.x - 100.0).abs() < 1e-3);
@@ -635,12 +782,9 @@ END-ISO-10303-21;
 
 #[test]
 fn oracle_04_kicad_pcb_comments_escaped_quotes_and_scientific_notation() {
-    let (pcb_ent, pcb_msb) =
-        emit_box_solid_entities(100, "PCB_Board_FR4", 50.0, 30.0, 1.6, true);
-    let (pin1_ent, pin1_msb) =
-        emit_box_solid_entities(300, "PinHeader_1", 0.64, 0.64, 8.5, true);
-    let (pin2_ent, pin2_msb) =
-        emit_box_solid_entities(500, "PinHeader_2", 0.64, 0.64, 8.5, true);
+    let (pcb_ent, pcb_msb) = emit_box_solid_entities(100, "PCB_Board_FR4", 50.0, 30.0, 1.6, true);
+    let (pin1_ent, pin1_msb) = emit_box_solid_entities(300, "PinHeader_1", 0.64, 0.64, 8.5, true);
+    let (pin2_ent, pin2_msb) = emit_box_solid_entities(500, "PinHeader_2", 0.64, 0.64, 8.5, true);
 
     let kicad_step = format!(
         "\
@@ -711,14 +855,26 @@ END-ISO-10303-21;
     assert_eq!(mesh.parts.len(), 3, "expected PCB + 2 header pins");
     assert!(mesh.watertight, "KiCad PCB & pins must be watertight");
 
-    let pcb = mesh.parts.iter().find(|p| p.name == "PCB_Board_FR4").expect("PCB_Board_FR4");
+    let pcb = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "PCB_Board_FR4")
+        .expect("PCB_Board_FR4");
     assert!((pcb.bounds.size().x - 50.0).abs() < 1e-3);
     assert!((pcb.bounds.size().y - 30.0).abs() < 1e-3);
     assert!((pcb.bounds.size().z - 1.6).abs() < 1e-3);
     assert!((pcb.color[1] - 0.48).abs() < 1e-3);
 
-    let p1 = mesh.parts.iter().find(|p| p.name == "PinHeader_1").expect("PinHeader_1");
-    let p2 = mesh.parts.iter().find(|p| p.name == "PinHeader_2").expect("PinHeader_2");
+    let p1 = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "PinHeader_1")
+        .expect("PinHeader_1");
+    let p2 = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "PinHeader_2")
+        .expect("PinHeader_2");
     assert!((p1.bounds.min.x - 5.08).abs() < 1e-3 && (p1.bounds.min.z - 1.6).abs() < 1e-3);
     assert!((p2.bounds.min.x - 7.62).abs() < 1e-3 && (p2.bounds.max.z - 10.1).abs() < 1e-3);
     assert!((p1.color[0] - 0.92).abs() < 1e-3);
@@ -775,15 +931,21 @@ fn oracle_06_analytic_cone_sphere_torus_and_ellipse_edge() {
     let sph = sphere_solid(20.0, "ball").unwrap();
     let tor = torus_solid(30.0, 8.0, "oring").unwrap();
 
-    let step = strip_advanced_face_names(
-        &brep_to_step_string(&[cone, sph, tor], "quadrics").unwrap(),
-    );
+    let step =
+        strip_advanced_face_names(&brep_to_step_string(&[cone, sph, tor], "quadrics").unwrap());
     let mesh = load_universal_step_bytes(step.as_bytes(), "quadrics")
         .expect("import cone/sphere/torus STEP");
     assert_eq!(mesh.parts.len(), 3);
-    assert!(mesh.watertight, "all 3 analytic quadrics must be watertight");
+    assert!(
+        mesh.watertight,
+        "all 3 analytic quadrics must be watertight"
+    );
 
-    assert!(mesh.faces.iter().any(|f| matches!(f.kind, SurfaceKind::Cone)));
+    assert!(
+        mesh.faces
+            .iter()
+            .any(|f| matches!(f.kind, SurfaceKind::Cone))
+    );
     let sph_face = mesh
         .faces
         .iter()
@@ -831,7 +993,10 @@ END-ISO-10303-21;
     let ub_mesh = load_universal_step_bytes(unbounded_step.as_bytes(), "full_quadrics")
         .expect("import unbounded sphere & torus");
     assert_eq!(ub_mesh.parts.len(), 2);
-    assert!(ub_mesh.watertight, "unbounded sphere and torus must be watertight");
+    assert!(
+        ub_mesh.watertight,
+        "unbounded sphere and torus must be watertight"
+    );
     let exp_sph_vol = (4.0 / 3.0) * std::f32::consts::PI * 1000.0;
     let exp_tor_vol = 2.0 * std::f32::consts::PI.powi(2) * 15.0 * 16.0;
     assert!((ub_mesh.parts[0].volume_mm3 - exp_sph_vol).abs() / exp_sph_vol < 0.03);
@@ -862,7 +1027,10 @@ END-ISO-10303-21;
 ";
     let el_mesh = load_universal_step_bytes(ellipse_step.as_bytes(), "ellipse_disc")
         .expect("import ELLIPSE planar face");
-    let el_area = el_mesh.face_by_path("ellipse_cap").expect("ellipse_cap").area_mm2;
+    let el_area = el_mesh
+        .face_by_path("ellipse_cap")
+        .expect("ellipse_cap")
+        .area_mm2;
     let exp_area = std::f32::consts::PI * 20.0 * 10.0;
     assert!(
         (el_area - exp_area).abs() / exp_area < 0.015,
@@ -906,7 +1074,11 @@ fn oracle_07_trimmed_rational_nurbs_compound_entity_step() {
         .face_by_path("canopy.rational_skin")
         .expect("preserve NURBS face semantic name");
     assert_eq!(f.kind, SurfaceKind::Freeform);
-    assert!(f.area_mm2 > 2000.0, "unexpected tiny NURBS area {}", f.area_mm2);
+    assert!(
+        f.area_mm2 > 2000.0,
+        "unexpected tiny NURBS area {}",
+        f.area_mm2
+    );
     assert!((f.color[0] - 0.88).abs() < 1e-3 && (f.color[1] - 0.42).abs() < 1e-3);
 
     // Every single vertex must lie accurately on the exact rational radius R=25 mm!
@@ -947,7 +1119,10 @@ fn oracle_08_parts_bearing_block_ap214_and_servo_bracket_ap242_roundtrip() {
     let _ = fs::remove_file(&bb_path);
 
     assert_eq!(bb_re.parts.len(), bb.parts.len());
-    assert!(bb_re.watertight, "reimported bearing_block must be watertight");
+    assert!(
+        bb_re.watertight,
+        "reimported bearing_block must be watertight"
+    );
     for path in [
         "housing.seat",
         "housing.mounts[left]",
@@ -1003,7 +1178,11 @@ fn oracle_08_parts_bearing_block_ap214_and_servo_bracket_ap242_roundtrip() {
             .iter()
             .find(|p| p.name == solid.name)
             .unwrap_or_else(|| panic!("missing solid '{}' after AP242 roundtrip", solid.name));
-        assert!(p.watertight, "servo-bracket solid '{}' not watertight after roundtrip", solid.name);
+        assert!(
+            p.watertight,
+            "servo-bracket solid '{}' not watertight after roundtrip",
+            solid.name
+        );
     }
     // Preserved semantic face paths (both analytic & trimmed NURBS!)
     for path in [
@@ -1106,7 +1285,10 @@ END-ISO-10303-21;
     let shaft = load_universal_step_bytes(seam_cyl_step.as_bytes(), "dowel_pin")
         .expect("import SolidWorks 1-seam SURFACE_CURVE shaft");
     assert_eq!(shaft.parts.len(), 1);
-    assert!(shaft.watertight, "1-seam SolidWorks shaft must be 100% watertight (no bowtie twist!)");
+    assert!(
+        shaft.watertight,
+        "1-seam SolidWorks shaft must be 100% watertight (no bowtie twist!)"
+    );
     let exp_vol = std::f32::consts::PI * 16.0 * 20.0;
     assert!(
         (shaft.parts[0].volume_mm3 - exp_vol).abs() / exp_vol < 0.02,
@@ -1183,7 +1365,10 @@ END-ISO-10303-21;
     let hollow = load_universal_step_bytes(void_step.as_bytes(), "hollow_cube")
         .expect("import BREP_WITH_VOIDS hollow cube");
     assert_eq!(hollow.parts.len(), 1);
-    assert!(hollow.watertight, "BREP_WITH_VOIDS hollow cube must be watertight");
+    assert!(
+        hollow.watertight,
+        "BREP_WITH_VOIDS hollow cube must be watertight"
+    );
     assert!(
         (hollow.parts[0].volume_mm3 - 7000.0).abs() < 2.0,
         "expected 7000 mm³ net volume (8000 - 1000), got {}",

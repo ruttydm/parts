@@ -368,7 +368,11 @@ fn find_slot_on_plate(
                 x = nx;
             } else {
                 // Cannot fit to the right of exclusion zone on this shelf; jump shelf up
-                let mut next_y = y + if row_h > 0.0 { row_h + PART_SPACING_MM } else { 0.0 };
+                let mut next_y = y + if row_h > 0.0 {
+                    row_h + PART_SPACING_MM
+                } else {
+                    0.0
+                };
                 for ez in exclusion_zones {
                     if ez.intersects_aabb([x, y], [x + w, y + h], ez_clearance) {
                         next_y = next_y.max(ez.max_xy[1] + ez_clearance + 0.1);
@@ -416,7 +420,9 @@ fn center_plate_placements(
     // Determine usable Y top below full-width rear exclusion zones (e.g. purge chute)
     let mut usable_max_y = plate_mm[1] - min_margin;
     for ez in exclusion_zones {
-        if ez.min_xy[0] <= 1.0 && ez.max_xy[0] >= plate_mm[0] - 1.0 && ez.min_xy[1] > plate_mm[1] * 0.5
+        if ez.min_xy[0] <= 1.0
+            && ez.max_xy[0] >= plate_mm[0] - 1.0
+            && ez.min_xy[1] > plate_mm[1] * 0.5
         {
             usable_max_y = usable_max_y.min(ez.min_xy[1] - 1.0);
         }

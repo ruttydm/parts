@@ -629,7 +629,9 @@ pub fn subtract_2d(a: &Profile2D, b: &Profile2D) -> Profile2D {
     // Fast exact analytic hole path: B is strictly inside A's outer boundary and disjoint from A's holes
     if b.holes.is_empty()
         && contour_strictly_inside(&b.outer, &a.outer)
-        && a.holes.iter().all(|h| contours_strictly_disjoint(&b.outer, h))
+        && a.holes
+            .iter()
+            .all(|h| contours_strictly_disjoint(&b.outer, h))
     {
         let mut out = a.clone();
         out.holes.push(b.outer.clone().ensure_cw());
@@ -711,11 +713,7 @@ pub fn triangulate_polygon_with_holes(outer: &[Vec2], holes: &[Vec<Vec2>]) -> Ve
     ear_clip_indexed(&verts, &poly)
 }
 
-fn find_visible_bridge_vertex(
-    verts: &[Vec2],
-    poly: &[usize],
-    m: (f64, f64),
-) -> Option<usize> {
+fn find_visible_bridge_vertex(verts: &[Vec2], poly: &[usize], m: (f64, f64)) -> Option<usize> {
     let n = poly.len();
     let mut best_x = f64::INFINITY;
     let mut best_edge: Option<(usize, usize, (f64, f64))> = None;
@@ -1092,7 +1090,10 @@ fn boolean_2d(a: &Profile2D, b: &Profile2D, op: BoolOp2D) -> Profile2D {
         ts.sort_by(|x, y| x.total_cmp(y));
         let mut dedup = Vec::with_capacity(ts.len());
         for &t in ts.iter() {
-            if dedup.last().is_none_or(|&prev: &f64| (t - prev).abs() > 1e-7) {
+            if dedup
+                .last()
+                .is_none_or(|&prev: &f64| (t - prev).abs() > 1e-7)
+            {
                 dedup.push(t);
             }
         }
@@ -1105,9 +1106,9 @@ fn boolean_2d(a: &Profile2D, b: &Profile2D, op: BoolOp2D) -> Profile2D {
                 continue;
             }
             let ekey = if k0 < k1 { (k0, k1) } else { (k1, k0) };
-            unique_edges.entry(ekey).or_insert_with(|| {
-                if k0 < k1 { (q0, q1) } else { (q1, q0) }
-            });
+            unique_edges
+                .entry(ekey)
+                .or_insert_with(|| if k0 < k1 { (q0, q1) } else { (q1, q0) });
         }
     }
 
@@ -1545,13 +1546,7 @@ fn sample_rounded_rect(
     clean_loop(&pts)
 }
 
-fn sample_slot(
-    center: Vec2,
-    len: f32,
-    w: f32,
-    angle_rad: f32,
-    semi_segs: usize,
-) -> Vec<Vec2> {
+fn sample_slot(center: Vec2, len: f32, w: f32, angle_rad: f32, semi_segs: usize) -> Vec<Vec2> {
     let r = w * 0.5;
     let hx = ((len - w) * 0.5).max(0.0);
     let mut pts = Vec::with_capacity(2 * (semi_segs + 1));
@@ -1671,7 +1666,10 @@ fn round_polygon_corners(pts: &[Vec2], r: f32, segs: usize) -> Vec<Vec2> {
         }
         for s in 0..=segs {
             let a = a0 + da * (s as f32 / segs as f32);
-            out.push(Vec2::new(center.x + eff_r * a.cos(), center.y + eff_r * a.sin()));
+            out.push(Vec2::new(
+                center.x + eff_r * a.cos(),
+                center.y + eff_r * a.sin(),
+            ));
         }
     }
     clean_loop(&out)

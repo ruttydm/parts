@@ -178,12 +178,42 @@ fn build_mcmaster_inch_step(lx_in: f64, ly_in: f64, lz_in: f64) -> String {
     }
 
     let face_defs = [
-        (0, (0.0, 0.0, -1.0), (1.0, 0.0, 0.0), [(3, false), (2, false), (1, false), (0, false)]),
-        (4, (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), [(4, true), (5, true), (6, true), (7, true)]),
-        (0, (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), [(0, true), (9, true), (4, false), (8, false)]),
-        (1, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), [(1, true), (10, true), (5, false), (9, false)]),
-        (2, (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), [(2, true), (11, true), (6, false), (10, false)]),
-        (3, (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), [(3, true), (8, true), (7, false), (11, false)]),
+        (
+            0,
+            (0.0, 0.0, -1.0),
+            (1.0, 0.0, 0.0),
+            [(3, false), (2, false), (1, false), (0, false)],
+        ),
+        (
+            4,
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 0.0),
+            [(4, true), (5, true), (6, true), (7, true)],
+        ),
+        (
+            0,
+            (0.0, -1.0, 0.0),
+            (1.0, 0.0, 0.0),
+            [(0, true), (9, true), (4, false), (8, false)],
+        ),
+        (
+            1,
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            [(1, true), (10, true), (5, false), (9, false)],
+        ),
+        (
+            2,
+            (0.0, 1.0, 0.0),
+            (-1.0, 0.0, 0.0),
+            [(2, true), (11, true), (6, false), (10, false)],
+        ),
+        (
+            3,
+            (-1.0, 0.0, 0.0),
+            (0.0, -1.0, 0.0),
+            [(3, true), (8, true), (7, false), (11, false)],
+        ),
     ];
     let mut af_ids = Vec::with_capacity(6);
     for (orig_c, normal, x_dir, f_edges) in face_defs {
@@ -438,7 +468,11 @@ fn p7_1_external_solidworks_and_mcmaster_step_zero_approx_features_measure_drawi
     assert!(draw_body["visible_edges"].as_u64().unwrap() > 0);
     let pdf_bytes = std::fs::read(&pdf_path).expect("read external STEP drawing PDF");
     assert!(pdf_bytes.starts_with(b"%PDF-1.4"), "invalid PDF header");
-    assert!(pdf_bytes.len() > 2_000, "PDF too small: {} bytes", pdf_bytes.len());
+    assert!(
+        pdf_bytes.len() > 2_000,
+        "PDF too small: {} bytes",
+        pdf_bytes.len()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -836,11 +870,20 @@ fn p7_6_mcp_12_tools_measure_drawing_and_skill_token_budget() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("valid jsonrpc line"))
         .collect();
-    assert_eq!(lines.len(), 6, "expected 6 JSON-RPC responses (notification skipped)");
+    assert_eq!(
+        lines.len(),
+        6,
+        "expected 6 JSON-RPC responses (notification skipped)"
+    );
 
-    // 6a. Exact 16 MCP tools
+    // 6a. Exact 18 MCP tools
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 16, "expected 16 MCP tools, got {}", tools.len());
+    assert_eq!(
+        tools.len(),
+        18,
+        "expected 18 MCP tools, got {}",
+        tools.len()
+    );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"parts_measure"));
     assert!(names.contains(&"parts_drawing"));

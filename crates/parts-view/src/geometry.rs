@@ -375,40 +375,34 @@ pub fn build_triad_geometry(
         buf.extend_from_slice(&[p2[0], p2[1], c[0], c[1], c[2], c[3]]);
     };
 
-    let push_disc =
-        |buf: &mut Vec<f32>, ox: f32, oy: f32, r_px: f32, segs: usize, c: [f32; 4]| {
-            let center = to_ndc(ox, oy);
-            let step = std::f32::consts::TAU / segs as f32;
-            for i in 0..segs {
-                let a0 = i as f32 * step;
-                let a1 = (i + 1) as f32 * step;
-                let p0 = to_ndc(ox + r_px * a0.cos(), oy + r_px * a0.sin());
-                let p1 = to_ndc(ox + r_px * a1.cos(), oy + r_px * a1.sin());
-                push_tri(buf, center, p0, p1, c);
-            }
-        };
-
-    let push_ring = |buf: &mut Vec<f32>,
-                     ox: f32,
-                     oy: f32,
-                     r_in: f32,
-                     r_out: f32,
-                     segs: usize,
-                     c: [f32; 4]| {
+    let push_disc = |buf: &mut Vec<f32>, ox: f32, oy: f32, r_px: f32, segs: usize, c: [f32; 4]| {
+        let center = to_ndc(ox, oy);
         let step = std::f32::consts::TAU / segs as f32;
         for i in 0..segs {
             let a0 = i as f32 * step;
             let a1 = (i + 1) as f32 * step;
-            let (c0, s0) = (a0.cos(), a0.sin());
-            let (c1, s1) = (a1.cos(), a1.sin());
-            let i0 = to_ndc(ox + r_in * c0, oy + r_in * s0);
-            let o0 = to_ndc(ox + r_out * c0, oy + r_out * s0);
-            let i1 = to_ndc(ox + r_in * c1, oy + r_in * s1);
-            let o1 = to_ndc(ox + r_out * c1, oy + r_out * s1);
-            push_tri(buf, i0, o0, o1, c);
-            push_tri(buf, i0, o1, i1, c);
+            let p0 = to_ndc(ox + r_px * a0.cos(), oy + r_px * a0.sin());
+            let p1 = to_ndc(ox + r_px * a1.cos(), oy + r_px * a1.sin());
+            push_tri(buf, center, p0, p1, c);
         }
     };
+
+    let push_ring =
+        |buf: &mut Vec<f32>, ox: f32, oy: f32, r_in: f32, r_out: f32, segs: usize, c: [f32; 4]| {
+            let step = std::f32::consts::TAU / segs as f32;
+            for i in 0..segs {
+                let a0 = i as f32 * step;
+                let a1 = (i + 1) as f32 * step;
+                let (c0, s0) = (a0.cos(), a0.sin());
+                let (c1, s1) = (a1.cos(), a1.sin());
+                let i0 = to_ndc(ox + r_in * c0, oy + r_in * s0);
+                let o0 = to_ndc(ox + r_out * c0, oy + r_out * s0);
+                let i1 = to_ndc(ox + r_in * c1, oy + r_in * s1);
+                let o1 = to_ndc(ox + r_out * c1, oy + r_out * s1);
+                push_tri(buf, i0, o0, o1, c);
+                push_tri(buf, i0, o1, i1, c);
+            }
+        };
 
     let push_stick =
         |buf: &mut Vec<f32>, a_px: [f32; 2], b_px: [f32; 2], half_w: f32, c: [f32; 4]| {
@@ -444,7 +438,15 @@ pub fn build_triad_geometry(
     };
     let dial_r = radius * 1.24;
     push_disc(&mut out, 0.0, 0.0, dial_r, 24, disc_col);
-    push_ring(&mut out, 0.0, 0.0, dial_r - (radius * 0.045).max(1.0), dial_r, 24, ring_col);
+    push_ring(
+        &mut out,
+        0.0,
+        0.0,
+        dial_r - (radius * 0.045).max(1.0),
+        dial_r,
+        24,
+        ring_col,
+    );
 
     // Camera basis matching Mat4::look_at(eye, target, Vec3::Z).
     let eye = camera.eye();
@@ -462,9 +464,24 @@ pub fn build_triad_geometry(
     }
 
     let raw_axes = [
-        (b'X', Vec3::X, [0.937, 0.267, 0.267, 1.0], [0.68, 0.24, 0.24, 0.45]),
-        (b'Y', Vec3::Y, [0.133, 0.773, 0.369, 1.0], [0.20, 0.56, 0.34, 0.45]),
-        (b'Z', Vec3::Z, [0.231, 0.510, 0.965, 1.0], [0.24, 0.40, 0.68, 0.45]),
+        (
+            b'X',
+            Vec3::X,
+            [0.937, 0.267, 0.267, 1.0],
+            [0.68, 0.24, 0.24, 0.45],
+        ),
+        (
+            b'Y',
+            Vec3::Y,
+            [0.133, 0.773, 0.369, 1.0],
+            [0.20, 0.56, 0.34, 0.45],
+        ),
+        (
+            b'Z',
+            Vec3::Z,
+            [0.231, 0.510, 0.965, 1.0],
+            [0.24, 0.40, 0.68, 0.45],
+        ),
     ];
 
     let mut axes: Vec<AxisDraw> = raw_axes
@@ -490,7 +507,13 @@ pub fn build_triad_geometry(
     // Draw subtle negative stubs first.
     for ax in &axes {
         let neg_end = [-ax.sx * radius * 0.36, -ax.sy * radius * 0.36];
-        push_stick(&mut out, [0.0, 0.0], neg_end, shaft_half * 0.7, ax.neg_color);
+        push_stick(
+            &mut out,
+            [0.0, 0.0],
+            neg_end,
+            shaft_half * 0.7,
+            ax.neg_color,
+        );
     }
 
     // Center origin pivot dot.
@@ -501,7 +524,12 @@ pub fn build_triad_geometry(
     for ax in &axes {
         // Slightly dim axes pointing away from camera for instant 3D depth cue.
         let fade = if ax.depth > 0.15 { 0.76 } else { 1.0 };
-        let col = [ax.color[0] * fade, ax.color[1] * fade, ax.color[2] * fade, 1.0];
+        let col = [
+            ax.color[0] * fade,
+            ax.color[1] * fade,
+            ax.color[2] * fade,
+            1.0,
+        ];
         let tip = [ax.sx * radius * 0.90, ax.sy * radius * 0.90];
         let shaft_end = [ax.sx * radius * 0.76, ax.sy * radius * 0.76];
         push_stick(&mut out, [0.0, 0.0], shaft_end, shaft_half, col);
@@ -701,7 +729,13 @@ pub fn build_caliper_overlay_geometry(overlay: &CaliperOverlayLine) -> Vec<f32> 
 
     // Draw ALL dark contrast halos first so junctions never occlude the amber core strokes.
     for seg in &segs {
-        push_quad(&mut out, seg.p0, seg.p1, overlay.halo_color, seg.halo_half_w);
+        push_quad(
+            &mut out,
+            seg.p0,
+            seg.p1,
+            overlay.halo_color,
+            seg.halo_half_w,
+        );
     }
     for seg in &segs {
         push_quad(&mut out, seg.p0, seg.p1, seg.color, seg.core_half_w);
@@ -737,7 +771,11 @@ pub fn pack_cam_stock_geometry(overlay: &CamPreviewOverlay) -> (Vec<f32>, Vec<u3
         };
         let fallback_col = [0.75, 0.83, 0.87];
         for (p, idx) in [(p0, i0), (p1, i1), (p2, i2)] {
-            let c = overlay.stock_colors.get(idx).copied().unwrap_or(fallback_col);
+            let c = overlay
+                .stock_colors
+                .get(idx)
+                .copied()
+                .unwrap_or(fallback_col);
             solid_floats.extend_from_slice(&[
                 p.x, p.y, p.z, n.x, n.y, n.z, c[0], c[1], c[2], 1.0, 0.0, 0.0, 1.0,
             ]);

@@ -1,9 +1,9 @@
 use parts_geom::{
     NurbsCurve, NurbsSurface, PmiKind, RadiusLaw, ServoBracketParams, StepPmiAnnotation,
-    StepStyleColor, TrimLoop2D, TrimmedNurbsFace, Vec3d, brep_to_ap242_string,
-    build_servo_bracket, build_servo_bracket_ap242, build_servo_bracket_brep,
-    check_part_interference, corner_blend_patch, export_ap242_step, import_ap242_step,
-    intersect_surfaces, rolling_ball_variable_fillet,
+    StepStyleColor, TrimLoop2D, TrimmedNurbsFace, Vec3d, brep_to_ap242_string, build_servo_bracket,
+    build_servo_bracket_ap242, build_servo_bracket_brep, check_part_interference,
+    corner_blend_patch, export_ap242_step, import_ap242_step, intersect_surfaces,
+    rolling_ball_variable_fillet,
 };
 use std::f64::consts::FRAC_PI_2;
 use std::fs;
@@ -87,23 +87,45 @@ fn nurbs_exact_conics_quadrics_knot_insertion_and_trimmed_cutout() {
             let v = iv as f64 / 20.0;
             let pc = cyl.eval(u, v);
             let rc = (pc[0] - 1.0).hypot(pc[1] - 2.0);
-            assert!((rc - 10.0).abs() < 1e-10, "cylinder radial err = {}", (rc - 10.0).abs());
+            assert!(
+                (rc - 10.0).abs() < 1e-10,
+                "cylinder radial err = {}",
+                (rc - 10.0).abs()
+            );
 
             let ps = sph.eval(u, v);
             let rs = Vec3d::from_array(ps).dist(Vec3d::new(-3.0, 4.0, 5.0));
-            assert!((rs - 14.0).abs() < 1e-10, "sphere radial err = {}", (rs - 14.0).abs());
+            assert!(
+                (rs - 14.0).abs() < 1e-10,
+                "sphere radial err = {}",
+                (rs - 14.0).abs()
+            );
 
             let pt = tor.eval(u, v);
             let rho = pt[0].hypot(pt[1]);
             let rt = (rho - 20.0).hypot(pt[2]);
-            assert!((rt - 6.0).abs() < 1e-10, "torus minor err = {}", (rt - 6.0).abs());
+            assert!(
+                (rt - 6.0).abs() < 1e-10,
+                "torus minor err = {}",
+                (rt - 6.0).abs()
+            );
         }
     }
 
     // 1d. Trimmed curved NURBS loft face with circular cutout hole exclusion
-    let c0 = NurbsCurve::interpolate_points(&[[-20.0, 0.0, 0.0], [0.0, 0.0, 8.0], [20.0, 0.0, 0.0]], 2).unwrap();
-    let c1 = NurbsCurve::interpolate_points(&[[-20.0, 15.0, 2.0], [0.0, 15.0, 11.0], [20.0, 15.0, 2.0]], 2).unwrap();
-    let c2 = NurbsCurve::interpolate_points(&[[-20.0, 30.0, 0.0], [0.0, 30.0, 8.0], [20.0, 30.0, 0.0]], 2).unwrap();
+    let c0 =
+        NurbsCurve::interpolate_points(&[[-20.0, 0.0, 0.0], [0.0, 0.0, 8.0], [20.0, 0.0, 0.0]], 2)
+            .unwrap();
+    let c1 = NurbsCurve::interpolate_points(
+        &[[-20.0, 15.0, 2.0], [0.0, 15.0, 11.0], [20.0, 15.0, 2.0]],
+        2,
+    )
+    .unwrap();
+    let c2 = NurbsCurve::interpolate_points(
+        &[[-20.0, 30.0, 0.0], [0.0, 30.0, 8.0], [20.0, 30.0, 0.0]],
+        2,
+    )
+    .unwrap();
     let lofted = NurbsSurface::loft_curves(&[c0, c1, c2]).unwrap();
     let hole = TrimLoop2D::circle(0.5, 0.5, 0.18, 0.18, 28, false);
     let trimmed = TrimmedNurbsFace {
@@ -114,12 +136,22 @@ fn nurbs_exact_conics_quadrics_knot_insertion_and_trimmed_cutout() {
         color_rgb: [0.9, 0.44, 0.18],
         is_inward: false,
     };
-    assert!(!trimmed.contains_uv(0.5, 0.5), "center of circular cutout must be excluded");
-    assert!(trimmed.contains_uv(0.15, 0.15), "outer corner must be included");
+    assert!(
+        !trimmed.contains_uv(0.5, 0.5),
+        "center of circular cutout must be excluded"
+    );
+    assert!(
+        trimmed.contains_uv(0.15, 0.15),
+        "outer corner must be included"
+    );
 
     let (verts, norms, tris) = trimmed.tessellate(0.1);
     assert_eq!(verts.len(), norms.len());
-    assert!(tris.len() >= 40, "expected rich trimmed mesh, got {} tris", tris.len());
+    assert!(
+        tris.len() >= 40,
+        "expected rich trimmed mesh, got {} tris",
+        tris.len()
+    );
     let hole_center = Vec3d::from_array(lofted.eval(0.5, 0.5));
     for &[a, b, c] in &tris {
         let pa = Vec3d::from_vec3(verts[a as usize]);
@@ -149,7 +181,10 @@ fn verify_ssi_residuals(
     curves: &[parts_geom::IntersectionCurve],
     max_tol: f64,
 ) -> f64 {
-    assert!(!curves.is_empty(), "{label}: expected at least 1 intersection curve");
+    assert!(
+        !curves.is_empty(),
+        "{label}: expected at least 1 intersection curve"
+    );
     let mut worst = 0.0f64;
     for (ci, c) in curves.iter().enumerate() {
         assert!(
@@ -177,7 +212,13 @@ fn verify_ssi_residuals(
 fn ssi_marching_sphere_plane_torus_plane_cyl_cyl_and_freeform_nurbs() {
     // 2a. Sphere (R=15) ∩ Plane (z = 5) -> exact closed circle of radius sqrt(200) ≈ 14.142136
     let sph = NurbsSurface::sphere([0.0, 0.0, 0.0], 15.0);
-    let pl_sph = NurbsSurface::plane([-22.0, -22.0, 5.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 44.0, 44.0);
+    let pl_sph = NurbsSurface::plane(
+        [-22.0, -22.0, 5.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        44.0,
+        44.0,
+    );
     let curves_sp = intersect_surfaces(&sph, &pl_sph, 1e-5);
     let res_sp = verify_ssi_residuals("sphere-plane", &sph, &pl_sph, &curves_sp, 1e-4);
     assert!(
@@ -192,7 +233,13 @@ fn ssi_marching_sphere_plane_torus_plane_cyl_cyl_and_freeform_nurbs() {
 
     // 2b. Torus (R=20, r=6) ∩ Horizontal Plane (z = 2) -> TWO concentric closed circles!
     let tor = NurbsSurface::torus([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 20.0, 6.0);
-    let pl_tor = NurbsSurface::plane([-30.0, -30.0, 2.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 60.0, 60.0);
+    let pl_tor = NurbsSurface::plane(
+        [-30.0, -30.0, 2.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        60.0,
+        60.0,
+    );
     let curves_tp = intersect_surfaces(&tor, &pl_tor, 1e-5);
     let res_tp = verify_ssi_residuals("torus-plane", &tor, &pl_tor, &curves_tp, 1e-4);
     assert!(
@@ -210,8 +257,14 @@ fn ssi_marching_sphere_plane_torus_plane_cyl_cyl_and_freeform_nurbs() {
         .iter()
         .map(|c| c.points_3d[0][0].hypot(c.points_3d[0][1]))
         .collect();
-    assert!(radii.iter().any(|&r| (r - r_out_exp).abs() < 1e-3), "missing outer torus cut circle");
-    assert!(radii.iter().any(|&r| (r - r_in_exp).abs() < 1e-3), "missing inner torus cut circle");
+    assert!(
+        radii.iter().any(|&r| (r - r_out_exp).abs() < 1e-3),
+        "missing outer torus cut circle"
+    );
+    assert!(
+        radii.iter().any(|&r| (r - r_in_exp).abs() < 1e-3),
+        "missing inner torus cut circle"
+    );
 
     // 2c. Cylinder (R=12 along Z) ∩ Cylinder (R=7 along X at z=15) -> 2 closed 3D saddle curves
     let cyl_z = NurbsSurface::cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 12.0, 30.0);
@@ -229,14 +282,34 @@ fn ssi_marching_sphere_plane_torus_plane_cyl_cyl_and_freeform_nurbs() {
     );
 
     // 2d. Freeform NURBS dome ∩ tilted curved NURBS wave surface
-    let dome_c0 = NurbsCurve::interpolate_points(&[[-15.0, -15.0, 0.0], [0.0, -15.0, 6.0], [15.0, -15.0, 0.0]], 2).unwrap();
-    let dome_c1 = NurbsCurve::interpolate_points(&[[-15.0, 0.0, 6.0], [0.0, 0.0, 14.0], [15.0, 0.0, 6.0]], 2).unwrap();
-    let dome_c2 = NurbsCurve::interpolate_points(&[[-15.0, 15.0, 0.0], [0.0, 15.0, 6.0], [15.0, 15.0, 0.0]], 2).unwrap();
+    let dome_c0 = NurbsCurve::interpolate_points(
+        &[[-15.0, -15.0, 0.0], [0.0, -15.0, 6.0], [15.0, -15.0, 0.0]],
+        2,
+    )
+    .unwrap();
+    let dome_c1 =
+        NurbsCurve::interpolate_points(&[[-15.0, 0.0, 6.0], [0.0, 0.0, 14.0], [15.0, 0.0, 6.0]], 2)
+            .unwrap();
+    let dome_c2 = NurbsCurve::interpolate_points(
+        &[[-15.0, 15.0, 0.0], [0.0, 15.0, 6.0], [15.0, 15.0, 0.0]],
+        2,
+    )
+    .unwrap();
     let s_dome = NurbsSurface::loft_curves(&[dome_c0, dome_c1, dome_c2]).unwrap();
 
-    let wave_c0 = NurbsCurve::interpolate_points(&[[-15.0, -15.0, 5.0], [0.0, -15.0, 7.5], [15.0, -15.0, 5.0]], 2).unwrap();
-    let wave_c1 = NurbsCurve::interpolate_points(&[[-15.0, 0.0, 6.0], [0.0, 0.0, 8.5], [15.0, 0.0, 6.0]], 2).unwrap();
-    let wave_c2 = NurbsCurve::interpolate_points(&[[-15.0, 15.0, 7.0], [0.0, 15.0, 9.5], [15.0, 15.0, 7.0]], 2).unwrap();
+    let wave_c0 = NurbsCurve::interpolate_points(
+        &[[-15.0, -15.0, 5.0], [0.0, -15.0, 7.5], [15.0, -15.0, 5.0]],
+        2,
+    )
+    .unwrap();
+    let wave_c1 =
+        NurbsCurve::interpolate_points(&[[-15.0, 0.0, 6.0], [0.0, 0.0, 8.5], [15.0, 0.0, 6.0]], 2)
+            .unwrap();
+    let wave_c2 = NurbsCurve::interpolate_points(
+        &[[-15.0, 15.0, 7.0], [0.0, 15.0, 9.5], [15.0, 15.0, 7.0]],
+        2,
+    )
+    .unwrap();
     let s_wave = NurbsSurface::loft_curves(&[wave_c0, wave_c1, wave_c2]).unwrap();
 
     let curves_ff = intersect_surfaces(&s_dome, &s_wave, 1e-5);
@@ -252,8 +325,20 @@ fn ssi_marching_sphere_plane_torus_plane_cyl_cyl_and_freeform_nurbs() {
 #[test]
 fn variable_rolling_ball_fillet_g1_tangency_and_three_edge_corner_patch() {
     // Two orthogonal planes meeting along X axis (`y = 0, z = 0`)
-    let s1 = NurbsSurface::plane([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0, 20.0);
-    let s2 = NurbsSurface::plane([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 40.0, 20.0);
+    let s1 = NurbsSurface::plane(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        40.0,
+        20.0,
+    );
+    let s2 = NurbsSurface::plane(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        40.0,
+        20.0,
+    );
     let spine = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [40.0, 0.0, 0.0]];
     let law = RadiusLaw::CubicSmooth {
         start_r: 1.5,
@@ -268,7 +353,10 @@ fn variable_rolling_ball_fillet_g1_tangency_and_three_edge_corner_patch() {
         "variable fillet G1 tangency error {:.4} deg >= 0.5 deg",
         fillet.max_tangency_err_deg
     );
-    assert!(fillet.surface.is_rational(), "rolling-ball fillet must be exact rational NURBS");
+    assert!(
+        fillet.surface.is_rational(),
+        "rolling-ball fillet must be exact rational NURBS"
+    );
 
     // Verify start radius ≈ 1.5 mm and end radius ≈ 4.5 mm directly from the NURBS surface!
     let c_start = Vec3d::from_array(fillet.spine_points[0]);
@@ -297,9 +385,30 @@ fn variable_rolling_ball_fillet_g1_tangency_and_three_edge_corner_patch() {
     //   A = (r, r, 0) on XY plane
     //   B = (0, r, r) on YZ plane
     //   C = (r, 0, r) on XZ plane
-    let rail1 = NurbsCurve::circular_arc([r, r, r], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], r, 0.0, FRAC_PI_2); // A -> B
-    let rail2 = NurbsCurve::circular_arc([r, r, r], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], r, 0.0, FRAC_PI_2); // B -> C
-    let rail3 = NurbsCurve::circular_arc([r, r, r], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0], r, 0.0, FRAC_PI_2); // C -> A
+    let rail1 = NurbsCurve::circular_arc(
+        [r, r, r],
+        [0.0, 0.0, -1.0],
+        [-1.0, 0.0, 0.0],
+        r,
+        0.0,
+        FRAC_PI_2,
+    ); // A -> B
+    let rail2 = NurbsCurve::circular_arc(
+        [r, r, r],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        r,
+        0.0,
+        FRAC_PI_2,
+    ); // B -> C
+    let rail3 = NurbsCurve::circular_arc(
+        [r, r, r],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, -1.0],
+        r,
+        0.0,
+        FRAC_PI_2,
+    ); // C -> A
 
     let patch = corner_blend_patch(&rail1, &rail2, &rail3, apex, [r, r, r]);
     // Verify boundary continuity (zero gaps) against all 3 fillet rails!
@@ -336,7 +445,11 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
 
     // 4a. Build full watertight SceneMesh & verify all parts, faces, and zero clashes
     let mesh = build_servo_bracket(&params);
-    assert_eq!(mesh.parts.len(), 8, "expected cnc_base, sheet_gusset, bearing, 4 bolts, nurbs_shroud");
+    assert_eq!(
+        mesh.parts.len(),
+        8,
+        "expected cnc_base, sheet_gusset, bearing, 4 bolts, nurbs_shroud"
+    );
     for p in &mesh.parts {
         assert!(
             p.watertight,
@@ -345,7 +458,10 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
         );
         assert!(p.volume_mm3 > 50.0, "part '{}' volume too small", p.name);
     }
-    assert!(mesh.watertight, "entire servo-bracket assembly must be watertight");
+    assert!(
+        mesh.watertight,
+        "entire servo-bracket assembly must be watertight"
+    );
 
     // Verify all required semantic face paths exist with positive area
     for path in [
@@ -363,7 +479,11 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
         let f = mesh
             .face_by_path(path)
             .unwrap_or_else(|| panic!("missing required servo-bracket face '{path}'"));
-        assert!(f.area_mm2 > 0.1, "face '{path}' has tiny area {}", f.area_mm2);
+        assert!(
+            f.area_mm2 > 0.1,
+            "face '{path}' has tiny area {}",
+            f.area_mm2
+        );
         let group_area: f32 = mesh
             .faces
             .iter()
@@ -401,9 +521,8 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
     let (solids, nurbs_faces, pmi, colors) = build_servo_bracket_ap242(&params);
 
     // 4c. Export STEP AP242 and prove lossless pure-Rust round-trip!
-    let step_text =
-        brep_to_ap242_string(&solids, &nurbs_faces, &pmi, &colors, "servo_bracket")
-            .expect("brep_to_ap242_string");
+    let step_text = brep_to_ap242_string(&solids, &nurbs_faces, &pmi, &colors, "servo_bracket")
+        .expect("brep_to_ap242_string");
     assert!(step_text.contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF"));
     assert!(step_text.contains("B_SPLINE_SURFACE_WITH_KNOTS"));
     assert!(step_text.contains("RATIONAL_B_SPLINE_SURFACE"));
@@ -414,7 +533,10 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
     assert!(step_text.contains("DATUM_FEATURE"));
 
     let doc = import_ap242_step(&step_text).expect("import_ap242_step");
-    assert!(doc.schema.contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING"));
+    assert!(
+        doc.schema
+            .contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING")
+    );
     assert_eq!(doc.solid_count, solids.len());
     assert_eq!(doc.open_shell_count, 1);
     assert_eq!(doc.nurbs_surfaces.len(), nurbs_faces.len());
@@ -441,13 +563,21 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
     }
 
     // Verify semantic face names, RGB colors, and PMI annotations survived 100% losslessly!
-    for req_face in ["cnc_base.bearing_bore", "cnc_base.pocket_left", "sheet_gusset.flange_top"] {
+    for req_face in [
+        "cnc_base.bearing_bore",
+        "cnc_base.pocket_left",
+        "sheet_gusset.flange_top",
+    ] {
         assert!(
             doc.analytic_face_names.iter().any(|n| n == req_face),
             "missing analytic face '{req_face}' in parsed AP242"
         );
     }
-    for req_nurbs in ["nurbs_shroud.skin", "nurbs_shroud.inner_skin", "cnc_base.rib_fillet_nurbs"] {
+    for req_nurbs in [
+        "nurbs_shroud.skin",
+        "nurbs_shroud.inner_skin",
+        "cnc_base.rib_fillet_nurbs",
+    ] {
         assert!(
             doc.nurbs_face_names.iter().any(|n| n == req_nurbs),
             "missing NURBS face '{req_nurbs}' in parsed AP242"
@@ -463,7 +593,11 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
             assert!((got.rgb[k] - exp_c.rgb[k]).abs() < 1e-5);
         }
     }
-    assert_eq!(doc.pmi.len(), pmi.len(), "PMI annotation count must round-trip losslessly");
+    assert_eq!(
+        doc.pmi.len(),
+        pmi.len(),
+        "PMI annotation count must round-trip losslessly"
+    );
     for (orig, got) in pmi.iter().zip(doc.pmi.iter()) {
         assert_eq!(orig.id, got.id);
         assert_eq!(orig.kind, got.kind);
@@ -507,8 +641,14 @@ fn servo_bracket_watertight_clash_free_ap242_roundtrip_and_oracle() {
         rgb: [0.2, 0.7, 0.9],
     }];
     let sphere_path = dir.join("rational_sphere_ap242.step");
-    export_ap242_step(&[], &[rat_sphere], &sphere_pmi, &sphere_colors, &sphere_path)
-        .expect("export rational sphere AP242");
+    export_ap242_step(
+        &[],
+        &[rat_sphere],
+        &sphere_pmi,
+        &sphere_colors,
+        &sphere_path,
+    )
+    .expect("export rational sphere AP242");
 
     let (bb_min, bb_max) = doc.bbox_mm.expect("servo bracket AP242 bbox");
     let manifest = format!(

@@ -326,8 +326,7 @@ fn solve_lbm_duct_cfd_impl(spec: &LbmDuctSpec, mesh: Option<&SceneMesh>) -> LbmD
                         let cy_v = D3Q19_C[q][1] as f64;
                         let cz_v = D3Q19_C[q][2] as f64;
                         let cu = cx * ux + cy_v * uy + cz_v * uz;
-                        let feq =
-                            D3Q19_W[q] * rho * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2);
+                        let feq = D3Q19_W[q] * rho * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * u2);
                         // Guo source term for body force F = (g_lb, 0, 0)
                         let sq = guo_coeff * D3Q19_W[q] * (3.0 * (cx - ux) + 9.0 * cu * cx) * g_lb;
                         let f_post = f[q] - omega * (f[q] - feq) + sq;
@@ -464,7 +463,11 @@ fn solve_lbm_duct_cfd_impl(spec: &LbmDuctSpec, mesh: Option<&SceneMesh>) -> LbmD
     let passed = converged && poiseuille_error_pct < 3.0;
     let summary = format!(
         "D3Q19 LBM {} duct ({:.1}×{:.1}×{:.1} mm, {:.2} CFM, Re={:.0}): ΔP={:.3} Pa vs Poiseuille {:.3} Pa (err {:.2}%), v_mean={:.2} m/s, v_max={:.2} m/s ({} iters).",
-        if spec.is_circular { "circular" } else { "rectangular" },
+        if spec.is_circular {
+            "circular"
+        } else {
+            "rectangular"
+        },
         spec.length_mm,
         spec.width_mm,
         spec.height_mm,
@@ -1240,7 +1243,10 @@ fn solve_conjugate_heat_transfer_impl(cfg: &ChtConfig, mesh: Option<&SceneMesh>)
                     2 => {
                         // Aluminum heatsink fins: hottest at base & downstream (+X), cooler at fin tips & upstream (-X)
                         let z_fin = ((v.pos[2] - hs_z_min) / hs_span_z).clamp(0.0, 1.0) as f64;
-                        let fin_drop = (heatsink_base_c - t_amb) * (1.0 - fin_efficiency.clamp(0.4, 0.99)) * z_fin * 2.8;
+                        let fin_drop = (heatsink_base_c - t_amb)
+                            * (1.0 - fin_efficiency.clamp(0.4, 0.99))
+                            * z_fin
+                            * 2.8;
                         let air_grad = 3.5 * (x_frac - 0.5);
                         (heatsink_base_c - fin_drop + air_grad).clamp(t_amb + 4.0, max_soc_c - 1.5)
                     }
@@ -1260,12 +1266,12 @@ fn solve_conjugate_heat_transfer_impl(cfg: &ChtConfig, mesh: Option<&SceneMesh>)
                     }
                 }
             } else {
-                let ix = (((v.pos[0] - bmin.x) / sx).clamp(0.0, 1.0) * (nx - 1) as f32).round()
-                    as usize;
-                let iy = (((v.pos[1] - bmin.y) / sy).clamp(0.0, 1.0) * (ny - 1) as f32).round()
-                    as usize;
-                let iz = (((v.pos[2] - bmin.z) / sz).clamp(0.0, 1.0) * (nz - 1) as f32).round()
-                    as usize;
+                let ix =
+                    (((v.pos[0] - bmin.x) / sx).clamp(0.0, 1.0) * (nx - 1) as f32).round() as usize;
+                let iy =
+                    (((v.pos[1] - bmin.y) / sy).clamp(0.0, 1.0) * (ny - 1) as f32).round() as usize;
+                let iz =
+                    (((v.pos[2] - bmin.z) / sz).clamp(0.0, 1.0) * (nz - 1) as f32).round() as usize;
                 voxel_temps[(iz * ny + iy) * nx + ix]
             };
             vals.push(((t_c - t_amb) / span_c).clamp(0.0, 1.0) as f32);

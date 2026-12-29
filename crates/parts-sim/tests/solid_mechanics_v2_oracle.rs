@@ -14,14 +14,14 @@ use parts_sim::{
     BedSurfaceKind, BoltedFlangeSpec, FilamentKind, HertzContactSpec, HertzGeometry,
     HyperelasticModel, LivingHingeSpec, MetricFastenerSize, NonlinearSnapSpec, PlasticMaterial,
     PrintOrientation, RoadVoxelKind, SpoolStrengthOverride, ThermalCreepFatigueConfig,
-    ThermalPolymerKind, ToolpathFeaConfig, ToolpathField, WarpConfig,
-    basquin_allowable_stress_mpa, basquin_cycles_to_failure, closed_form_uniaxial_cauchy,
-    evaluate_hyperelastic_state, evaluate_thermal_creep_fatigue, is_stiffness_spd,
-    j2_radial_return_3d, rotated_orthotropic_stiffness, simulate_print_warpage,
-    solve_bolted_flange_contact, solve_column_buckling, solve_column_buckling_loaded,
-    solve_hertzian_contact, solve_hyperelastic_stretch, solve_j2_elastoplastic_cycle,
-    solve_nonlinear_snap_fit, solve_toolpath_exact_fea, solve_tpu_living_hinge,
-    tg_stiffness_retention, timoshenko_bimetallic_curvature, voigt_strain_rotation_z,
+    ThermalPolymerKind, ToolpathFeaConfig, ToolpathField, WarpConfig, basquin_allowable_stress_mpa,
+    basquin_cycles_to_failure, closed_form_uniaxial_cauchy, evaluate_hyperelastic_state,
+    evaluate_thermal_creep_fatigue, is_stiffness_spd, j2_radial_return_3d,
+    rotated_orthotropic_stiffness, simulate_print_warpage, solve_bolted_flange_contact,
+    solve_column_buckling, solve_column_buckling_loaded, solve_hertzian_contact,
+    solve_hyperelastic_stretch, solve_j2_elastoplastic_cycle, solve_nonlinear_snap_fit,
+    solve_toolpath_exact_fea, solve_tpu_living_hinge, tg_stiffness_retention,
+    timoshenko_bimetallic_curvature, voigt_strain_rotation_z,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -101,7 +101,10 @@ fn oracle_01_toolpath_rotated_tensor_spd_and_orthogonality() {
     );
     assert!((c0[0][0] - c90[1][1]).abs() < 1e-8);
     assert!((c0[1][1] - c90[0][0]).abs() < 1e-8);
-    assert!(c0[0][0] > c0[1][1], "along-road stiffness must exceed transverse bead stiffness");
+    assert!(
+        c0[0][0] > c0[1][1],
+        "along-road stiffness must exceed transverse bead stiffness"
+    );
 }
 
 #[test]
@@ -157,7 +160,10 @@ fn oracle_01_toolpath_seam_knockdown_scarf_recovery_and_spool_override() {
     );
 
     assert!(res_solid.element_count > 50);
-    assert_eq!(res_solid.per_vertex_stress.vertex_stress_01.len(), mesh.vertices.len());
+    assert_eq!(
+        res_solid.per_vertex_stress.vertex_stress_01.len(),
+        mesh.vertices.len()
+    );
     assert!(!res_solid.seam_initiation_detected);
     assert_eq!(res_solid.worst_road_kind, RoadVoxelKind::OuterPerimeter);
 
@@ -386,7 +392,8 @@ fn oracle_03_tg_softening_creep_and_basquin_sn_fatigue() {
 
     // 3b. Basquin S-N equation σ_a = σ_f' * (2N)^b exact round-trip & 50,000-cycle fatigue check
     let tp = ThermalPolymerKind::Petg.thermal_props();
-    let allow_50k = basquin_allowable_stress_mpa(50_000, tp.fatigue_sigma_f_prime_mpa, tp.fatigue_b);
+    let allow_50k =
+        basquin_allowable_stress_mpa(50_000, tp.fatigue_sigma_f_prime_mpa, tp.fatigue_b);
     let nf_roundtrip =
         basquin_cycles_to_failure(allow_50k, tp.fatigue_sigma_f_prime_mpa, tp.fatigue_b);
     assert!(
@@ -455,7 +462,11 @@ fn oracle_04_hyperelastic_closed_form_tangent_and_tpu_living_hinge() {
             }
         }
         // Perturb F along arbitrary direction dF, compute dC = dF^T F + F^T dF, check dS vs 0.5 * C_tan : dC
-        let df = [[0.03, -0.02, 0.01], [0.02, -0.04, 0.015], [-0.01, 0.02, 0.025]];
+        let df = [
+            [0.03, -0.02, 0.01],
+            [0.02, -0.04, 0.015],
+            [-0.01, 0.02, 0.025],
+        ];
         let eps = 1e-6;
         let mut f_p = f_gen;
         let mut f_m = f_gen;
@@ -476,10 +487,7 @@ fn oracle_04_hyperelastic_closed_form_tangent_and_tpu_living_hinge() {
             ds_fd[p] = (st_p.pk2_stress[a][b] - st_m.pk2_stress[a][b]) / (2.0 * eps);
         }
         for p in 0..6 {
-            let ds_an: f64 = 0.5
-                * (0..6)
-                    .map(|q| st0.tangent_6x6[p][q] * dc_v[q])
-                    .sum::<f64>();
+            let ds_an: f64 = 0.5 * (0..6).map(|q| st0.tangent_6x6[p][q] * dc_v[q]).sum::<f64>();
             let err = (ds_an - ds_fd[p]).abs() / (1.0 + ds_fd[p].abs());
             assert!(
                 err < 1e-6,
@@ -507,7 +515,10 @@ fn oracle_04_hyperelastic_closed_form_tangent_and_tpu_living_hinge() {
         ),
         ("MooneyRivlin_TPU95A", HyperelasticModel::tpu_95a()),
         ("MooneyRivlin_TPU85A", HyperelasticModel::tpu_85a()),
-        ("MooneyRivlin_Silicone60A", HyperelasticModel::silicone_60a()),
+        (
+            "MooneyRivlin_Silicone60A",
+            HyperelasticModel::silicone_60a(),
+        ),
     ];
 
     let stretches = [0.5, 0.75, 1.25, 1.75, 2.5];
@@ -570,7 +581,8 @@ fn oracle_05_j2_elastoplasticity_exact_slopes_and_unloading_set() {
     for (name, mat, peak_eps) in materials {
         let rep = solve_j2_elastoplastic_cycle(mat, peak_eps, 30);
         let elastic_err = (rep.elastic_slope_mpa - mat.e_mpa).abs() / mat.e_mpa;
-        let expected_tangent = (mat.e_mpa * mat.hardening_h_mpa) / (mat.e_mpa + mat.hardening_h_mpa);
+        let expected_tangent =
+            (mat.e_mpa * mat.hardening_h_mpa) / (mat.e_mpa + mat.hardening_h_mpa);
         let tangent_err = (rep.tangent_slope_mpa - expected_tangent).abs() / expected_tangent;
         let set_err = (rep.permanent_plastic_set - rep.analytical_plastic_set).abs();
 
@@ -580,9 +592,18 @@ fn oracle_05_j2_elastoplasticity_exact_slopes_and_unloading_set() {
         );
 
         assert!(rep.yielded, "{name} should yield at peak strain {peak_eps}");
-        assert!(elastic_err < 1e-5, "{name} elastic slope error {elastic_err:.2e}");
-        assert!(tangent_err < 1e-5, "{name} tangent slope error {tangent_err:.2e}");
-        assert!(set_err < 1e-5, "{name} permanent plastic set error {set_err:.2e}");
+        assert!(
+            elastic_err < 1e-5,
+            "{name} elastic slope error {elastic_err:.2e}"
+        );
+        assert!(
+            tangent_err < 1e-5,
+            "{name} tangent slope error {tangent_err:.2e}"
+        );
+        assert!(
+            set_err < 1e-5,
+            "{name} permanent plastic set error {set_err:.2e}"
+        );
         assert!((rep.permanent_plastic_set - rep.eq_plastic_strain).abs() < 1e-5);
     }
 
@@ -687,12 +708,16 @@ fn oracle_06_column_buckling_euler_and_riks_nonlinear_snap_fit() {
 
     assert!(good_snap.riks_curve.len() >= 15);
     assert!(good_snap.peak_insertion_force_n > 0.0);
-    assert!(good_snap.snap_through_detected && good_snap.snap_through_drop_n > good_snap.peak_insertion_force_n);
+    assert!(
+        good_snap.snap_through_detected
+            && good_snap.snap_through_drop_n > good_snap.peak_insertion_force_n
+    );
     assert!(good_snap.pullout_retention_force_n > good_snap.peak_insertion_force_n);
     assert!(good_snap.passed);
 
     assert!(
-        overstressed_snap.equivalent_plastic_strain > 0.0 && overstressed_snap.permanent_set_mm > 0.05,
+        overstressed_snap.equivalent_plastic_strain > 0.0
+            && overstressed_snap.permanent_set_mm > 0.05,
         "Overstressed snap-fit must accumulate permanent J2 plastic set over 100 cycles"
     );
     assert!(!overstressed_snap.passed);
@@ -747,7 +772,8 @@ fn oracle_07_hertzian_contact_and_bolted_flange_vdi2230() {
         nu2: 0.33,
         allowable_pressure_mpa: Some(250.0),
     });
-    let e_star_bp = 1.0 / ((1.0 - 0.29_f64.powi(2)) / 205_000.0 + (1.0 - 0.33_f64.powi(2)) / 69_000.0);
+    let e_star_bp =
+        1.0 / ((1.0 - 0.29_f64.powi(2)) / 205_000.0 + (1.0 - 0.33_f64.powi(2)) / 69_000.0);
     let r_star_bp = (r_pin * r_bore) / (r_bore - r_pin);
     let a_bp_ref = ((4.0 * f_pin * r_star_bp) / (PI * l_pin * e_star_bp)).sqrt();
     let p0_bp_ref = (2.0 * f_pin) / (PI * a_bp_ref * l_pin);
@@ -780,9 +806,9 @@ fn oracle_07_hertzian_contact_and_bolted_flange_vdi2230() {
     let rep_ok = solve_bolted_flange_contact(&base_flange);
     let f_i_ref = (base_flange.torque_nm * 1000.0) / (base_flange.k_nut * 6.0);
     let f_sep_per_bolt_ref = f_i_ref / (1.0 - rep_ok.stiffness_ratio_c);
-    let sep_err_pct =
-        ((rep_ok.separation_load_per_bolt_n - f_sep_per_bolt_ref).abs() / f_sep_per_bolt_ref)
-            * 100.0;
+    let sep_err_pct = ((rep_ok.separation_load_per_bolt_n - f_sep_per_bolt_ref).abs()
+        / f_sep_per_bolt_ref)
+        * 100.0;
 
     println!("{}", rep_ok.summary);
     println!(

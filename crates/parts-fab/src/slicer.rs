@@ -198,9 +198,9 @@ pub fn slice_placed_part_at_z(
             let face_path = fm
                 .map(|f| f.path.clone())
                 .unwrap_or_else(|| format!("face#{}", tri.face_id));
-            let is_cylinder = fm.is_some_and(|f| {
-                matches!(f.kind, SurfaceKind::Cylinder { axis, .. } if axis.z.abs() > 0.95)
-            });
+            let is_cylinder = fm.is_some_and(
+                |f| matches!(f.kind, SurfaceKind::Cylinder { axis, .. } if axis.z.abs() > 0.95),
+            );
 
             if tri.overhang_deg > 48.0 {
                 overhang_segments.push((a, b));
@@ -451,7 +451,10 @@ fn chain_and_classify_loops(segs: &[SlicedSegment], faces: &FaceLookup<'_>) -> V
     // Even nesting depth (0, 2, ...) = solid outer boundary (CCW);
     // Odd nesting depth (1, 3, ...) = interior cavity / bore hole (CW).
     let n_loops = raw_loops.len();
-    let areas: Vec<f32> = raw_loops.iter().map(|l| signed_area_2d(&l.points)).collect();
+    let areas: Vec<f32> = raw_loops
+        .iter()
+        .map(|l| signed_area_2d(&l.points))
+        .collect();
     let mut is_hole_flags = vec![false; n_loops];
 
     for i in 0..n_loops {
@@ -600,7 +603,11 @@ fn recover_analytic_circle(
     }
 
     let fm = faces.get(dom_fid)?;
-    let SurfaceKind::Cylinder { radius: meta_r, axis } = fm.kind else {
+    let SurfaceKind::Cylinder {
+        radius: meta_r,
+        axis,
+    } = fm.kind
+    else {
         return None;
     };
     if axis.z.abs() <= 0.95 {
@@ -746,7 +753,11 @@ fn interior_probe_point(pts: &[[f32; 2]]) -> [f32; 2] {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let len = dx.hypot(dy).max(1e-6);
-    let sign = if signed_area_2d(pts) >= 0.0 { 1.0 } else { -1.0 };
+    let sign = if signed_area_2d(pts) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
     let nx = -dy / len * sign;
     let ny = dx / len * sign;
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
@@ -773,8 +784,8 @@ pub fn point_in_polygon(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
         let yi = poly[i][1] as f64;
         let xj = poly[j][0] as f64;
         let yj = poly[j][1] as f64;
-        let intersect = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-30) + xi);
+        let intersect =
+            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-30) + xi);
         if intersect {
             inside = !inside;
         }

@@ -136,13 +136,8 @@ pub fn measure_faces(
                     None,
                 )
             } else {
-                let (pt_a, pt_b, gap) = surface_closest.unwrap_or_else(|| {
-                    (
-                        pa.origin,
-                        pb.origin,
-                        pb.origin.sub(pa.origin).len(),
-                    )
-                });
+                let (pt_a, pt_b, gap) = surface_closest
+                    .unwrap_or_else(|| (pa.origin, pb.origin, pb.origin.sub(pa.origin).len()));
                 let label = if gap > 1e-3 {
                     "Plane clearance"
                 } else {
@@ -260,9 +255,7 @@ pub fn measure_faces(
         }
     };
 
-    let min_surface_gap_mm = surface_closest
-        .map(|(_, _, d)| d)
-        .unwrap_or(primary_mm);
+    let min_surface_gap_mm = surface_closest.map(|(_, _, d)| d).unwrap_or(primary_mm);
     let delta = point_b.sub(point_a);
     let delta_xyz_mm = [delta.x, delta.y, delta.z];
 
@@ -617,9 +610,7 @@ fn infer_cylinder_axis_from_normals(tris: &[FaceTri]) -> Option<Vec3> {
     let mut normals: Vec<Vec3> = Vec::new();
     for t in tris {
         for &n in &t.n {
-            if n.len() > 0.5
-                && !normals.iter().any(|prev| prev.dot(n).abs() > 0.996)
-            {
+            if n.len() > 0.5 && !normals.iter().any(|prev| prev.dot(n).abs() > 0.996) {
                 normals.push(n);
                 if normals.len() >= 64 {
                     break;
@@ -1046,8 +1037,8 @@ fn min_distance_between_face_meshes(tris_a: &[FaceTri], tris_b: &[FaceTri]) -> (
                 }
             }
         } else {
-            let split_a =
-                nb.is_leaf || (!na.is_leaf && na.bounds.size().len_sq() >= nb.bounds.size().len_sq());
+            let split_a = nb.is_leaf
+                || (!na.is_leaf && na.bounds.size().len_sq() >= nb.bounds.size().len_sq());
             let (c1, c2) = if split_a {
                 let l = na.left as usize;
                 let r = na.right as usize;
@@ -1145,13 +1136,7 @@ fn closest_points_tri_tri(a: [Vec3; 3], b: [Vec3; 3]) -> (Vec3, Vec3, f32) {
 }
 
 /// Möller–Trumbore closed segment `[s0, s1]` vs triangle `(a, b, c)` intersection.
-fn segment_intersects_triangle(
-    s0: Vec3,
-    s1: Vec3,
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-) -> Option<Vec3> {
+fn segment_intersects_triangle(s0: Vec3, s1: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
     let dir = s1.sub(s0);
     let e1 = b.sub(a);
     let e2 = c.sub(a);
@@ -1374,8 +1359,12 @@ mod tests {
             Vec3::new(-27.0, 0.0, 4.0),
             Vec3::Z,
         );
-        assert!((pa.x - 0.0).abs() < 1e-5 && (pa.y - 0.0).abs() < 1e-5 && (pa.z - 32.0).abs() < 1e-5);
-        assert!((pb.x + 27.0).abs() < 1e-5 && (pb.y - 0.0).abs() < 1e-5 && (pb.z - 32.0).abs() < 1e-5);
+        assert!(
+            (pa.x - 0.0).abs() < 1e-5 && (pa.y - 0.0).abs() < 1e-5 && (pa.z - 32.0).abs() < 1e-5
+        );
+        assert!(
+            (pb.x + 27.0).abs() < 1e-5 && (pb.y - 0.0).abs() < 1e-5 && (pb.z - 32.0).abs() < 1e-5
+        );
 
         // Two triangles whose closest pair lies on interior edges (not vertices!):
         // Tri A in Z=0 from (-10, 0, 0)-(10, 0, 0)-(0, -10, 0)
@@ -1440,7 +1429,13 @@ mod tests {
         let (u, v) = ortho_basis(axis);
         let (cx, cy) = fit_cylinder_center_2d(&tris, axis, u, v, true).expect("center fit");
         let recovered = u.scale(cx).add(v.scale(cy));
-        assert!((recovered.x - center.x).abs() < 1e-4, "recovered={recovered:?}");
-        assert!((recovered.y - center.y).abs() < 1e-4, "recovered={recovered:?}");
+        assert!(
+            (recovered.x - center.x).abs() < 1e-4,
+            "recovered={recovered:?}"
+        );
+        assert!(
+            (recovered.y - center.y).abs() < 1e-4,
+            "recovered={recovered:?}"
+        );
     }
 }

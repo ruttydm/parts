@@ -9,13 +9,15 @@
 //! - RGB presentation colors (`COLOUR_RGB` + `STYLED_ITEM` + `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`)
 //! - Semantic PMI annotations (`DIMENSIONAL_SIZE`, `DATUM_FEATURE`, `DATUM`, `DESCRIPTIVE_REPRESENTATION_ITEM`)
 
-pub use crate::brep::{PmiKind, StepPmiAnnotation};
 use crate::brep::{
     AnalyticSurface, BRepEdge, BRepFace, BRepSolid, BRepVertex, CoEdge, EdgeCurve, FaceLineage,
     FaceLoop, ortho_basis,
 };
+pub use crate::brep::{PmiKind, StepPmiAnnotation};
 use crate::builder::quantize;
-use crate::nurbs::{NurbsCurve, NurbsSurface, TrimmedNurbsFace, Vec3d, compress_knots, expand_knots};
+use crate::nurbs::{
+    NurbsCurve, NurbsSurface, TrimmedNurbsFace, Vec3d, compress_knots, expand_knots,
+};
 use crate::{DiffTag, SceneMesh, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -109,7 +111,11 @@ pub fn brep_solids_from_scene_mesh(mesh: &SceneMesh) -> Vec<BRepSolid> {
 
             let mut coedges = Vec::with_capacity(3);
             for (a, b) in [(vids[0], vids[1]), (vids[1], vids[2]), (vids[2], vids[0])] {
-                let (key, reversed) = if a < b { ((a, b), false) } else { ((b, a), true) };
+                let (key, reversed) = if a < b {
+                    ((a, b), false)
+                } else {
+                    ((b, a), true)
+                };
                 let edge_id = *edge_map.entry(key).or_insert_with(|| {
                     let id = edges.len() as u32;
                     edges.push(BRepEdge {
@@ -209,7 +215,9 @@ pub fn brep_to_ap242_string(
     title: &str,
 ) -> Result<String, String> {
     if solids.is_empty() && nurbs_faces.is_empty() {
-        return Err("brep_to_ap242_string: cannot export empty solids and empty nurbs_faces".into());
+        return Err(
+            "brep_to_ap242_string: cannot export empty solids and empty nurbs_faces".into(),
+        );
     }
 
     let mut w = Ap242Writer::new(title);
@@ -319,10 +327,7 @@ pub fn brep_to_ap242_string(
                 } => {
                     let (u, _) = ortho_basis(axis);
                     let ax = w.axis2_placement_3d(center, axis, u);
-                    (
-                        w.toroidal_surface(ax, major_r as f64, minor_r as f64),
-                        true,
-                    )
+                    (w.toroidal_surface(ax, major_r as f64, minor_r as f64), true)
                 }
             };
 
@@ -463,7 +468,13 @@ pub fn brep_to_ap242_string(
                 .get(&ann.target_face)
                 .or_else(|| part_entity_map.get(&ann.target_face))
             {
-                w.geometric_item_specific_usage(&ann.id, &ann.target_face, sa_id, primary_rep_id, target_ent);
+                w.geometric_item_specific_usage(
+                    &ann.id,
+                    &ann.target_face,
+                    sa_id,
+                    primary_rep_id,
+                    target_ent,
+                );
             }
             match ann.kind {
                 PmiKind::Datum => {
@@ -525,10 +536,7 @@ impl Ap242Writer {
             "#2 = APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering',2014,#1);"
         );
         let _ = writeln!(out, "#3 = PRODUCT_CONTEXT('',#1,'mechanical');");
-        let _ = writeln!(
-            out,
-            "#4 = PRODUCT('{safe_title}','{safe_title}','',(#3));"
-        );
+        let _ = writeln!(out, "#4 = PRODUCT('{safe_title}','{safe_title}','',(#3));");
         let _ = writeln!(out, "#5 = PRODUCT_DEFINITION_FORMATION('','',#4);");
         let _ = writeln!(
             out,
@@ -624,7 +632,10 @@ impl Ap242Writer {
         let dz = self.direction(z);
         let dx = self.direction(x);
         let id = self.alloc();
-        let _ = writeln!(self.out, "#{id} = AXIS2_PLACEMENT_3D('',#{cp},#{dz},#{dx});");
+        let _ = writeln!(
+            self.out,
+            "#{id} = AXIS2_PLACEMENT_3D('',#{cp},#{dz},#{dx});"
+        );
         id
     }
 
@@ -640,7 +651,12 @@ impl Ap242Writer {
         id
     }
 
-    fn b_spline_curve_with_knots(&mut self, curve: &NurbsCurve, start_cp: usize, end_cp: usize) -> usize {
+    fn b_spline_curve_with_knots(
+        &mut self,
+        curve: &NurbsCurve,
+        start_cp: usize,
+        end_cp: usize,
+    ) -> usize {
         let m = curve.control_points.len();
         let mut cp_ids = Vec::with_capacity(m);
         for (i, &pt) in curve.control_points.iter().enumerate() {
@@ -800,7 +816,13 @@ impl Ap242Writer {
         self.edge_loop(&[oe1, oe2])
     }
 
-    fn edge_curve(&mut self, v_start: usize, v_end: usize, curve_id: usize, same_sense: bool) -> usize {
+    fn edge_curve(
+        &mut self,
+        v_start: usize,
+        v_end: usize,
+        curve_id: usize,
+        same_sense: bool,
+    ) -> usize {
         let id = self.alloc();
         let s = if same_sense { ".T." } else { ".F." };
         let _ = writeln!(
@@ -886,7 +908,13 @@ impl Ap242Writer {
         id
     }
 
-    fn advanced_face(&mut self, name: &str, bound_ids: &[usize], surf_id: usize, same_sense: bool) -> usize {
+    fn advanced_face(
+        &mut self,
+        name: &str,
+        bound_ids: &[usize],
+        surf_id: usize,
+        same_sense: bool,
+    ) -> usize {
         let id = self.alloc();
         let safe_name = step_escape(name);
         let list: Vec<String> = bound_ids.iter().map(|i| format!("#{i}")).collect();
@@ -999,7 +1027,10 @@ impl Ap242Writer {
         let ssu = self.alloc();
         let _ = writeln!(self.out, "#{ssu} = SURFACE_STYLE_USAGE(.BOTH.,#{sss});");
         let psa = self.alloc();
-        let _ = writeln!(self.out, "#{psa} = PRESENTATION_STYLE_ASSIGNMENT((#{ssu}));");
+        let _ = writeln!(
+            self.out,
+            "#{psa} = PRESENTATION_STYLE_ASSIGNMENT((#{ssu}));"
+        );
         let si = self.alloc();
         let _ = writeln!(
             self.out,
@@ -1171,7 +1202,12 @@ pub fn import_ap242_step(step_text: &str) -> Result<StepAp242Document, String> {
             continue;
         };
         if rhs.starts_with('(') {
-            entities.insert(eid, RawEntity::Complex { body: rhs.to_string() });
+            entities.insert(
+                eid,
+                RawEntity::Complex {
+                    body: rhs.to_string(),
+                },
+            );
         } else if let Some((kind, args)) = split_entity_call(rhs) {
             entities.insert(
                 eid,
@@ -1355,7 +1391,10 @@ pub fn import_ap242_step(step_text: &str) -> Result<StepAp242Document, String> {
             let cname = parse_first_step_string(args).unwrap_or_default();
             let vals = parse_trailing_floats(args, 3);
             if vals.len() == 3 {
-                colour_map.insert(eid, (cname, [vals[0] as f32, vals[1] as f32, vals[2] as f32]));
+                colour_map.insert(
+                    eid,
+                    (cname, [vals[0] as f32, vals[1] as f32, vals[2] as f32]),
+                );
             }
         }
     }
@@ -1434,7 +1473,10 @@ pub fn import_ap242_step(step_text: &str) -> Result<StepAp242Document, String> {
                 });
             } else if kind == "DATUM_FEATURE" {
                 let strs = parse_all_step_strings(args);
-                let id_s = strs.first().cloned().unwrap_or_else(|| format!("DAT-{eid}"));
+                let id_s = strs
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| format!("DAT-{eid}"));
                 let label = strs.get(1).cloned().unwrap_or_default();
                 pmi.push(StepPmiAnnotation {
                     id: id_s,

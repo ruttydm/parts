@@ -137,11 +137,19 @@ fn gen_family_2_revolved(idx: usize, rng: &mut Rng64) -> Result<BRepSolid, Strin
             let r_out = r_in + rng.range(3.0, 9.0);
             let h = rng.range(5.0, 16.0);
             let sweep = rng.range(90.0, 300.0);
-            revolve(&[(r_in, 0.0), (r_out, 0.0), (r_out, h), (r_in, h)], sweep, &name)
+            revolve(
+                &[(r_in, 0.0), (r_out, 0.0), (r_out, h), (r_in, h)],
+                sweep,
+                &name,
+            )
         }
         3 => {
             let db = rng.range(10.0, 32.0);
-            let dt = if idx % 10 == 3 { 0.0 } else { rng.range(4.0, db * 0.8) };
+            let dt = if idx % 10 == 3 {
+                0.0
+            } else {
+                rng.range(4.0, db * 0.8)
+            };
             let h = rng.range(8.0, 28.0);
             cone_solid(db, dt, h, &name)
         }
@@ -190,7 +198,12 @@ fn gen_family_3_bool_union(idx: usize, rng: &mut Rng64) -> Result<BRepSolid, Str
             let a = box_solid(w, w, h, "base")?;
             let rz = rng.range(15.0, 75.0);
             let b = translate(
-                &rotate_xyz(&box_solid(w * 0.85, w * 0.85, h * 0.85, "rot")?, 0.0, 0.0, rz),
+                &rotate_xyz(
+                    &box_solid(w * 0.85, w * 0.85, h * 0.85, "rot")?,
+                    0.0,
+                    0.0,
+                    rz,
+                ),
                 rng.range(-2.0, 2.0),
                 rng.range(-2.0, 2.0),
                 rng.range(1.5, h * 0.4),
@@ -456,7 +469,11 @@ fn gen_family_8_drafts(idx: usize, rng: &mut Rng64) -> Result<BRepSolid, String>
     let name = format!("f08_drf_{idx:03}");
     let h = rng.range(6.0, 20.0);
     let raw_deg = rng.range(1.5, 12.0);
-    let draft_deg = if idx.is_multiple_of(2) { raw_deg } else { -raw_deg };
+    let draft_deg = if idx.is_multiple_of(2) {
+        raw_deg
+    } else {
+        -raw_deg
+    };
     match idx % 4 {
         0 => {
             let min_d = 2.0 * h * raw_deg.to_radians().tan() + 6.0;
@@ -625,11 +642,10 @@ fn step_corpus_5k_parametric_and_oracle() {
         .clamp(1, 16);
 
     type WorkerBatch = ([usize; 10], Vec<String>, Vec<(usize, usize, BRepSolid)>);
-    let worker_results: Vec<WorkerBatch> =
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(n_workers);
-            for wid in 0..n_workers {
-                handles.push(scope.spawn(move || {
+    let worker_results: Vec<WorkerBatch> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(n_workers);
+        for wid in 0..n_workers {
+            handles.push(scope.spawn(move || {
                     let mut fam_passed = [0usize; 10];
                     let mut fam_failures = Vec::new();
                     let mut fam_samples = Vec::new();
@@ -714,12 +730,12 @@ fn step_corpus_5k_parametric_and_oracle() {
 
                     (fam_passed, fam_failures, fam_samples)
                 }));
-            }
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("corpus worker thread"))
-                .collect()
-        });
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("corpus worker thread"))
+            .collect()
+    });
 
     let mut total_passed = 0usize;
     let mut family_passed = [0usize; 10];
@@ -885,8 +901,8 @@ fn step_corpus_5k_parametric_and_oracle() {
     );
     fs::write(&manifest_path, &manifest_json).expect("write 5k manifest.json");
 
-    let oracle_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/oracles/step_occt_oracle.py");
+    let oracle_script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/oracles/step_occt_oracle.py");
     assert!(oracle_script.exists(), "missing step_occt_oracle.py");
 
     let output = Command::new("python3")

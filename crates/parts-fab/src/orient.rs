@@ -266,12 +266,8 @@ pub fn recommend_orientation(
             };
             composite = composite.clamp(0.0, 1.0);
 
-            let rationale = build_candidate_rationale(
-                r,
-                upright_strength,
-                upright_overhang,
-                has_fea,
-            );
+            let rationale =
+                build_candidate_rationale(r, upright_strength, upright_overhang, has_fea);
 
             OrientationCandidate {
                 orientation: r.orientation,
@@ -423,9 +419,7 @@ fn build_candidate_rationale(
                 "aligns peak tensile zone with XY layers (+{gain_pct:.0}% interlayer strength)"
             ));
         } else if gain_pct < -5.0 {
-            reasons.push(format!(
-                "reduces interlayer strength ({gain_pct:.0}%)"
-            ));
+            reasons.push(format!("reduces interlayer strength ({gain_pct:.0}%)"));
         } else {
             reasons.push(format!(
                 "maintains {:.0}% interlayer strength",

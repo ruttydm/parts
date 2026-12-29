@@ -108,9 +108,18 @@ fn assert_declarative_watertight_and_strict_check(
         String::from_utf8_lossy(&out.stderr)
     );
     let check_json: Value = serde_json::from_slice(&out.stdout).expect("valid check json");
-    assert_eq!(check_json["passed"], true, "Design #{id:02} check json: {check_json}");
-    assert_eq!(check_json["fail_count"], 0, "Design #{id:02} fails: {check_json}");
-    assert_eq!(check_json["warn_count"], 0, "Design #{id:02} warns: {check_json}");
+    assert_eq!(
+        check_json["passed"], true,
+        "Design #{id:02} check json: {check_json}"
+    );
+    assert_eq!(
+        check_json["fail_count"], 0,
+        "Design #{id:02} fails: {check_json}"
+    );
+    assert_eq!(
+        check_json["warn_count"], 0,
+        "Design #{id:02} warns: {check_json}"
+    );
     assert_eq!(check_json["watertight"], true);
     assert_eq!(check_json["clash_count"], 0);
 
@@ -171,7 +180,11 @@ fn assert_valid_dxf_and_pdf(dxf_path: &Path, pdf_path: &Path) {
     let pdf = std::fs::read(pdf_path)
         .unwrap_or_else(|e| panic!("failed to read PDF {}: {e}", pdf_path.display()));
     assert!(pdf.starts_with(b"%PDF-"), "invalid PDF header");
-    assert!(pdf.len() > 400, "unexpectedly tiny PDF ({} bytes)", pdf.len());
+    assert!(
+        pdf.len() > 400,
+        "unexpectedly tiny PDF ({} bytes)",
+        pdf.len()
+    );
 }
 
 // ============================================================================
@@ -905,7 +918,13 @@ fn gauntlet_01_fpv_quadcopter_motor_arm() {
         &dir,
     );
 
-    let out = run_parts(&["try", file.to_str().unwrap(), "--modal", "--gradients", "--json"]);
+    let out = run_parts(&[
+        "try",
+        file.to_str().unwrap(),
+        "--modal",
+        "--gradients",
+        "--json",
+    ]);
     assert!(
         out.status.success(),
         "01 parts try failed:\n{}\n{}",
@@ -942,7 +961,11 @@ fn gauntlet_02_handlebar_bike_light_quick_release_mount() {
         &dir,
     );
 
-    let clamp = mesh.parts.iter().find(|p| p.name == "handlebar_clamp").unwrap();
+    let clamp = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "handlebar_clamp")
+        .unwrap();
     let rail = mesh.parts.iter().find(|p| p.name == "light_rail").unwrap();
     assert!(
         (rail.bounds.min.z - (clamp.bounds.max.z + 0.2)).abs() < 0.05,
@@ -1057,7 +1080,11 @@ fn gauntlet_06_planetary_3to1_involute_gear_reducer_stage() {
         &dir,
     );
     assert_eq!(mesh.parts.len(), 2);
-    let carrier = mesh.parts.iter().find(|p| p.name == "carrier_plate").unwrap();
+    let carrier = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "carrier_plate")
+        .unwrap();
     let sun = mesh.parts.iter().find(|p| p.name == "sun_gear").unwrap();
     assert!(
         (sun.bounds.min.z - (carrier.bounds.max.z + 0.4)).abs() < 0.05,
@@ -1112,7 +1139,10 @@ fn gauntlet_08_sheet_metal_nema23_stepper_l_bracket() {
     assert_eq!(body["bend_count"], 1);
     let flat_w = body["flat_width_mm"].as_f64().unwrap();
     let flat_l = body["flat_length_mm"].as_f64().unwrap();
-    assert!((flat_w - 60.0).abs() < 0.1, "expected 60 mm flat width, got {flat_w}");
+    assert!(
+        (flat_w - 60.0).abs() < 0.1,
+        "expected 60 mm flat width, got {flat_w}"
+    );
     // Analytical K=0.40 bend deduction: 60 + 57 - (2*(2.5+2.0) - pi/2*(2.5+0.40*2.0)) = 113.1836 mm
     assert!(
         (flat_l - 113.1836).abs() < 0.1,
@@ -1265,7 +1295,11 @@ fn gauntlet_14_bolted_waterproof_ip65_junction_box() {
         DESIGN_14_IP65_JUNCTION_BOX,
         &dir,
     );
-    let body_p = mesh.parts.iter().find(|p| p.name == "junction_body").unwrap();
+    let body_p = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "junction_body")
+        .unwrap();
     let lid_p = mesh.parts.iter().find(|p| p.name == "gasket_lid").unwrap();
     assert!(
         (lid_p.bounds.min.z - (body_p.bounds.max.z + 0.2)).abs() < 0.05,
@@ -1413,7 +1447,11 @@ fn gauntlet_20_multi_process_hybrid_robotic_wrist_bracket() {
 
     // 1. Real 3D mate verification: sheet_gusset mated to cnc_base.top + 0.3 mm
     let base = mesh.parts.iter().find(|p| p.name == "cnc_base").unwrap();
-    let gusset = mesh.parts.iter().find(|p| p.name == "sheet_gusset").unwrap();
+    let gusset = mesh
+        .parts
+        .iter()
+        .find(|p| p.name == "sheet_gusset")
+        .unwrap();
     assert!(
         (gusset.bounds.min.z - (base.bounds.max.z + 0.3)).abs() < 0.05,
         "sheet_gusset did not mate cleanly onto cnc_base.top + 0.3 mm"

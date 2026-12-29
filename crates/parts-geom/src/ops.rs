@@ -82,14 +82,7 @@ pub fn extrude(profile: &Profile2D, height: f32, name: &str) -> Result<BRepSolid
     // Build outer boundary loops & lateral faces
     let outer_ccw = profile.outer.clone().ensure_ccw();
     let (bot_outer_loop, top_outer_loop) = build_contour_prism(
-        &mut solid,
-        &outer_ccw,
-        frame,
-        height,
-        false,
-        name,
-        "outer",
-        true,
+        &mut solid, &outer_ccw, frame, height, false, name, "outer", true,
     );
 
     let mut bot_loops = vec![bot_outer_loop];
@@ -100,20 +93,10 @@ pub fn extrude(profile: &Profile2D, height: f32, name: &str) -> Result<BRepSolid
         if hole.points.len() < 3 {
             continue;
         }
-        let role = hole
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("hole[{hi}]"));
+        let role = hole.name.clone().unwrap_or_else(|| format!("hole[{hi}]"));
         let hole_ccw = hole.clone().ensure_ccw();
         let (bot_h, top_h) = build_contour_prism(
-            &mut solid,
-            &hole_ccw,
-            frame,
-            height,
-            true,
-            name,
-            &role,
-            true,
+            &mut solid, &hole_ccw, frame, height, true, name, &role, true,
         );
         bot_loops.push(bot_h);
         top_loops.push(top_h);
@@ -593,7 +576,9 @@ pub fn box_solid(w: f32, d: f32, h: f32, name: &str) -> Result<BRepSolid, String
 /// Exact analytic cylinder centered at XY `(0, 0)` with diameter `d` and height `h` (`z in [0, h]`).
 pub fn cylinder_solid(d: f32, h: f32, name: &str) -> Result<BRepSolid, String> {
     if d <= 1e-4 || h <= 1e-4 {
-        return Err(format!("cylinder dimensions must be positive (d={d}, h={h})"));
+        return Err(format!(
+            "cylinder dimensions must be positive (d={d}, h={h})"
+        ));
     }
     extrude(&Profile2D::circle(d), h, name)
 }
@@ -943,14 +928,10 @@ pub fn mirror(solid: &BRepSolid, axis: MirrorAxis) -> BRepSolid {
                 *u_axis = reflect(*u_axis).normalize();
             }
             AnalyticSurface::Cylinder {
-                origin,
-                axis: c_ax,
-                ..
+                origin, axis: c_ax, ..
             }
             | AnalyticSurface::Cone {
-                origin,
-                axis: c_ax,
-                ..
+                origin, axis: c_ax, ..
             } => {
                 *origin = reflect(*origin);
                 *c_ax = reflect(*c_ax).normalize();
@@ -959,9 +940,7 @@ pub fn mirror(solid: &BRepSolid, axis: MirrorAxis) -> BRepSolid {
                 *center = reflect(*center);
             }
             AnalyticSurface::Torus {
-                center,
-                axis: t_ax,
-                ..
+                center, axis: t_ax, ..
             } => {
                 *center = reflect(*center);
                 *t_ax = reflect(*t_ax).scale(-1.0).normalize();
@@ -1001,7 +980,10 @@ impl BRepSolid {
 /// chamfer) into a prismatic `BRepSolid`, preserving exact analytic `Cylinder`/`Cone` faces!
 pub fn add_bore(solid: &BRepSolid, spec: BoreSpec) -> Result<BRepSolid, String> {
     if spec.diameter <= 1e-4 {
-        return Err(format!("bore diameter must be positive, got {}", spec.diameter));
+        return Err(format!(
+            "bore diameter must be positive, got {}",
+            spec.diameter
+        ));
     }
     let ax = if spec.axis.len() > 1e-5 {
         spec.axis.normalize()
@@ -1075,7 +1057,9 @@ pub fn add_bore(solid: &BRepSolid, spec: BoreSpec) -> Result<BRepSolid, String> 
     let pname = out.name.clone();
     let color = out.color;
 
-    let cbore = spec.counterbore.filter(|&(cd, ch)| cd > spec.diameter + 1e-3 && ch > 1e-4 && ch < total_depth - 1e-3);
+    let cbore = spec
+        .counterbore
+        .filter(|&(cd, ch)| cd > spec.diameter + 1e-3 && ch > 1e-4 && ch < total_depth - 1e-3);
     let top_outer_r = cbore.map(|(cd, _)| cd * 0.5).unwrap_or(bore_r);
     let cham = spec
         .chamfer
@@ -1300,8 +1284,11 @@ pub fn cut_pocket(
         return Err(format!("cut_pocket '{name}': depth must be positive"));
     }
     let cent = contour_centroid(&profile_2d.outer);
-    let entry_idx = find_planar_face_containing(solid, Vec3::new(cent.x, cent.y, 0.0), Vec3::Z, true)
-        .ok_or_else(|| format!("cut_pocket '{name}': no top planar face contains pocket center"))?;
+    let entry_idx =
+        find_planar_face_containing(solid, Vec3::new(cent.x, cent.y, 0.0), Vec3::Z, true)
+            .ok_or_else(|| {
+                format!("cut_pocket '{name}': no top planar face contains pocket center")
+            })?;
     cut_pocket_on_face_idx(solid, entry_idx, name, profile_2d, depth)
 }
 
@@ -1315,7 +1302,9 @@ pub fn cut_pocket_on_face(
     depth: f32,
 ) -> Result<BRepSolid, String> {
     if depth <= 1e-4 {
-        return Err(format!("cut_pocket_on_face '{name}': depth must be positive"));
+        return Err(format!(
+            "cut_pocket_on_face '{name}': depth must be positive"
+        ));
     }
     let fid = solid
         .resolve_face(face_selector)
@@ -1372,10 +1361,7 @@ fn cut_pocket_on_face_idx(
         {
             let fc = fo.dot(n);
             let dist = entry_coord - fc;
-            if dist > 1e-3
-                && dist <= depth + 1e-2
-                && point_inside_planar_face(solid, f, cent_3d)
-            {
+            if dist > 1e-3 && dist <= depth + 1e-2 && point_inside_planar_face(solid, f, cent_3d) {
                 let replace = through_exit.is_none_or(|(_, best_d)| dist < best_d);
                 if replace {
                     through_exit = Some((idx, dist));
@@ -1460,7 +1446,9 @@ pub fn shell_open_top(solid: &BRepSolid, wall: f32, floor: f32) -> Result<BRepSo
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99))
+        .filter(
+            |(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99),
+        )
         .max_by(|(_, a), (_, b)| {
             let za = match a.surface {
                 AnalyticSurface::Plane { origin, .. } => origin.z,
@@ -1758,7 +1746,9 @@ pub fn chamfer_top_bottom(solid: &BRepSolid, dist: f32) -> Result<BRepSolid, Str
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99))
+        .filter(
+            |(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99),
+        )
         .max_by(|(_, a), (_, b)| {
             let za = match a.surface {
                 AnalyticSurface::Plane { origin, .. } => origin.z,
@@ -1835,7 +1825,12 @@ pub fn chamfer_top_bottom(solid: &BRepSolid, dist: f32) -> Result<BRepSolid, Str
     }
 
     let z_levels = [z0, z0 + dist, z1 - dist, z1];
-    let rings_2d = [&inset_ccw.points, &outer_ccw.points, &outer_ccw.points, &inset_ccw.points];
+    let rings_2d = [
+        &inset_ccw.points,
+        &outer_ccw.points,
+        &outer_ccw.points,
+        &inset_ccw.points,
+    ];
 
     let mut ring_v: Vec<Vec<u32>> = Vec::with_capacity(4);
     let mut ring_e: Vec<Vec<u32>> = Vec::with_capacity(4);
@@ -1975,10 +1970,7 @@ pub fn chamfer_top_bottom(solid: &BRepSolid, dist: f32) -> Result<BRepSolid, Str
             && let Ok(c) = extract_top_face_contour_2d(solid, fi)
         {
             let depth = (z1 - origin.z).max(0.05);
-            let raw_name = f
-                .path
-                .strip_prefix(&format!("{pname}."))
-                .unwrap_or(&f.path);
+            let raw_name = f.path.strip_prefix(&format!("{pname}.")).unwrap_or(&f.path);
             let feat_name = raw_name
                 .strip_suffix("_floor")
                 .or_else(|| raw_name.strip_suffix(".floor"))
@@ -2049,7 +2041,9 @@ pub fn fillet_vertical_corners(solid: &BRepSolid, r: f32) -> Result<BRepSolid, S
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99))
+        .filter(
+            |(_, f)| matches!(f.surface, AnalyticSurface::Plane { normal, .. } if normal.z > 0.99),
+        )
         .max_by(|(_, a), (_, b)| {
             let za = match a.surface {
                 AnalyticSurface::Plane { origin, .. } => origin.z,
@@ -2066,11 +2060,7 @@ pub fn fillet_vertical_corners(solid: &BRepSolid, r: f32) -> Result<BRepSolid, S
 
     let outer = extract_top_face_contour_2d(solid, top_idx)?;
     let holes = extract_face_hole_contours_2d(solid, top_idx);
-    let rounded_prof = Profile2D {
-        outer,
-        holes,
-    }
-    .round_corners(r);
+    let rounded_prof = Profile2D { outer, holes }.round_corners(r);
 
     let mut out = extrude(&rounded_prof, h, &solid.name)?;
     if z0.abs() > 1e-5 {
@@ -2481,7 +2471,11 @@ fn build_contour_prism(
     role_prefix: &str,
     from_extrude: bool,
 ) -> (FaceLoop, FaceLoop) {
-    let creator = if from_extrude { "extrude" } else { "cut_pocket" };
+    let creator = if from_extrude {
+        "extrude"
+    } else {
+        "cut_pocket"
+    };
     let color = solid.color;
 
     // 1. Exact full Circle contour -> single exact 360° Cylinder face!
@@ -3003,7 +2997,10 @@ fn contour_centroid(c: &Contour2D) -> Vec2 {
 
 /// Reconstruct the exact 2D outer contour (preserving `Circle` / `RoundedRect` / `Slot` metadata)
 /// of a horizontal planar face.
-pub(crate) fn extract_top_face_contour_2d(solid: &BRepSolid, face_idx: usize) -> Result<Contour2D, String> {
+pub(crate) fn extract_top_face_contour_2d(
+    solid: &BRepSolid,
+    face_idx: usize,
+) -> Result<Contour2D, String> {
     let face = &solid.faces[face_idx];
     let outer_lp = face
         .loops

@@ -262,7 +262,8 @@ impl XpbdWorld {
                         if denom <= 1e-12 {
                             continue;
                         }
-                        let err = self.bodies[body_b].angle_rad - ratio * self.bodies[body_a].angle_rad;
+                        let err =
+                            self.bodies[body_b].angle_rad - ratio * self.bodies[body_a].angle_rad;
                         let d_lambda = -err / denom;
                         self.bodies[body_a].angle_rad += wa * (-ratio) * d_lambda;
                         self.bodies[body_b].angle_rad += wb * d_lambda;
@@ -490,7 +491,10 @@ pub fn run_try_it_suite(
             assertions.push(TryItAssertion {
                 name: "expect_sweep_clear".into(),
                 passed: sweep_ok,
-                measured: format!("clear={}, min_gap={:.3} mm", sweep_ok, sweep.min_clearance_mm),
+                measured: format!(
+                    "clear={}, min_gap={:.3} mm",
+                    sweep_ok, sweep.min_clearance_mm
+                ),
                 expected: "collision-free across 0..115 deg".into(),
             });
 
@@ -514,7 +518,10 @@ pub fn run_try_it_suite(
                     "strain {:.2}% (insert {:.1} N, hold {:.1} N)",
                     snap.max_strain_pct, snap.peak_insertion_n, snap.retention_n
                 ),
-                expected: format!("<= {:.2}% allowable ({})", snap.allowable_strain_pct, material),
+                expected: format!(
+                    "<= {:.2}% allowable ({})",
+                    snap.allowable_strain_pct, material
+                ),
             });
             snap_fit = Some(snap);
 
@@ -573,7 +580,10 @@ pub fn run_try_it_suite(
             assertions.push(TryItAssertion {
                 name: "expect_latch_latches".into(),
                 passed: latched,
-                measured: format!("final angle {:.2}° (KE {:.3} mJ)", final_deg, final_frame.kinetic_energy_mj),
+                measured: format!(
+                    "final angle {:.2}° (KE {:.3} mJ)",
+                    final_deg, final_frame.kinetic_energy_mj
+                ),
                 expected: "latched within 0°..5° after 1.0 s".into(),
             });
 
@@ -690,7 +700,10 @@ pub fn run_try_it_suite(
             assertions.push(TryItAssertion {
                 name: "expect_sweep_clear".into(),
                 passed: sweep.clear,
-                measured: format!("clear={}, min_gap={:.3} mm", sweep.clear, sweep.min_clearance_mm),
+                measured: format!(
+                    "clear={}, min_gap={:.3} mm",
+                    sweep.clear, sweep.min_clearance_mm
+                ),
                 expected: "collision-free lid drop-in".into(),
             });
 
@@ -874,7 +887,10 @@ pub fn run_try_it_suite(
             assertions.push(TryItAssertion {
                 name: "expect_lid_snap_safe".into(),
                 passed: snap.passes_strain,
-                measured: format!("strain {:.2}% (hold {:.1} N)", snap.max_strain_pct, snap.retention_n),
+                measured: format!(
+                    "strain {:.2}% (hold {:.1} N)",
+                    snap.max_strain_pct, snap.retention_n
+                ),
                 expected: format!("<= {:.2}% allowable", snap.allowable_strain_pct),
             });
             snap_fit = Some(snap);

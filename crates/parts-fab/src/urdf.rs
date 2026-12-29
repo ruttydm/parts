@@ -30,10 +30,8 @@ pub struct RigidInertia {
 impl RigidInertia {
     /// Verify Sylvester's criterion and triangle inequalities for a physically valid inertia tensor.
     pub fn is_positive_definite(&self) -> bool {
-        check_inertia_positive_definite(
-            self.ixx, self.iyy, self.izz, self.ixy, self.ixz, self.iyz,
-        )
-        .is_ok()
+        check_inertia_positive_definite(self.ixx, self.iyy, self.izz, self.ixy, self.ixz, self.iyz)
+            .is_ok()
     }
 }
 
@@ -251,26 +249,11 @@ pub fn compute_mesh_inertia_kg_m2(
         let d120 = det / 120.0;
 
         m_xx += d60
-            * (a[0] * a[0]
-                + b[0] * b[0]
-                + c[0] * c[0]
-                + a[0] * b[0]
-                + b[0] * c[0]
-                + c[0] * a[0]);
+            * (a[0] * a[0] + b[0] * b[0] + c[0] * c[0] + a[0] * b[0] + b[0] * c[0] + c[0] * a[0]);
         m_yy += d60
-            * (a[1] * a[1]
-                + b[1] * b[1]
-                + c[1] * c[1]
-                + a[1] * b[1]
-                + b[1] * c[1]
-                + c[1] * a[1]);
+            * (a[1] * a[1] + b[1] * b[1] + c[1] * c[1] + a[1] * b[1] + b[1] * c[1] + c[1] * a[1]);
         m_zz += d60
-            * (a[2] * a[2]
-                + b[2] * b[2]
-                + c[2] * c[2]
-                + a[2] * b[2]
-                + b[2] * c[2]
-                + c[2] * a[2]);
+            * (a[2] * a[2] + b[2] * b[2] + c[2] * c[2] + a[2] * b[2] + b[2] * c[2] + c[2] * a[2]);
 
         m_xy += d120
             * (2.0 * (a[0] * a[1] + b[0] * b[1] + c[0] * c[1])
@@ -457,10 +440,9 @@ pub fn urdf_joints_from_decls(
             f64::from(d.axis[1]),
             f64::from(d.axis[2]),
         ];
-        let axis_norm = (axis_raw[0] * axis_raw[0]
-            + axis_raw[1] * axis_raw[1]
-            + axis_raw[2] * axis_raw[2])
-            .sqrt();
+        let axis_norm =
+            (axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+                .sqrt();
         let axis_xyz = if axis_norm > 1e-6 {
             [
                 axis_raw[0] / axis_norm,
@@ -861,11 +843,7 @@ fn find_pivot_for_part(
         if let Some(f) = mesh.faces.iter().find(|fm| fm.path == *hint)
             && let SurfaceKind::Cylinder { axis, .. } = f.kind
         {
-            let norm_ax = normalize_vec3([
-                f64::from(axis.x),
-                f64::from(axis.y),
-                f64::from(axis.z),
-            ]);
+            let norm_ax = normalize_vec3([f64::from(axis.x), f64::from(axis.y), f64::from(axis.z)]);
             return (
                 [
                     f64::from(f.centroid.x) * MM_TO_M,
@@ -877,9 +855,11 @@ fn find_pivot_for_part(
         }
     }
     // Fallback: look for any cylindrical bore on the part itself
-    if let Some(f) = mesh.faces.iter().find(|fm| {
-        fm.part_id == part.part_id && matches!(fm.kind, SurfaceKind::Cylinder { .. })
-    }) && let SurfaceKind::Cylinder { axis, .. } = f.kind
+    if let Some(f) = mesh
+        .faces
+        .iter()
+        .find(|fm| fm.part_id == part.part_id && matches!(fm.kind, SurfaceKind::Cylinder { .. }))
+        && let SurfaceKind::Cylinder { axis, .. } = f.kind
     {
         let norm_ax = normalize_vec3([f64::from(axis.x), f64::from(axis.y), f64::from(axis.z)]);
         return (
@@ -960,10 +940,8 @@ pub fn export_urdf(
         })
         .collect();
 
-    let children_set: HashSet<String> = active_joints
-        .iter()
-        .map(|j| j.child_link.clone())
-        .collect();
+    let children_set: HashSet<String> =
+        active_joints.iter().map(|j| j.child_link.clone()).collect();
 
     let root_link = link_names
         .iter()
@@ -1137,11 +1115,7 @@ pub fn export_urdf(
             xml_escape(&j.name),
             j.joint_type.as_str()
         );
-        let _ = writeln!(
-            xml,
-            "    <parent link=\"{}\"/>",
-            xml_escape(&j.parent_link)
-        );
+        let _ = writeln!(xml, "    <parent link=\"{}\"/>", xml_escape(&j.parent_link));
         let _ = writeln!(xml, "    <child link=\"{}\"/>", xml_escape(&j.child_link));
         let _ = writeln!(
             xml,
@@ -1221,8 +1195,12 @@ pub fn write_urdf_bundle(
     let validation = validate_urdf(&pkg.urdf_xml)?;
 
     let meshes_dir = out_dir.join("meshes");
-    fs::create_dir_all(&meshes_dir)
-        .map_err(|e| format!("failed to create URDF meshes dir '{}': {e}", meshes_dir.display()))?;
+    fs::create_dir_all(&meshes_dir).map_err(|e| {
+        format!(
+            "failed to create URDF meshes dir '{}': {e}",
+            meshes_dir.display()
+        )
+    })?;
 
     let urdf_path = out_dir.join(format!("{}.urdf", pkg.robot_name));
     fs::write(&urdf_path, pkg.urdf_xml.as_bytes())
@@ -1390,7 +1368,9 @@ pub fn validate_urdf(xml: &str) -> Result<UrdfValidationReport, String> {
         if let Some(close_name_raw) = trimmed.strip_prefix('/') {
             let close_name = close_name_raw.trim();
             let Some(expected) = stack.pop() else {
-                return Err(format!("unexpected closing tag `</{close_name}>` with empty stack"));
+                return Err(format!(
+                    "unexpected closing tag `</{close_name}>` with empty stack"
+                ));
             };
             if expected != close_name {
                 return Err(format!(
@@ -1470,9 +1450,9 @@ pub fn validate_urdf(xml: &str) -> Result<UrdfValidationReport, String> {
             "inertia" => {
                 if let Some(lk) = cur_link.as_mut() {
                     let get_f = |k: &str| -> Result<f64, String> {
-                        let vs = attrs.get(k).ok_or_else(|| {
-                            format!("link `{}` <inertia> missing `{k}`", lk.name)
-                        })?;
+                        let vs = attrs
+                            .get(k)
+                            .ok_or_else(|| format!("link `{}` <inertia> missing `{k}`", lk.name))?;
                         vs.parse::<f64>().map_err(|_| {
                             format!("link `{}` invalid inertia `{k}=\"{vs}\"`", lk.name)
                         })
@@ -1751,8 +1731,7 @@ fn check_inertia_positive_definite(
     if det2 <= 0.0 {
         return Err(format!("2x2 leading principal minor <= 0 ({det2:.3e})"));
     }
-    let det3 = ixx * (iyy * izz - iyz * iyz)
-        - ixy * (ixy * izz - iyz * ixz)
+    let det3 = ixx * (iyy * izz - iyz * iyz) - ixy * (ixy * izz - iyz * ixz)
         + ixz * (ixy * iyz - iyy * ixz);
     if det3 <= 0.0 {
         return Err(format!(
@@ -1770,13 +1749,10 @@ fn validate_joint_axis_and_limits(jt: &ParsedJoint, require_limit: bool) -> Resu
         }
     }
     if require_limit {
-        let (lower, upper, effort, velocity) = jt.limit.ok_or_else(|| {
-            format!("{} joint `{}` requires <limit>", jt.jtype, jt.name)
-        })?;
-        if !lower.is_finite()
-            || !upper.is_finite()
-            || !effort.is_finite()
-            || !velocity.is_finite()
+        let (lower, upper, effort, velocity) = jt
+            .limit
+            .ok_or_else(|| format!("{} joint `{}` requires <limit>", jt.jtype, jt.name))?;
+        if !lower.is_finite() || !upper.is_finite() || !effort.is_finite() || !velocity.is_finite()
         {
             return Err(format!("joint `{}` has non-finite limit values", jt.name));
         }
@@ -1999,9 +1975,21 @@ assembly {
         assert_eq!(val.revolute_joints, 2); // hinge + helical lead
         assert_eq!(val.prismatic_joints, 1); // slider
         assert_eq!(val.fixed_joints, 1); // lock
-        assert!(pkg.urdf_xml.contains("<joint name=\"hinge\" type=\"revolute\">"));
-        assert!(pkg.urdf_xml.contains("<joint name=\"slider\" type=\"prismatic\">"));
-        assert!(pkg.urdf_xml.contains("<joint name=\"lead\" type=\"revolute\">"));
-        assert!(pkg.urdf_xml.contains("<joint name=\"lock\" type=\"fixed\">"));
+        assert!(
+            pkg.urdf_xml
+                .contains("<joint name=\"hinge\" type=\"revolute\">")
+        );
+        assert!(
+            pkg.urdf_xml
+                .contains("<joint name=\"slider\" type=\"prismatic\">")
+        );
+        assert!(
+            pkg.urdf_xml
+                .contains("<joint name=\"lead\" type=\"revolute\">")
+        );
+        assert!(
+            pkg.urdf_xml
+                .contains("<joint name=\"lock\" type=\"fixed\">")
+        );
     }
 }

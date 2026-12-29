@@ -111,9 +111,7 @@ fn oracle_bearing_block_plane_plane_and_cylinder_cylinder_caliper() {
         "expected 54.000 mm mount pitch, got {:.4} mm",
         cc_named.primary_mm
     );
-    assert!(
-        (cc_named.coaxiality_mm.expect("parallel coaxiality") - 54.0).abs() < 0.05
-    );
+    assert!((cc_named.coaxiality_mm.expect("parallel coaxiality") - 54.0).abs() < 0.05);
     let (da, db) = cc_named.bore_diameters_mm.expect("bore diameters");
     assert!(
         (da - 4.50).abs() < 0.02 && (db - 4.50).abs() < 0.02,
@@ -157,8 +155,7 @@ fn oracle_bearing_block_plane_plane_and_cylinder_cylinder_caliper() {
         "expected 48.000 mm pitch, got {:.4} mm",
         cc48.primary_mm
     );
-    let seat_to_mount =
-        measure_face_paths(&block48, "seat", "mounts[0]").expect("seat..mounts[0]");
+    let seat_to_mount = measure_face_paths(&block48, "seat", "mounts[0]").expect("seat..mounts[0]");
     assert_eq!(seat_to_mount.kind, CaliperKind::CylinderToCylinder);
     assert!(
         (seat_to_mount.primary_mm - 24.0).abs() < 0.05,
@@ -173,8 +170,8 @@ fn oracle_bearing_block_plane_plane_and_cylinder_cylinder_caliper() {
     let plate = box_solid(72.0, 32.0, 14.0, "block").expect("14 mm block");
     let plate = add_bore(&plate, BoreSpec::through("mounts[0]", [-24.0, 0.0], 6.0))
         .expect("bore mounts[0]");
-    let plate = add_bore(&plate, BoreSpec::through("mounts[1]", [24.0, 0.0], 6.0))
-        .expect("bore mounts[1]");
+    let plate =
+        add_bore(&plate, BoreSpec::through("mounts[1]", [24.0, 0.0], 6.0)).expect("bore mounts[1]");
     let plate_mesh = plate.tessellate(0.05);
 
     let h14 = measure_face_paths(&plate_mesh, "bottom", "top").expect("14 mm block bottom..top");
@@ -186,8 +183,7 @@ fn oracle_bearing_block_plane_plane_and_cylinder_cylinder_caliper() {
     );
     assert!((h14.angle_deg.unwrap() - 180.0).abs() < 0.1);
 
-    let b48 =
-        measure_face_paths(&plate_mesh, "mounts[0]", "mounts[1]").expect("14 mm block bores");
+    let b48 = measure_face_paths(&plate_mesh, "mounts[0]", "mounts[1]").expect("14 mm block bores");
     assert_eq!(b48.kind, CaliperKind::CylinderToCylinder);
     assert!(
         (b48.primary_mm - 48.0).abs() < 0.05,
@@ -240,8 +236,7 @@ fn oracle_cylinder_to_plane_axis_distance_and_wall_clearance() {
     assert!((cp.delta_xyz_mm[2] + 32.0).abs() < 0.05);
 
     // Reversed Plane -> Cylinder order: housing.base_top (z=8.0) <-> housing.seat (z=32.0, r=11.10)
-    let pc = measure_face_paths(&mesh, "housing.base_top", "housing.seat")
-        .expect("base_top..seat");
+    let pc = measure_face_paths(&mesh, "housing.base_top", "housing.seat").expect("base_top..seat");
     assert_eq!(pc.kind, CaliperKind::CylinderToPlane);
     assert!(
         (pc.primary_mm - 24.0).abs() < 0.05,
@@ -328,8 +323,18 @@ fn oracle_headless_png_caliper_overlay_adds_vivid_amber_dimension_line() {
         for y in 0..h {
             for x in 0..w {
                 let i = ((y * w + x) * 4) as usize;
-                let pa = [base_rgba[i], base_rgba[i + 1], base_rgba[i + 2], base_rgba[i + 3]];
-                let pb = [cal_rgba[i], cal_rgba[i + 1], cal_rgba[i + 2], cal_rgba[i + 3]];
+                let pa = [
+                    base_rgba[i],
+                    base_rgba[i + 1],
+                    base_rgba[i + 2],
+                    base_rgba[i + 3],
+                ];
+                let pb = [
+                    cal_rgba[i],
+                    cal_rgba[i + 1],
+                    cal_rgba[i + 2],
+                    cal_rgba[i + 3],
+                ];
                 let diff = (pa[0] as i32 - pb[0] as i32).abs()
                     + (pa[1] as i32 - pb[1] as i32).abs()
                     + (pa[2] as i32 - pb[2] as i32).abs();

@@ -307,7 +307,10 @@ fn sendcutsend_dfm_oracle_catches_every_failure_class_and_passes_compliant_brack
     for (name, src) in [
         ("bearing_block", sample_bearing_block_source()),
         ("cable_clip", sample_cable_clip_source()),
-        ("electronics_enclosure", sample_electronics_enclosure_source()),
+        (
+            "electronics_enclosure",
+            sample_electronics_enclosure_source(),
+        ),
         ("geared_latch", sample_geared_latch_source()),
         ("servo_bracket", sample_bearing_block_source()),
     ] {
@@ -336,7 +339,13 @@ fn dxf_r12_export_and_strict_parser_verification() {
     assert_eq!(ver.insunits, Some(4));
     assert!(ver.ltypes.contains(&"CONTINUOUS".to_string()));
     assert!(ver.ltypes.contains(&"DASHED".to_string()));
-    for req_layer in ["OUTER_CUT", "INNER_CUT", "BEND_UP", "BEND_DOWN", "ETCH_TEXT"] {
+    for req_layer in [
+        "OUTER_CUT",
+        "INNER_CUT",
+        "BEND_UP",
+        "BEND_DOWN",
+        "ETCH_TEXT",
+    ] {
         assert!(
             ver.layers.iter().any(|l| l == req_layer),
             "missing DXF layer `{req_layer}`"
@@ -419,7 +428,10 @@ fn pdf_1_to_1_cut_template_scale_bar_orientation_and_multipage_tiling() {
     assert!(pdf_str.contains("VERIFY 1:1 SCALE = 100.0 mm BEFORE CUTTING"));
     assert!(pdf_str.contains("DFM PASS"));
     assert!(pdf_str.contains("[5 3] 0 d"), "expected dashed bend lines");
-    assert!(pdf_str.contains(" c\n"), "expected cubic Bezier exact hole circles");
+    assert!(
+        pdf_str.contains(" c\n"),
+        "expected cubic Bezier exact hole circles"
+    );
 
     // 2. Wide flat part (220 x 110 mm) automatically chooses A4 Landscape (1 page)
     let wide_spec = SheetPartSpec {
@@ -466,7 +478,10 @@ fn pdf_1_to_1_cut_template_scale_bar_orientation_and_multipage_tiling() {
     };
     let big_rep = unfold_sheet_metal(&big_spec);
     let big_layout = compute_pdf_tile_layout(&big_rep);
-    assert!(big_layout.is_tiled, "320x240 mm part must trigger multi-page tiling");
+    assert!(
+        big_layout.is_tiled,
+        "320x240 mm part must trigger multi-page tiling"
+    );
     assert!(
         big_layout.total_pages >= 4 && big_layout.cols >= 2 && big_layout.rows >= 2,
         "expected >= 2x2 tile grid for 320x240 mm, got {:?}",
@@ -577,7 +592,11 @@ fn tetrahedral_inertia_matches_analytical_box_cylinder_and_sphere() {
         in_sph.mass_kg,
         m_sph
     );
-    for (axis, got) in [("ixx", in_sph.ixx), ("iyy", in_sph.iyy), ("izz", in_sph.izz)] {
+    for (axis, got) in [
+        ("ixx", in_sph.ixx),
+        ("iyy", in_sph.iyy),
+        ("izz", in_sph.izz),
+    ] {
         let rel = (got - i_sph).abs() / i_sph;
         assert!(
             rel < 0.015,
@@ -644,7 +663,10 @@ fn urdf_export_and_strict_validation_geared_latch_cable_clip_and_negative_cases(
     // 3. Bearing Block & Electronics Enclosure also export and validate cleanly
     for (name, src) in [
         ("bearing_block", sample_bearing_block_source()),
-        ("electronics_enclosure", sample_electronics_enclosure_source()),
+        (
+            "electronics_enclosure",
+            sample_electronics_enclosure_source(),
+        ),
     ] {
         let doc = parse_parts(src, None).unwrap();
         let mesh = build_scene_for_doc(&doc, &BTreeMap::new(), 0.0).unwrap();

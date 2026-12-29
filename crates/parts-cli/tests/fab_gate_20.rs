@@ -693,8 +693,9 @@ fn fab_gate_20_real_multipart_hardware_builds_pass_proof_and_gcode_oracle() {
     for b in &builds {
         let (doc, mesh) = match b.source {
             BuildSource::Parts(src) => {
-                let d = parse_parts(src, None)
-                    .unwrap_or_else(|e| panic!("build #{} ({}) parse failed: {e}", b.index, b.name));
+                let d = parse_parts(src, None).unwrap_or_else(|e| {
+                    panic!("build #{} ({}) parse failed: {e}", b.index, b.name)
+                });
                 let m = build_scene_for_doc(&d, &BTreeMap::new(), 0.0).unwrap_or_else(|e| {
                     panic!("build #{} ({}) scene build failed: {e}", b.index, b.name)
                 });
@@ -776,7 +777,8 @@ fn fab_gate_20_real_multipart_hardware_builds_pass_proof_and_gcode_oracle() {
         assert!(
             sliced.oracle.g2_g3_arcs > 0,
             "build #{} ({}) emitted zero G2/G3 analytic bore arcs",
-            b.index, b.name
+            b.index,
+            b.name
         );
 
         match b.infill {

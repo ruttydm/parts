@@ -619,7 +619,9 @@ impl BRepSolid {
                 errors.push(format!("face '{}' has zero loops", face.path));
             }
             match face.surface {
-                AnalyticSurface::Cylinder { radius, .. } if radius <= 0.0 || !radius.is_finite() => {
+                AnalyticSurface::Cylinder { radius, .. }
+                    if radius <= 0.0 || !radius.is_finite() =>
+                {
                     errors.push(format!("face '{}' has invalid cylinder radius", face.path));
                 }
                 AnalyticSurface::Cone {
@@ -627,7 +629,11 @@ impl BRepSolid {
                     r_top,
                     height,
                     ..
-                } if r_bottom < 0.0 || r_top < 0.0 || (r_bottom <= 0.0 && r_top <= 0.0) || height <= 0.0 => {
+                } if r_bottom < 0.0
+                    || r_top < 0.0
+                    || (r_bottom <= 0.0 && r_top <= 0.0)
+                    || height <= 0.0 =>
+                {
                     errors.push(format!("face '{}' has invalid cone dimensions", face.path));
                 }
                 AnalyticSurface::Sphere { radius, .. } if radius <= 0.0 || !radius.is_finite() => {
@@ -791,8 +797,11 @@ impl BRepSolid {
                             .flat_map(|lp| lp.coedges.iter())
                             .filter_map(|ce| {
                                 let eid = ce.edge_id as usize;
-                                matches!(self.edges.get(eid).map(|e| &e.curve), Some(EdgeCurve::Circle { .. }))
-                                    .then_some(eid)
+                                matches!(
+                                    self.edges.get(eid).map(|e| &e.curve),
+                                    Some(EdgeCurve::Circle { .. })
+                                )
+                                .then_some(eid)
                             })
                             .collect();
                         if circle_edges.len() >= 2 {
@@ -833,7 +842,9 @@ impl BRepSolid {
                     normal,
                     u_axis,
                 } => {
-                    self.tessellate_plane_face(&mut pb, fid, face, origin, normal, u_axis, &edge_segs);
+                    self.tessellate_plane_face(
+                        &mut pb, fid, face, origin, normal, u_axis, &edge_segs,
+                    );
                 }
                 AnalyticSurface::Cylinder {
                     origin,

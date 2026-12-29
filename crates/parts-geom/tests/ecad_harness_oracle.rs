@@ -15,13 +15,29 @@ fn kicad_foc_board_parse_ports_thermal_creepage_and_3d_scene() {
     let board = parse_kicad_pcb(&pcb_src).expect("sample FOC controller .kicad_pcb must parse");
 
     // 1. Exact 52 × 38 mm outline & 1.6 mm FR4 thickness
-    assert!((board.width_mm - 52.0).abs() < 1e-3, "width={}", board.width_mm);
-    assert!((board.height_mm - 38.0).abs() < 1e-3, "height={}", board.height_mm);
-    assert!((board.thickness_mm - 1.6).abs() < 1e-3, "thickness={}", board.thickness_mm);
+    assert!(
+        (board.width_mm - 52.0).abs() < 1e-3,
+        "width={}",
+        board.width_mm
+    );
+    assert!(
+        (board.height_mm - 38.0).abs() < 1e-3,
+        "height={}",
+        board.height_mm
+    );
+    assert!(
+        (board.thickness_mm - 1.6).abs() < 1e-3,
+        "thickness={}",
+        board.thickness_mm
+    );
     assert_eq!(board.outline_xy.len(), 4);
 
     // 2. 4× M3 mounting holes (3.2 mm drill) symmetric around board center
-    assert_eq!(board.mounting_holes.len(), 4, "expected 4 M3 mounting holes");
+    assert_eq!(
+        board.mounting_holes.len(),
+        4,
+        "expected 4 M3 mounting holes"
+    );
     for mh in &board.mounting_holes {
         assert!(
             (mh.drill_diameter_mm - 3.2).abs() < 0.05,
@@ -104,7 +120,10 @@ fn kicad_foc_board_parse_ports_thermal_creepage_and_3d_scene() {
     );
     let bad_board = parse_kicad_pcb(&hv_short_src).expect("modified board must parse");
     let fail_report = check_pcb_creepage(&bad_board, 2.0);
-    assert!(!fail_report.passed, "0.4 mm HV-to-GND gap MUST fail 2.0 mm creepage");
+    assert!(
+        !fail_report.passed,
+        "0.4 mm HV-to-GND gap MUST fail 2.0 mm creepage"
+    );
     assert!(!fail_report.violations.is_empty());
     assert!(
         (fail_report.min_measured_mm - 0.4).abs() < 0.05,
@@ -123,7 +142,10 @@ fn kicad_foc_board_parse_ports_thermal_creepage_and_3d_scene() {
     // 7. Build watertight 3D PCB SceneMesh with semantic named faces
     let origin = Vec3::new(0.0, 0.0, 10.0);
     let scene = build_kicad_board_scene(&board, origin);
-    assert!(scene.watertight, "3D KiCad PCB SceneMesh must be watertight");
+    assert!(
+        scene.watertight,
+        "3D KiCad PCB SceneMesh must be watertight"
+    );
     assert!(!scene.parts.is_empty());
     for face_path in [
         "pcb.top",
@@ -171,7 +193,10 @@ fn kicad_edge_cuts_gr_line_and_gr_arc_outline_parses_cleanly() {
     assert!((board.thickness_mm - 2.0).abs() < 1e-3);
     assert!((board.width_mm - 30.0).abs() < 0.1);
     assert!((board.height_mm - 20.0).abs() < 0.1);
-    assert!(board.outline_xy.len() > 8, "arc should be sampled into smooth outline");
+    assert!(
+        board.outline_xy.len() > 8,
+        "arc should be sampled into smooth outline"
+    );
     let mesh = build_kicad_board_scene(&board, Vec3::ZERO);
     assert!(mesh.watertight);
 }
@@ -239,7 +264,14 @@ fn harness_three_wire_bulkhead_routing_zero_clashes_and_hairpin_bend_error() {
         report
             .wires
             .iter()
-            .map(|w| (&w.spec.name, w.bend_ok, w.clearance_ok, w.min_achieved_bend_radius_mm, w.min_obstacle_clearance_mm, &w.diagnostic))
+            .map(|w| (
+                &w.spec.name,
+                w.bend_ok,
+                w.clearance_ok,
+                w.min_achieved_bend_radius_mm,
+                w.min_obstacle_clearance_mm,
+                &w.diagnostic
+            ))
             .collect::<Vec<_>>()
     );
 
@@ -270,11 +302,26 @@ fn harness_three_wire_bulkhead_routing_zero_clashes_and_hairpin_bend_error() {
     let harness_mesh = harness_to_scene_mesh(&report, "foc_harness");
     assert!(!harness_mesh.vertices.is_empty());
     assert!(!harness_mesh.indices.is_empty());
-    assert!(harness_mesh.watertight, "swept Bishop-frame harness tubes must be watertight");
+    assert!(
+        harness_mesh.watertight,
+        "swept Bishop-frame harness tubes must be watertight"
+    );
     for name in ["pwr_48v", "pwr_gnd", "can_sig"] {
-        assert!(harness_mesh.face_by_path(&format!("wire.{name}.sheath")).is_some());
-        assert!(harness_mesh.face_by_path(&format!("wire.{name}.start")).is_some());
-        assert!(harness_mesh.face_by_path(&format!("wire.{name}.end")).is_some());
+        assert!(
+            harness_mesh
+                .face_by_path(&format!("wire.{name}.sheath"))
+                .is_some()
+        );
+        assert!(
+            harness_mesh
+                .face_by_path(&format!("wire.{name}.start"))
+                .is_some()
+        );
+        assert!(
+            harness_mesh
+                .face_by_path(&format!("wire.{name}.end"))
+                .is_some()
+        );
     }
 
     // Verify full 3D mesh-vs-mesh interference check reports ZERO clashes between bulkhead and every wire
@@ -360,7 +407,10 @@ fn harness_three_wire_bulkhead_routing_zero_clashes_and_hairpin_bend_error() {
         connector_end: None,
     };
     let clash_wire = route_single_wire(&buried_spec, Some(&obstacle_bvh), 2.5, 0.5);
-    assert!(!clash_wire.clearance_ok, "buried endpoint MUST fail clearance");
+    assert!(
+        !clash_wire.clearance_ok,
+        "buried endpoint MUST fail clearance"
+    );
     assert!(
         clash_wire
             .diagnostic

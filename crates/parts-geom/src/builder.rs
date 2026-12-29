@@ -240,7 +240,11 @@ impl PartBuilder {
         let color = f.color;
         let diff_tag = f.diff.as_f32();
         let base = self.vertices.len() as u32;
-        let pts = [(p0, n0.normalize()), (p1, n1.normalize()), (p2, n2.normalize())];
+        let pts = [
+            (p0, n0.normalize()),
+            (p1, n1.normalize()),
+            (p2, n2.normalize()),
+        ];
         for (p, n) in pts {
             self.vertices.push(Vertex {
                 pos: p.to_array(),
@@ -427,20 +431,19 @@ impl PartBuilder {
             let tri_n = p1.sub(p0).cross(p2.sub(p0)).normalize();
             let fid = v0.face_id;
 
-            let tri_edges = [
-                (k0, k1, p0, p1),
-                (k1, k2, p1, p2),
-                (k2, k0, p2, p0),
-            ];
+            let tri_edges = [(k0, k1, p0, p1), (k1, k2, p1, p2), (k2, k0, p2, p0)];
             for (ka, kb, pa, pb) in tri_edges {
                 *directed.entry((ka, kb)).or_insert(0) += 1;
                 let (uk0, uk1) = if ka < kb { (ka, kb) } else { (kb, ka) };
-                undirected.entry((uk0, uk1)).or_default().push(EdgeIncident {
-                    face_id: fid,
-                    normal: tri_n,
-                    a: pa,
-                    b: pb,
-                });
+                undirected
+                    .entry((uk0, uk1))
+                    .or_default()
+                    .push(EdgeIncident {
+                        face_id: fid,
+                        normal: tri_n,
+                        a: pa,
+                        b: pb,
+                    });
             }
         }
 

@@ -230,9 +230,9 @@ impl SpoolStrengthCalibration {
 
         let get_str = |k: &str| -> Option<String> { kv.get(k).map(|v| unquote_toml_str(v)) };
         let req_f64 = |k: &str| -> Result<f64, String> {
-            let raw = kv
-                .get(k)
-                .ok_or_else(|| format!("missing required key `{k}` in strength calibration TOML"))?;
+            let raw = kv.get(k).ok_or_else(|| {
+                format!("missing required key `{k}` in strength calibration TOML")
+            })?;
             let val = raw
                 .trim()
                 .trim_matches('"')
@@ -387,13 +387,19 @@ pub fn build_strength_coupon_brep(spec: &StrengthCouponSpec) -> Vec<BRepSolid> {
         let emb_x = -(half_s + notch_hw + emb_space_x * 0.5);
         let emb_y = (half_b * 0.44).min(half_b - boss_d_xy * 0.65);
         if emb_y > boss_d_xy * 0.65 {
-            if let Ok(with_a) = ops::add_boss(&xy_bar, "orient_xy_a", [emb_x, -emb_y], boss_d_xy, 0.0, 0.6) {
+            if let Ok(with_a) =
+                ops::add_boss(&xy_bar, "orient_xy_a", [emb_x, -emb_y], boss_d_xy, 0.0, 0.6)
+            {
                 xy_bar = with_a;
             }
-            if let Ok(with_b) = ops::add_boss(&xy_bar, "orient_xy_b", [emb_x, emb_y], boss_d_xy, 0.0, 0.6) {
+            if let Ok(with_b) =
+                ops::add_boss(&xy_bar, "orient_xy_b", [emb_x, emb_y], boss_d_xy, 0.0, 0.6)
+            {
                 xy_bar = with_b;
             }
-        } else if let Ok(with_c) = ops::add_boss(&xy_bar, "orient_xy", [emb_x, 0.0], boss_d_xy, 0.0, 0.6) {
+        } else if let Ok(with_c) =
+            ops::add_boss(&xy_bar, "orient_xy", [emb_x, 0.0], boss_d_xy, 0.0, 0.6)
+        {
             xy_bar = with_c;
         }
     }
@@ -471,8 +477,10 @@ pub fn build_strength_coupon_brep(spec: &StrengthCouponSpec) -> Vec<BRepSolid> {
 
     // Tactile single-dot "Z" orientation embossment on the top face (`z = z_top`)
     let boss_d_z = (h.min(b) * 0.55).clamp(0.8, 2.2);
-    if boss_d_z < h - 0.6 && boss_d_z < b - 0.6
-        && let Ok(with_z_boss) = ops::add_boss(&z_bar, "orient_z", [0.0, y_offset], boss_d_z, 0.0, 0.6)
+    if boss_d_z < h - 0.6
+        && boss_d_z < b - 0.6
+        && let Ok(with_z_boss) =
+            ops::add_boss(&z_bar, "orient_z", [0.0, y_offset], boss_d_z, 0.0, 0.6)
     {
         z_bar = with_z_boss;
     }
@@ -544,10 +552,7 @@ pub fn fit_spool_strength(
         ));
     }
     if !m.temp_c.is_finite() || m.temp_c <= 0.0 {
-        return Err(format!(
-            "temp_c ({}) must be finite and positive",
-            m.temp_c
-        ));
+        return Err(format!("temp_c ({}) must be finite and positive", m.temp_c));
     }
     if let Some(d) = m.xy_deflection_mm
         && (!d.is_finite() || d <= 0.0)
@@ -687,21 +692,32 @@ pub fn strength_calibration_to_check_item(cal: &SpoolStrengthCalibration) -> Che
 }
 
 /// Save a [`SpoolStrengthCalibration`] as TOML on disk (creating parent directories as needed).
-pub fn save_strength_calibration(cal: &SpoolStrengthCalibration, path: &Path) -> Result<(), String> {
+pub fn save_strength_calibration(
+    cal: &SpoolStrengthCalibration,
+    path: &Path,
+) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
-    fs::write(path, cal.to_toml())
-        .map_err(|e| format!("failed to write strength calibration {}: {e}", path.display()))
+    fs::write(path, cal.to_toml()).map_err(|e| {
+        format!(
+            "failed to write strength calibration {}: {e}",
+            path.display()
+        )
+    })
 }
 
 /// Load a [`SpoolStrengthCalibration`] from a TOML file on disk.
 pub fn load_strength_calibration(path: &Path) -> Result<SpoolStrengthCalibration, String> {
-    let src = fs::read_to_string(path)
-        .map_err(|e| format!("failed to read strength calibration {}: {e}", path.display()))?;
+    let src = fs::read_to_string(path).map_err(|e| {
+        format!(
+            "failed to read strength calibration {}: {e}",
+            path.display()
+        )
+    })?;
     SpoolStrengthCalibration::from_toml(&src).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -829,7 +845,10 @@ mod tests {
         for s in &solids {
             let topo = s.validate_topology();
             assert!(
-                topo.valid && topo.watertight && topo.open_edges == 0 && topo.non_manifold_edges == 0,
+                topo.valid
+                    && topo.watertight
+                    && topo.open_edges == 0
+                    && topo.non_manifold_edges == 0,
                 "coupon `{}` failed topology: {:?}",
                 s.name,
                 topo.errors

@@ -986,14 +986,18 @@ pub fn route_single_wire(
             waypoints.push(p);
         }
     }
-    if waypoints.last().is_none_or(|last| last.sub(spec.end).len() > 1e-3) {
+    if waypoints
+        .last()
+        .is_none_or(|last| last.sub(spec.end).len() > 1e-3)
+    {
         waypoints.push(spec.end);
     }
 
     let spline_points = build_smooth_wire_spline(&waypoints, req_bend, obstacles, pad);
     let cut_length_mm = polyline_length(&spline_points);
     let min_achieved_bend_radius_mm = min_menger_bend_radius(&spline_points);
-    let min_obstacle_clearance_mm = measure_min_obstacle_clearance(&spline_points, wire_r, obstacles);
+    let min_obstacle_clearance_mm =
+        measure_min_obstacle_clearance(&spline_points, wire_r, obstacles);
 
     let bend_ok = min_achieved_bend_radius_mm + 0.05 >= req_bend;
     let clearance_ok = obstacles.is_none() || min_obstacle_clearance_mm >= -0.02;

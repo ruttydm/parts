@@ -88,7 +88,11 @@ pub fn interpolate_warp_idw(xy: [f32; 2], samples: &[WarpDisplacementSample]) ->
     if w_sum <= 1e-18 {
         return [0.0, 0.0, 0.0];
     }
-    [(sx / w_sum) as f32, (sy / w_sum) as f32, (sz / w_sum) as f32]
+    [
+        (sx / w_sum) as f32,
+        (sy / w_sum) as f32,
+        (sz / w_sum) as f32,
+    ]
 }
 
 /// Apply smooth inverse pre-warp compensation to all printed vertices of `mesh`.
@@ -426,7 +430,11 @@ pub fn generate_anti_warp_mouse_ears(
         }
 
         // Stable deterministic ordering (by Y then X)
-        accepted.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]).then_with(|| a.1[0].total_cmp(&b.1[0])));
+        accepted.sort_by(|a, b| {
+            a.1[1]
+                .total_cmp(&b.1[1])
+                .then_with(|| a.1[0].total_cmp(&b.1[0]))
+        });
 
         for (angle_deg, center_xy) in accepted {
             ears.push(MouseEarDisk {
@@ -538,11 +546,7 @@ pub fn mouse_ears_to_gcode(ears: &[MouseEarDisk], nozzle_mm: f32, feed_mm_min: f
 
 /// Slice triangles of `part_id` at `z_slice`, orient segments CCW around solid interiors using
 /// triangle outward normals, chain into closed polygons, and return exterior (positive-area) loops.
-fn extract_bed_exterior_loops(
-    mesh: &SceneMesh,
-    part_id: u32,
-    z_slice: f32,
-) -> Vec<Vec<[f32; 2]>> {
+fn extract_bed_exterior_loops(mesh: &SceneMesh, part_id: u32, z_slice: f32) -> Vec<Vec<[f32; 2]>> {
     let mut segs: Vec<([f32; 2], [f32; 2])> = Vec::new();
 
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -1188,7 +1192,11 @@ mod tests {
         let mesh = BRepAssembly::to_scene_mesh("ABS Plate", &[solid], 0.08);
 
         let ears = generate_anti_warp_mouse_ears(&mesh, 115.0, 8.0, 0.20);
-        assert_eq!(ears.len(), 4, "rectangular box must yield 4 corner mouse ears");
+        assert_eq!(
+            ears.len(),
+            4,
+            "rectangular box must yield 4 corner mouse ears"
+        );
         for e in &ears {
             assert!((e.corner_angle_deg - 90.0).abs() < 1.0);
         }

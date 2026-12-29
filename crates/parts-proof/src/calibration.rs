@@ -232,31 +232,67 @@ impl CalibrationProfile {
         let mut out = String::new();
         out.push_str("# parts physical calibration coupon\n");
         if !self.coupon_id.trim().is_empty() {
-            out.push_str(&format!("coupon_id = \"{}\"\n", escape_toml_str(&self.coupon_id)));
+            out.push_str(&format!(
+                "coupon_id = \"{}\"\n",
+                escape_toml_str(&self.coupon_id)
+            ));
         }
         out.push_str(&format!("name = \"{}\"\n", escape_toml_str(&self.name)));
-        out.push_str(&format!("printer = \"{}\"\n", escape_toml_str(&self.printer)));
-        out.push_str(&format!("material = \"{}\"\n", escape_toml_str(&self.material)));
+        out.push_str(&format!(
+            "printer = \"{}\"\n",
+            escape_toml_str(&self.printer)
+        ));
+        out.push_str(&format!(
+            "material = \"{}\"\n",
+            escape_toml_str(&self.material)
+        ));
         out.push_str(&format!("nozzle_mm = {:.2}\n", self.nozzle_mm));
         out.push_str(&format!("layer_mm = {:.2}\n", self.layer_mm));
         if !self.calibrated_date.trim().is_empty() {
-            out.push_str(&format!("measured_date = {}\n", self.calibrated_date.trim()));
+            out.push_str(&format!(
+                "measured_date = {}\n",
+                self.calibrated_date.trim()
+            ));
         }
-        out.push_str(&format!("xy_outer_offset_mm = {:.3}\n", self.xy_outer_growth_mm));
+        out.push_str(&format!(
+            "xy_outer_offset_mm = {:.3}\n",
+            self.xy_outer_growth_mm
+        ));
         out.push_str(&format!("min_wall_mm = {:.2}\n", self.min_wall_mm));
-        out.push_str(&format!("max_overhang_deg = {:.1}\n", self.max_overhang_deg));
+        out.push_str(&format!(
+            "max_overhang_deg = {:.1}\n",
+            self.max_overhang_deg
+        ));
 
         if let Some(v) = self.vertical_bore {
-            out.push_str(&format!("vertical_bore_undersize_mm = {:.3}\n", v.undersize_mm));
-            out.push_str(&format!("vertical_repeatability_mm = {:.3}\n", v.repeatability_mm));
+            out.push_str(&format!(
+                "vertical_bore_undersize_mm = {:.3}\n",
+                v.undersize_mm
+            ));
+            out.push_str(&format!(
+                "vertical_repeatability_mm = {:.3}\n",
+                v.repeatability_mm
+            ));
         }
         if let Some(h) = self.horizontal_bore {
-            out.push_str(&format!("horizontal_bore_undersize_mm = {:.3}\n", h.undersize_mm));
-            out.push_str(&format!("horizontal_repeatability_mm = {:.3}\n", h.repeatability_mm));
+            out.push_str(&format!(
+                "horizontal_bore_undersize_mm = {:.3}\n",
+                h.undersize_mm
+            ));
+            out.push_str(&format!(
+                "horizontal_repeatability_mm = {:.3}\n",
+                h.repeatability_mm
+            ));
         }
         if let Some(a) = self.angled_bore {
-            out.push_str(&format!("angled_bore_undersize_mm = {:.3}\n", a.undersize_mm));
-            out.push_str(&format!("angled_repeatability_mm = {:.3}\n", a.repeatability_mm));
+            out.push_str(&format!(
+                "angled_bore_undersize_mm = {:.3}\n",
+                a.undersize_mm
+            ));
+            out.push_str(&format!(
+                "angled_repeatability_mm = {:.3}\n",
+                a.repeatability_mm
+            ));
         }
         out
     }
@@ -272,12 +308,18 @@ impl CalibrationProfile {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
-                return Err(format!("line {}: expected `key = value` in calibration TOML", idx + 1));
+                return Err(format!(
+                    "line {}: expected `key = value` in calibration TOML",
+                    idx + 1
+                ));
             };
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key.is_empty() || val.is_empty() {
-                return Err(format!("line {}: empty key or value in calibration TOML", idx + 1));
+                return Err(format!(
+                    "line {}: empty key or value in calibration TOML",
+                    idx + 1
+                ));
             }
             kv.insert(key, val);
         }
@@ -322,7 +364,9 @@ impl CalibrationProfile {
         let vertical_bore = match get_f32(&["vertical_bore_undersize_mm"])? {
             Some(u) => Some(BoreCalibration {
                 undersize_mm: u.abs(),
-                repeatability_mm: get_f32(&["vertical_repeatability_mm"])?.unwrap_or(0.04).abs(),
+                repeatability_mm: get_f32(&["vertical_repeatability_mm"])?
+                    .unwrap_or(0.04)
+                    .abs(),
             }),
             None => None,
         };
@@ -381,8 +425,7 @@ impl CalibrationProfile {
 pub fn load_calibration(path: &Path) -> Result<CalibrationProfile, String> {
     let src = fs::read_to_string(path)
         .map_err(|e| format!("failed to read calibration file {}: {e}", path.display()))?;
-    CalibrationProfile::from_toml(&src)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    CalibrationProfile::from_toml(&src).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Save a [`CalibrationProfile`] to a TOML file on disk (creating parent directories as needed).
@@ -412,7 +455,10 @@ pub fn build_calibration_coupon(printer: &str, nozzle_mm: f32) -> SceneMesh {
     let scene_name = if printer.trim().is_empty() {
         format!("Calibration Coupon ({nozzle_mm:.2} mm nozzle)")
     } else {
-        format!("Calibration Coupon · {} ({nozzle_mm:.2} mm)", printer.trim())
+        format!(
+            "Calibration Coupon · {} ({nozzle_mm:.2} mm)",
+            printer.trim()
+        )
     };
     ops::combine_solids(&scene_name, &[solid], 0.05)
 }
@@ -774,17 +820,25 @@ fn sku_bore_match_window(spec: &parts_lang::HardwareSpec) -> (f32, f32, f32) {
     } else if spec.is_screw() {
         // Keep max_d below counterbore head diameter so shank bores beat counterbore walls.
         let max_d = (spec.head_d_mm - 0.35).max(spec.clearance_d_mm + 1.2);
-        (
-            spec.clearance_d_mm,
-            (spec.od_mm - 0.8).max(1.0),
-            max_d,
-        )
+        (spec.clearance_d_mm, (spec.od_mm - 0.8).max(1.0), max_d)
     } else if spec.is_bearing() {
-        (spec.pilot_d_mm, (spec.od_mm - 2.0).max(2.0), spec.od_mm + 3.0)
+        (
+            spec.pilot_d_mm,
+            (spec.od_mm - 2.0).max(2.0),
+            spec.od_mm + 3.0,
+        )
     } else if spec.is_magnet() {
-        (spec.pilot_d_mm, (spec.od_mm - 1.5).max(2.0), spec.od_mm + 2.0)
+        (
+            spec.pilot_d_mm,
+            (spec.od_mm - 1.5).max(2.0),
+            spec.od_mm + 2.0,
+        )
     } else {
-        (spec.pilot_d_mm, (spec.od_mm - 1.0).max(1.0), spec.od_mm + 1.8)
+        (
+            spec.pilot_d_mm,
+            (spec.od_mm - 1.0).max(1.0),
+            spec.od_mm + 1.8,
+        )
     }
 }
 

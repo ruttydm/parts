@@ -58,21 +58,71 @@ pub struct Arc2D {
 /// Supported 2D geometric & dimensional sketch constraints.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SketchConstraint {
-    FixedPoint { point: u32, x: f64, y: f64 },
-    Horizontal { p1: u32, p2: u32 },
-    Vertical { p1: u32, p2: u32 },
-    Coincident { p1: u32, p2: u32 },
-    Distance { p1: u32, p2: u32, dist: f64 },
-    PointOnLine { point: u32, line: u32 },
-    Parallel { line1: u32, line2: u32 },
-    Perpendicular { line1: u32, line2: u32 },
-    EqualLength { line1: u32, line2: u32 },
-    TangentLineCircle { line: u32, circle: u32 },
-    Concentric { circle1: u32, circle2: u32 },
-    Radius { circle: u32, radius: f64 },
-    SymmetricX { p1: u32, p2: u32, axis_x: f64 },
-    SymmetricY { p1: u32, p2: u32, axis_y: f64 },
-    AngleDeg { line1: u32, line2: u32, angle_deg: f64 },
+    FixedPoint {
+        point: u32,
+        x: f64,
+        y: f64,
+    },
+    Horizontal {
+        p1: u32,
+        p2: u32,
+    },
+    Vertical {
+        p1: u32,
+        p2: u32,
+    },
+    Coincident {
+        p1: u32,
+        p2: u32,
+    },
+    Distance {
+        p1: u32,
+        p2: u32,
+        dist: f64,
+    },
+    PointOnLine {
+        point: u32,
+        line: u32,
+    },
+    Parallel {
+        line1: u32,
+        line2: u32,
+    },
+    Perpendicular {
+        line1: u32,
+        line2: u32,
+    },
+    EqualLength {
+        line1: u32,
+        line2: u32,
+    },
+    TangentLineCircle {
+        line: u32,
+        circle: u32,
+    },
+    Concentric {
+        circle1: u32,
+        circle2: u32,
+    },
+    Radius {
+        circle: u32,
+        radius: f64,
+    },
+    SymmetricX {
+        p1: u32,
+        p2: u32,
+        axis_x: f64,
+    },
+    SymmetricY {
+        p1: u32,
+        p2: u32,
+        axis_y: f64,
+    },
+    AngleDeg {
+        line1: u32,
+        line2: u32,
+        angle_deg: f64,
+    },
 }
 
 impl SketchConstraint {
@@ -393,7 +443,8 @@ impl Sketch2D {
         let redundant_eqs = m.saturating_sub(jacobian_rank);
 
         let status = if redundant_eqs > 0 {
-            let conflicting = identify_conflicting_constraints(&final_jac, &r, &owners, m, n, rank_tol);
+            let conflicting =
+                identify_conflicting_constraints(&final_jac, &r, &owners, m, n, rank_tol);
             SketchStatus::OverConstrained { conflicting }
         } else if max_residual > 1e-5 {
             SketchStatus::Unsolvable {
@@ -926,7 +977,11 @@ fn jacobi_svd_singular_values(a: &[f64], m: usize, n: usize) -> Vec<f64> {
     let mut sigmas = Vec::with_capacity(cols);
     for c in 0..cols {
         let off = c * rows;
-        let norm = mat[off..off + rows].iter().map(|v| v * v).sum::<f64>().sqrt();
+        let norm = mat[off..off + rows]
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
         sigmas.push(norm);
     }
     sigmas.sort_by(|a, b| b.total_cmp(a));
@@ -958,9 +1013,7 @@ fn identify_conflicting_constraints(
     }
 
     // 2. Column-pivoted Gram–Schmidt over rows of J detects redundant/linearly dependent rows
-    let mut rows: Vec<Vec<f64>> = (0..m)
-        .map(|i| jac[i * n..(i + 1) * n].to_vec())
-        .collect();
+    let mut rows: Vec<Vec<f64>> = (0..m).map(|i| jac[i * n..(i + 1) * n].to_vec()).collect();
     let mut perm: Vec<usize> = (0..m).collect();
 
     let mut basis_count = 0usize;
@@ -1026,9 +1079,13 @@ pub fn sketch_to_profile2d(sketch: &Sketch2D, arc_segments: usize) -> Result<Pro
             continue;
         }
         let Some(&center) = pt_map.get(&c.center) else {
-            return Err(format!("circle {} references missing center point {}", c.id, c.center));
+            return Err(format!(
+                "circle {} references missing center point {}",
+                c.id, c.center
+            ));
         };
-        contours.push(Contour2D::circle(center, c.radius as f32).with_name(format!("circle_{}", c.id)));
+        contours
+            .push(Contour2D::circle(center, c.radius as f32).with_name(format!("circle_{}", c.id)));
     }
 
     // 2. Collect non-construction Line2D and Arc2D edges and chain into closed loops
@@ -1054,9 +1111,11 @@ pub fn sketch_to_profile2d(sketch: &Sketch2D, arc_segments: usize) -> Result<Pro
         if a.construction {
             continue;
         }
-        let (Some(&c), Some(&s), Some(&e)) =
-            (pt_map.get(&a.center), pt_map.get(&a.start), pt_map.get(&a.end))
-        else {
+        let (Some(&c), Some(&s), Some(&e)) = (
+            pt_map.get(&a.center),
+            pt_map.get(&a.start),
+            pt_map.get(&a.end),
+        ) else {
             return Err(format!("arc {} references missing point", a.id));
         };
         let ang_s = ((s.y - c.y) as f64).atan2((s.x - c.x) as f64);

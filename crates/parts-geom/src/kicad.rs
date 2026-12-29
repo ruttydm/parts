@@ -131,7 +131,9 @@ fn tokenize_sexpr(src: &str) -> Result<Vec<Token>, String> {
                                 other => s.push(other),
                             }
                         } else {
-                            return Err("unterminated escape sequence in S-expression string".into());
+                            return Err(
+                                "unterminated escape sequence in S-expression string".into()
+                            );
                         }
                     } else if c == '"' {
                         closed = true;
@@ -440,7 +442,11 @@ pub fn parse_kicad_pcb(src: &str) -> Result<KicadBoard, String> {
     // 2. Net table `(net <id> "<name>")`
     let mut nets: BTreeMap<u32, String> = BTreeMap::new();
     for net_list in root.children_with_tag("net") {
-        if let Some(id) = net_list.get(1).and_then(SExpr::as_atom).and_then(|s| s.parse::<u32>().ok()) {
+        if let Some(id) = net_list
+            .get(1)
+            .and_then(SExpr::as_atom)
+            .and_then(|s| s.parse::<u32>().ok())
+        {
             let name = net_list
                 .get(2)
                 .and_then(SExpr::as_atom)
@@ -467,9 +473,8 @@ pub fn parse_kicad_pcb(src: &str) -> Result<KicadBoard, String> {
     let height_mm = (max_k.y - min_k.y).max(1.0);
 
     // Convert KiCad (X right, Y down) to right-handed board-centered CAD (X right, Y up)
-    let to_cad_xy = |k: Vec2| -> Vec2 {
-        Vec2::new(k.x - raw_origin_mm.x, -(k.y - raw_origin_mm.y))
-    };
+    let to_cad_xy =
+        |k: Vec2| -> Vec2 { Vec2::new(k.x - raw_origin_mm.x, -(k.y - raw_origin_mm.y)) };
 
     let outline_cad: Vec<Vec2> = raw_outline.into_iter().map(to_cad_xy).collect();
     let outline_xy = Contour2D::polygon(&outline_cad).ensure_ccw().points;
@@ -531,7 +536,9 @@ fn parse_xy_pair(list: &[SExpr], idx: usize) -> Option<Vec2> {
 }
 
 fn parse_edge_cuts_outline(root: &SExpr) -> Result<Vec<Vec2>, String> {
-    let items = root.as_list().ok_or_else(|| "invalid kicad_pcb root".to_string())?;
+    let items = root
+        .as_list()
+        .ok_or_else(|| "invalid kicad_pcb root".to_string())?;
     let mut primitives: Vec<OutlinePrimitive> = Vec::new();
 
     for node in items.iter().skip(1) {
@@ -867,7 +874,11 @@ fn parse_footprint_node(
     let mut found_mounting_pad = false;
 
     for pad_list in node.children_with_tag("pad") {
-        let pad_num = pad_list.get(1).and_then(SExpr::as_atom).unwrap_or("").to_string();
+        let pad_num = pad_list
+            .get(1)
+            .and_then(SExpr::as_atom)
+            .unwrap_or("")
+            .to_string();
         let pad_type = pad_list.get(2).and_then(SExpr::as_atom).unwrap_or("smd");
         let pad_node = SExpr::List(pad_list.to_vec());
 
@@ -894,7 +905,9 @@ fn parse_footprint_node(
             .find_child("drill")
             .and_then(|dr| {
                 // `(drill 3.2)` or `(drill oval 3.2 4.0)`
-                dr.iter().skip(1).find_map(|tok| tok.as_atom()?.parse::<f32>().ok())
+                dr.iter()
+                    .skip(1)
+                    .find_map(|tok| tok.as_atom()?.parse::<f32>().ok())
             })
             .unwrap_or(0.0);
 
@@ -1001,10 +1014,7 @@ fn parse_footprint_node(
         )
     } else if pad_min.x.is_finite() && pad_max.x > pad_min.x {
         (
-            Vec2::new(
-                0.5 * (pad_min.x + pad_max.x),
-                0.5 * (pad_min.y + pad_max.y),
-            ),
+            Vec2::new(0.5 * (pad_min.x + pad_max.x), 0.5 * (pad_min.y + pad_max.y)),
             Vec2::new(
                 (pad_max.x - pad_min.x).max(1.2),
                 (pad_max.y - pad_min.y).max(1.2),
@@ -1167,7 +1177,13 @@ fn extract_port_envelopes(
         // Standard connector cutout & plug-overmold clearance dimensions (mm)
         let (cut_w, cut_h, over_w, over_h, plug_depth) = match port_kind {
             PortKind::UsbC => (10.2, 4.4, 13.0, 7.2, 18.0),
-            PortKind::Jst => (c.size_xy.x.max(c.size_xy.y).max(7.0) + 1.4, 6.4, c.size_xy.x.max(c.size_xy.y).max(7.0) + 3.0, 8.2, 16.0),
+            PortKind::Jst => (
+                c.size_xy.x.max(c.size_xy.y).max(7.0) + 1.4,
+                6.4,
+                c.size_xy.x.max(c.size_xy.y).max(7.0) + 3.0,
+                8.2,
+                16.0,
+            ),
             PortKind::Xt30 => (11.5, 6.2, 13.5, 8.0, 20.0),
             PortKind::Xt60 => (16.8, 9.2, 19.0, 11.2, 24.0),
             PortKind::Rj45 => (16.5, 14.2, 18.0, 16.0, 25.0),
@@ -1244,10 +1260,7 @@ fn oriented_port_prism(
     }
 }
 
-fn extract_thermal_sources(
-    components: &[KicadComponent],
-    board_t: f32,
-) -> Vec<ThermalSourceSite> {
+fn extract_thermal_sources(components: &[KicadComponent], board_t: f32) -> Vec<ThermalSourceSite> {
     let mut out = Vec::new();
     for c in components {
         let watts = if let Some(w) = c.power_watts {
@@ -1259,7 +1272,11 @@ fn extract_thermal_sources(
             let up = format!("{} {}", c.value, c.footprint).to_ascii_uppercase();
             if up.contains("DRV") || up.contains("MOSFET") || up.contains("FET") {
                 3.5
-            } else if up.contains("STM32") || up.contains("MCU") || up.contains("SOC") || up.contains("ESP32") {
+            } else if up.contains("STM32")
+                || up.contains("MCU")
+                || up.contains("SOC")
+                || up.contains("ESP32")
+            {
                 1.2
             } else {
                 0.6
@@ -1323,7 +1340,19 @@ fn is_gnd_or_lv_net(net_name: &str) -> bool {
     let up = net_name.to_ascii_uppercase();
     matches!(
         up.as_str(),
-        "GND" | "AGND" | "DGND" | "PGND" | "VSS" | "0V" | "PE" | "EARTH" | "3V3" | "+3V3" | "3.3V" | "5V" | "+5V"
+        "GND"
+            | "AGND"
+            | "DGND"
+            | "PGND"
+            | "VSS"
+            | "0V"
+            | "PE"
+            | "EARTH"
+            | "3V3"
+            | "+3V3"
+            | "3.3V"
+            | "5V"
+            | "+5V"
     ) || up.contains("GND")
 }
 
@@ -1469,7 +1498,10 @@ pub fn build_kicad_board_scene(board: &KicadBoard, origin: Vec3) -> SceneMesh {
             "FR4 PCB Substrate",
             "FR4",
             PartKind::Bought {
-                sku: format!("PCB-{:.0}x{:.0}x{:.1}", board.width_mm, board.height_mm, board.thickness_mm),
+                sku: format!(
+                    "PCB-{:.0}x{:.0}x{:.1}",
+                    board.width_mm, board.height_mm, board.thickness_mm
+                ),
             },
             [0.09, 0.42, 0.18], // Solder-mask green
             Vec3::ZERO,
@@ -1499,7 +1531,9 @@ pub fn build_kicad_board_scene(board: &KicadBoard, origin: Vec3) -> SceneMesh {
             (_, Some(PortKind::UsbC)) => ([0.76, 0.78, 0.82], "Stainless Steel"),
             (_, Some(PortKind::Xt30 | PortKind::Xt60)) => ([0.92, 0.76, 0.12], "Nylon PA66"),
             (_, Some(PortKind::Jst)) => ([0.93, 0.92, 0.89], "PBT Polymer"),
-            (_, Some(PortKind::Rj45 | PortKind::Hdmi)) => ([0.74, 0.76, 0.80], "Nickel-Plated Brass"),
+            (_, Some(PortKind::Rj45 | PortKind::Hdmi)) => {
+                ([0.74, 0.76, 0.80], "Nickel-Plated Brass")
+            }
             (ComponentKind::Ic, _) => ([0.14, 0.15, 0.17], "Epoxy Mold Compound"),
             (ComponentKind::Capacitor, _) => ([0.16, 0.24, 0.38], "Aluminum Electrolytic"),
             (ComponentKind::Inductor, _) => ([0.24, 0.24, 0.26], "Ferrite Core"),
@@ -1546,7 +1580,15 @@ pub fn build_kicad_board_scene(board: &KicadBoard, origin: Vec3) -> SceneMesh {
                     sku: comp.value.clone(),
                 },
                 color,
-                Vec3::new(0.0, 0.0, if comp.side == BoardSide::Front { 1.0 } else { -1.0 }),
+                Vec3::new(
+                    0.0,
+                    0.0,
+                    if comp.side == BoardSide::Front {
+                        1.0
+                    } else {
+                        -1.0
+                    },
+                ),
                 2.2,
             );
 

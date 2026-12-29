@@ -46,7 +46,12 @@ fn assert_valid_non_blank_png(png_bytes: &[u8], min_colors: usize) {
     assert!(info.width >= 128 && info.height >= 128);
 
     let mut colors: HashSet<[u8; 3]> = HashSet::new();
-    for px in buf[..info.buffer_size()].as_chunks::<4>().0.iter().step_by(31) {
+    for px in buf[..info.buffer_size()]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(31)
+    {
         colors.insert([px[0], px[1], px[2]]);
         if colors.len() >= min_colors {
             break;
@@ -78,8 +83,13 @@ fn p1_skill_tokens_under_2000_and_install_all_targets() {
         String::from_utf8_lossy(&tok_out.stderr)
     );
     let tok_json: Value = serde_json::from_slice(&tok_out.stdout).expect("valid skill json");
-    let tokens = tok_json["tokens_estimate"].as_u64().expect("tokens_estimate");
-    assert!(tokens > 200 && tokens < 2000, "unexpected token count: {tokens}");
+    let tokens = tok_json["tokens_estimate"]
+        .as_u64()
+        .expect("tokens_estimate");
+    assert!(
+        tokens > 200 && tokens < 2000,
+        "unexpected token count: {tokens}"
+    );
     assert_eq!(tok_json["within_budget"], true);
 
     // Also plain `--tokens` text mode.
@@ -89,7 +99,10 @@ fn p1_skill_tokens_under_2000_and_install_all_targets() {
         .expect("run parts skill --tokens");
     assert!(tok_txt.status.success());
     let stdout = String::from_utf8_lossy(&tok_txt.stdout);
-    assert!(stdout.contains("est. tokens"), "unexpected output: {stdout}");
+    assert!(
+        stdout.contains("est. tokens"),
+        "unexpected output: {stdout}"
+    );
 
     // 2. `parts skill --install --target all` writes all 5 harness files into isolated dirs.
     let inst_out = Command::new(parts_bin())
@@ -118,10 +131,22 @@ fn p1_skill_tokens_under_2000_and_install_all_targets() {
         repo_dir.join(".cursor/rules/parts.mdc"),
     ];
     for path in &expected {
-        assert!(path.is_file(), "missing installed skill file: {}", path.display());
+        assert!(
+            path.is_file(),
+            "missing installed skill file: {}",
+            path.display()
+        );
         let body = std::fs::read_to_string(path).expect("read skill file");
-        assert!(body.contains("parts 1"), "missing DSL header in {}", path.display());
-        assert!(body.contains("parts check"), "missing CLI ref in {}", path.display());
+        assert!(
+            body.contains("parts 1"),
+            "missing DSL header in {}",
+            path.display()
+        );
+        assert!(
+            body.contains("parts check"),
+            "missing CLI ref in {}",
+            path.display()
+        );
         assert!(
             estimate_token_count(&body) < 2000,
             "installed skill exceeds 2,000 tokens at {}",
@@ -262,15 +287,19 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("valid json-rpc response"))
         .collect();
-    assert_eq!(lines.len(), 8, "expected 8 responses (notification emits none)");
+    assert_eq!(
+        lines.len(),
+        8,
+        "expected 8 responses (notification emits none)"
+    );
 
     // 1. initialize
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2024-11-05");
 
-    // 2. tools/list -> 16 tools
+    // 2. tools/list -> 18 tools
     let tools = lines[1]["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 18);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         tool_names,
@@ -290,7 +319,9 @@ fn p1_mcp_stdio_jsonrpc_roundtrip_all_five_tools() {
             "parts_cam",
             "parts_solve",
             "parts_decompile",
-            "parts_board"
+            "parts_board",
+            "parts_review",
+            "parts_set"
         ]
     );
 
@@ -551,17 +582,22 @@ fn p1_last_good_solid_ui_fallback_renders_error_banner_cleanly() {
     let model_path = dir.join("bearing-block.parts");
     std::fs::write(&model_path, parts_lang::sample_bearing_block_source()).unwrap();
 
-    let mut state = AppState::from_target(Some(model_path.to_str().unwrap()), ThemePreset::Graphite)
-        .expect("load valid bearing-block");
+    let mut state =
+        AppState::from_target(Some(model_path.to_str().unwrap()), ThemePreset::Graphite)
+            .expect("load valid bearing-block");
     assert!(!state.mesh.vertices.is_empty());
     assert!(state.mesh.watertight);
     let good_vertex_count = state.mesh.vertices.len();
     let good_part_count = state.mesh.parts.len();
 
     // Inject broken `.parts` syntax (`#UNIT!` missing unit) via reload.
-    let broken_src = "parts 1\nname = \"Broken Block\"\nparam bore_d = 22.2 in 21..23 \"Missing unit\"\n";
+    let broken_src =
+        "parts 1\nname = \"Broken Block\"\nparam bore_d = 22.2 in 21..23 \"Missing unit\"\n";
     let err = state.reload_source_str(broken_src).unwrap_err();
-    assert!(err.contains("#UNIT!"), "expected #UNIT! diagnostic, got: {err}");
+    assert!(
+        err.contains("#UNIT!"),
+        "expected #UNIT! diagnostic, got: {err}"
+    );
     assert!(state.source_error.is_some());
 
     // Verify last valid watertight solid is preserved untouched.
@@ -640,7 +676,13 @@ must wall >= 1.6 mm
 
     // 2. CLI `parts diff` on `.part` file with param override
     let diff = Command::new(parts_bin())
-        .args(["diff", part_file.to_str().unwrap(), "--param", "h=14", "--json"])
+        .args([
+            "diff",
+            part_file.to_str().unwrap(),
+            "--param",
+            "h=14",
+            "--json",
+        ])
         .output()
         .expect("run parts diff on .part");
     assert!(
@@ -675,7 +717,8 @@ must wall >= 1.6 mm
         enc_chk.status.code(),
         String::from_utf8_lossy(&enc_chk.stderr)
     );
-    let enc_json: Value = serde_json::from_slice(&enc_chk.stdout).expect("valid enclosure check json");
+    let enc_json: Value =
+        serde_json::from_slice(&enc_chk.stdout).expect("valid enclosure check json");
     assert_eq!(enc_json["watertight"], true);
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -167,7 +167,10 @@ fn lbm_d3q19_poiseuille_channel_gpu_vs_cpu_parity_and_parabolic_profile() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max)
         / cpu_2d.max_speed_mps.max(1e-6);
-    assert!(max_2d_err < 1e-4, "2D slice GPU/CPU parity err={max_2d_err:.3e}");
+    assert!(
+        max_2d_err < 1e-4,
+        "2D slice GPU/CPU parity err={max_2d_err:.3e}"
+    );
 
     let x_m = 16u32;
     let u_c2d = gpu_2d.velocity_xyz[cell_idx(32, 13, x_m, 6, 0)][0];
@@ -652,9 +655,15 @@ fn headless_multiphysics_colormaps_thermal_flow_modal_pngs() {
                 let (r, g, b) = (thermal_rgba[i], thermal_rgba[i + 1], thermal_rgba[i + 2]);
                 if b > r.saturating_add(12) && b > g.saturating_add(18) && r < 95 && b < 160 {
                     thermal_indigo += 1;
-                } else if r > 170 && g > 85 && g < 200 && r > g.saturating_add(30) && g > b.saturating_add(15) {
+                } else if r > 170
+                    && g > 85
+                    && g < 200
+                    && r > g.saturating_add(30)
+                    && g > b.saturating_add(15)
+                {
                     thermal_warm_orange += 1;
-                } else if r > 200 && g > 200 && r > b.saturating_add(30) && g > b.saturating_add(30) {
+                } else if r > 200 && g > 200 && r > b.saturating_add(30) && g > b.saturating_add(30)
+                {
                     thermal_yellow += 1;
                 }
             }
@@ -674,7 +683,8 @@ fn headless_multiphysics_colormaps_thermal_flow_modal_pngs() {
                 let (r, g, b) = (flow_rgba[i], flow_rgba[i + 1], flow_rgba[i + 2]);
                 if b > r.saturating_add(70) && b > g.saturating_add(40) && b > 120 {
                     flow_cobalt += 1;
-                } else if g > r.saturating_add(45) && b > r.saturating_add(45) && g > 140 && b > 150 {
+                } else if g > r.saturating_add(45) && b > r.saturating_add(45) && g > 140 && b > 150
+                {
                     flow_cyan_mint += 1;
                 } else if x > (w * 2) / 3 && r > 205 && g > 205 && b > 205 {
                     flow_white += 1;

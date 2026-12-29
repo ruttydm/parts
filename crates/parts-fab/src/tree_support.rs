@@ -118,10 +118,7 @@ pub fn generate_tree_supports(
                         }
                     }
                     if let Some(pt) = chosen {
-                        raw_tips.push(TipCluster {
-                            xy: pt,
-                            tip_layer,
-                        });
+                        raw_tips.push(TipCluster { xy: pt, tip_layer });
                     }
                 }
             }
@@ -257,7 +254,11 @@ pub fn generate_tree_supports(
 
             // Lower 45% of trunk: unified tapering cylindrical trunk ring
             if trunk_t <= 0.45 {
-                let r = lerp(trunk.base_radius_mm, trunk.base_radius_mm * 0.72, trunk_t / 0.45);
+                let r = lerp(
+                    trunk.base_radius_mm,
+                    trunk.base_radius_mm * 0.72,
+                    trunk_t / 0.45,
+                );
                 if let Some(ring) = build_safe_tree_ring(
                     trunk.trunk_xy,
                     r,
@@ -267,7 +268,10 @@ pub fn generate_tree_supports(
                     exclusion_zones,
                     part_layers,
                 ) {
-                    let key = ((trunk.trunk_xy[0] * 2.0).round() as i32, (trunk.trunk_xy[1] * 2.0).round() as i32);
+                    let key = (
+                        (trunk.trunk_xy[0] * 2.0).round() as i32,
+                        (trunk.trunk_xy[1] * 2.0).round() as i32,
+                    );
                     if emitted_centers.insert(key) {
                         rings.push(ring);
                     }

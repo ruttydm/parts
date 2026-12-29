@@ -139,7 +139,10 @@ pub fn analyze_layers_and_bridges(
         down_z_events.sort_by(|a, b| a.total_cmp(b));
         let mut unique_down_z: Vec<f32> = Vec::new();
         for dz in down_z_events {
-            if unique_down_z.last().is_none_or(|&prev| (dz - prev).abs() > 0.25) {
+            if unique_down_z
+                .last()
+                .is_none_or(|&prev| (dz - prev).abs() > 0.25)
+            {
                 unique_down_z.push(dz);
                 if dz - 0.20 > z0 + 0.08 {
                     z_levels.push(dz - 0.20);
@@ -271,10 +274,26 @@ fn analyze_part_bridges(
         let below = slice_part_regions(tris, below_z);
 
         let probe_dist = 0.55_f32;
-        let sup_neg_x = edge_supported_below(&below, [min_x - probe_dist, min_y], [min_x - probe_dist, max_y]);
-        let sup_pos_x = edge_supported_below(&below, [max_x + probe_dist, min_y], [max_x + probe_dist, max_y]);
-        let sup_neg_y = edge_supported_below(&below, [min_x, min_y - probe_dist], [max_x, min_y - probe_dist]);
-        let sup_pos_y = edge_supported_below(&below, [min_x, max_y + probe_dist], [max_x, max_y + probe_dist]);
+        let sup_neg_x = edge_supported_below(
+            &below,
+            [min_x - probe_dist, min_y],
+            [min_x - probe_dist, max_y],
+        );
+        let sup_pos_x = edge_supported_below(
+            &below,
+            [max_x + probe_dist, min_y],
+            [max_x + probe_dist, max_y],
+        );
+        let sup_neg_y = edge_supported_below(
+            &below,
+            [min_x, min_y - probe_dist],
+            [max_x, min_y - probe_dist],
+        );
+        let sup_pos_y = edge_supported_below(
+            &below,
+            [min_x, max_y + probe_dist],
+            [max_x, max_y + probe_dist],
+        );
 
         let bridged_x = sup_neg_x && sup_pos_x;
         let bridged_y = sup_neg_y && sup_pos_y;
@@ -348,9 +367,8 @@ fn slice_part_regions(tris: &[PartTri], z_plane: f32) -> Vec<SliceRegion> {
 
     // Group connected segments into 2D contour loops using quantized vertex adjacency (0.01 mm).
     type QPt = (i32, i32);
-    let qpt = |p: [f32; 2]| -> QPt {
-        ((p[0] * 100.0).round() as i32, (p[1] * 100.0).round() as i32)
-    };
+    let qpt =
+        |p: [f32; 2]| -> QPt { ((p[0] * 100.0).round() as i32, (p[1] * 100.0).round() as i32) };
 
     let mut adj: HashMap<QPt, Vec<usize>> = HashMap::new();
     for (idx, &(a, b)) in segs.iter().enumerate() {

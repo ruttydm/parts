@@ -348,19 +348,16 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
                 || mat.contains("copper")
         })
         .collect();
-    let machined_parts: Vec<&parts_geom::PartInstance> = if matches!(
-        doc.model_kind,
-        ModelKind::ServoBracket
-    ) || !explicit_cnc.is_empty()
-    {
-        if explicit_cnc.is_empty() {
-            all_non_bought
+    let machined_parts: Vec<&parts_geom::PartInstance> =
+        if matches!(doc.model_kind, ModelKind::ServoBracket) || !explicit_cnc.is_empty() {
+            if explicit_cnc.is_empty() {
+                all_non_bought
+            } else {
+                explicit_cnc
+            }
         } else {
-            explicit_cnc
-        }
-    } else {
-        all_non_bought
-    };
+            all_non_bought
+        };
 
     if machined_parts.is_empty() {
         let finding = CncFinding {
@@ -660,7 +657,10 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
             title: "CNC tool accessibility / undercuts".into(),
             face: Some(first_face),
             detail,
-            measured: format!("{accessible_face_pct:.1}% ({} blocked)", undercut_faces.len()),
+            measured: format!(
+                "{accessible_face_pct:.1}% ({} blocked)",
+                undercut_faces.len()
+            ),
             limit: "0 undercuts".into(),
             evidence: EvidenceKind::Exact,
             calibration: cal_label.clone(),
@@ -677,7 +677,10 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
                 recommended_setups.len().max(1),
                 recommended_setups.join(", ")
             ),
-            measured: format!("{accessible_face_pct:.1}% · {} setup(s)", recommended_setups.len().max(1)),
+            measured: format!(
+                "{accessible_face_pct:.1}% · {} setup(s)",
+                recommended_setups.len().max(1)
+            ),
             limit: "0 undercuts".into(),
             evidence: EvidenceKind::Exact,
             calibration: cal_label.clone(),
@@ -743,7 +746,11 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .cloned()
     {
-        let sev = if tr < 0.5 { Severity::Fail } else { Severity::Warn };
+        let sev = if tr < 0.5 {
+            Severity::Fail
+        } else {
+            Severity::Warn
+        };
         let detail = format!(
             "Internal vertical fillet radius R = {tr:.2} mm on `{tface}` is smaller than configured min endmill radius {:.2} mm (Ø{:.1} mm).",
             r_tool, cfg.min_tool_diameter_mm
@@ -883,7 +890,8 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
                     && let SurfaceKind::Cylinder { radius, .. } = fmeta.kind
                 {
                     let drawn_d = f64::from(2.0 * radius);
-                    if drawn_d < fit_res.hole.min_mm - 0.005 || drawn_d > fit_res.hole.max_mm + 0.005
+                    if drawn_d < fit_res.hole.min_mm - 0.005
+                        || drawn_d > fit_res.hole.max_mm + 0.005
                     {
                         face_violation = Some(format!(
                             "Drawn bore `{label}` Ø{drawn_d:.4} mm lies outside ISO 286 {} [{:.4}, {:.4} mm].",
@@ -899,7 +907,10 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
                         face: Some(label.clone()),
                         detail: msg.clone(),
                         measured: format!("Ø{nominal_mm:.3} {spec_str} mismatch"),
-                        limit: format!("[{:.4}, {:.4} mm]", fit_res.hole.min_mm, fit_res.hole.max_mm),
+                        limit: format!(
+                            "[{:.4}, {:.4} mm]",
+                            fit_res.hole.min_mm, fit_res.hole.max_mm
+                        ),
                     });
                     checks.push(CheckItem {
                         code: DiagnosticCode::Fit,
@@ -908,7 +919,10 @@ pub fn evaluate_cnc_dfm(doc: &PartDoc, mesh: &SceneMesh, cfg: &CncDfmConfig) -> 
                         face: Some(label.clone()),
                         detail: msg,
                         measured: "bore out of ISO 286 zone".into(),
-                        limit: format!("[{:.4}, {:.4} mm]", fit_res.hole.min_mm, fit_res.hole.max_mm),
+                        limit: format!(
+                            "[{:.4}, {:.4} mm]",
+                            fit_res.hole.min_mm, fit_res.hole.max_mm
+                        ),
                         evidence: EvidenceKind::Exact,
                         calibration: "ISO 286-1/2".into(),
                     });
@@ -1065,7 +1079,10 @@ fn is_tri_accessible(bvh: &MeshBvh, tri: &PartTri, d: Vec3, r_tool: f32) -> bool
     if nd < 0.35 && n_perp_len > 1e-3 {
         // Side / steep wall: endmill flank touches `p` from the outward normal side `+u_out`
         let u_out = n_perp.scale(1.0 / n_perp_len);
-        let c_tool = tri.centroid.add(u_out.scale(r_tool + EPS)).add(d.scale(EPS));
+        let c_tool = tri
+            .centroid
+            .add(u_out.scale(r_tool + EPS))
+            .add(d.scale(EPS));
         // Ensure tool center itself is outside the solid (not buried inside a narrow < 2*r_tool slot!)
         if bvh.point_inside(c_tool) {
             return false;
@@ -1131,9 +1148,7 @@ fn compute_recommended_setups(
                 .iter()
                 .filter(|&&fi| face_covering[fi].1.contains(&si))
                 .count();
-            if gain > 0
-                && best_setup.is_none_or(|(_, bg)| gain > bg)
-            {
+            if gain > 0 && best_setup.is_none_or(|(_, bg)| gain > bg) {
                 best_setup = Some((si, gain));
             }
         }
@@ -1407,7 +1422,12 @@ fn analyze_internal_vertical_corners(
 /// Measure the full unsplit perpendicular width of the coplanar planar strip containing `seed`
 /// orthogonal to `edge_dir`, recovering exact fillet chord widths even when CSG splits a strip
 /// into multiple sub-triangles or `#k` sub-faces.
-fn coplanar_strip_perp_width(tris: &[PartTri], seed: &PartTri, edge_origin: Vec3, edge_dir: Vec3) -> f32 {
+fn coplanar_strip_perp_width(
+    tris: &[PartTri],
+    seed: &PartTri,
+    edge_origin: Vec3,
+    edge_dir: Vec3,
+) -> f32 {
     let n = seed.normal;
     let plane_d = n.dot(edge_origin);
     // Tangent direction in the facet plane orthogonal to the vertical edge
@@ -1609,7 +1629,10 @@ fn analyze_deep_pockets(
                         continue;
                     }
                     let dir = delta.scale(1.0 / dist);
-                    if bvh.ray_cast(probes[ci].probe, dir, 0.05, dist - 0.05).is_none() {
+                    if bvh
+                        .ray_cast(probes[ci].probe, dir, 0.05, dist - 0.05)
+                        .is_none()
+                    {
                         visited[j] = true;
                         cluster.push(j);
                     }

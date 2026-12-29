@@ -162,11 +162,23 @@ pub fn generate_parts_lock(doc: &PartDoc, fab: &FabReport, build: &SlicedBuild) 
     let _ = writeln!(out, "material = {}", escape_toml_str(&doc.material));
     let _ = writeln!(out, "nozzle_mm = {:.2}", doc.nozzle_mm);
     let _ = writeln!(out, "layer_height_mm = {:.2}", fab.layer_height_mm);
-    let _ = writeln!(out, "source_fnv64 = \"{}\"", fnv1a_64_hex(doc.source.as_bytes()));
-    let _ = writeln!(out, "gcode_fnv64 = \"{}\"", fnv1a_64_hex(build.gcode.as_bytes()));
+    let _ = writeln!(
+        out,
+        "source_fnv64 = \"{}\"",
+        fnv1a_64_hex(doc.source.as_bytes())
+    );
+    let _ = writeln!(
+        out,
+        "gcode_fnv64 = \"{}\"",
+        fnv1a_64_hex(build.gcode.as_bytes())
+    );
     let _ = writeln!(out, "gcode_oracle_passed = {}", build.oracle.passed);
     let _ = writeln!(out, "g2_g3_arcs = {}", build.oracle.g2_g3_arcs);
-    let _ = writeln!(out, "max_arc_error_mm = {:.6}", build.oracle.max_arc_error_mm);
+    let _ = writeln!(
+        out,
+        "max_arc_error_mm = {:.6}",
+        build.oracle.max_arc_error_mm
+    );
 
     for p in &doc.params {
         out.push_str("\n[[params]]\n");

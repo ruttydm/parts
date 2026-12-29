@@ -4,9 +4,8 @@
 //! `parts-proof`, `parts-fab`, and `parts-view` for CLI, MCP, and desktop `AppState`.
 
 use parts_fab::{
-    CamMoveKind, CamOpKind, CamOptions, CamProgram, CncPostProcessor, ExportedRoadKind,
-    SeamStyle, SliceOptions, StockSpec, WarpDisplacementSample, extract_toolpath_field,
-    plan_cnc_cam,
+    CamMoveKind, CamOpKind, CamOptions, CamProgram, CncPostProcessor, ExportedRoadKind, SeamStyle,
+    SliceOptions, StockSpec, WarpDisplacementSample, extract_toolpath_field, plan_cnc_cam,
 };
 use parts_geom::{
     Aabb, CreepageReport, HarnessReport, PartKind, PortCutoutEnvelope, SceneMesh, StressField,
@@ -20,18 +19,18 @@ use parts_proof::{
 use parts_sim::{
     BedSurfaceKind, BoltedFlangeReport, BoltedFlangeSpec, BucklingReport, ChtConfig, ChtReport,
     ConstraintMargin, CoolingFan, CylinderMagnet, DesignEvaluation, DropSurface, DropTestReport,
-    DropTestSpec, FilamentKind, HeatSource, HyperelasticModel, LbmDuctReport,
-    LbmDuctSpec, LivingHingeReport, LivingHingeSpec, MagnetGrade, MagnetPullReport,
-    MetricFastenerSize, MillingCutSpec, MillingPhysicsReport, ModalVibrationReport,
-    ModelGradientReport, NonlinearSnapReport, NonlinearSnapSpec, ParamBound, PlasticMaterial,
-    PrintOrientation, RoadVoxelKind, SimInputs, SolveConfig, SolveObjective, SolveReport,
-    ThermalMaterial, ThermalPolymerKind, ToolpathFeaConfig, ToolpathFeaResult, ToolpathField,
-    ToolpathRoadSample, WarpConfig, WarpReport, WorkpieceAlloy, analyze_milling_cut,
-    compute_model_gradients, hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n,
-    simulate_drop_test, simulate_print_warpage, solve_bolted_flange_contact,
-    solve_column_buckling_loaded, solve_conjugate_heat_transfer_on_mesh,
-    solve_lbm_duct_cfd_on_mesh, solve_mesh_modal_vibration, solve_nonlinear_snap_fit,
-    solve_parametric_design, solve_toolpath_exact_fea, solve_tpu_living_hinge,
+    DropTestSpec, FilamentKind, HeatSource, HyperelasticModel, LbmDuctReport, LbmDuctSpec,
+    LivingHingeReport, LivingHingeSpec, MagnetGrade, MagnetPullReport, MetricFastenerSize,
+    MillingCutSpec, MillingPhysicsReport, ModalVibrationReport, ModelGradientReport,
+    NonlinearSnapReport, NonlinearSnapSpec, ParamBound, PlasticMaterial, PrintOrientation,
+    RoadVoxelKind, SimInputs, SolveConfig, SolveObjective, SolveReport, ThermalMaterial,
+    ThermalPolymerKind, ToolpathFeaConfig, ToolpathFeaResult, ToolpathField, ToolpathRoadSample,
+    WarpConfig, WarpReport, WorkpieceAlloy, analyze_milling_cut, compute_model_gradients,
+    hall_sensor_trigger_gap_mm, magnet_pull_force_steel_keeper_n, simulate_drop_test,
+    simulate_print_warpage, solve_bolted_flange_contact, solve_column_buckling_loaded,
+    solve_conjugate_heat_transfer_on_mesh, solve_lbm_duct_cfd_on_mesh, solve_mesh_modal_vibration,
+    solve_nonlinear_snap_fit, solve_parametric_design, solve_toolpath_exact_fea,
+    solve_tpu_living_hinge,
 };
 use parts_view::{
     CamPreviewOverlay, ComputeBackend, GpuPhysicsCompute, LbmGpuConfig, THERMAL_MASK_AIR,
@@ -653,11 +652,7 @@ pub fn run_montecarlo(
 
 /// Slice via `parts-fab` using default options, extract exact road & seam deposition field,
 /// convert into `parts_sim::ToolpathField`, and execute toolpath-exact anisotropic H8 FEA.
-pub fn run_toolpath_exact_fea(
-    doc: &PartDoc,
-    mesh: &SceneMesh,
-    load_n: f32,
-) -> ToolpathExactBundle {
+pub fn run_toolpath_exact_fea(doc: &PartDoc, mesh: &SceneMesh, load_n: f32) -> ToolpathExactBundle {
     let mut slice_opts = SliceOptions::for_doc(doc);
     slice_opts.supports = false;
     slice_opts.infill_density = 0.25;
@@ -1098,7 +1093,9 @@ pub fn project_topo_density_to_field(
     }
     high_cells.sort_by(|a, b| b.3.total_cmp(&a.3));
 
-    let cell_r = (span_u / nx as f32).max(span_v / ny as f32).clamp(3.0, 12.0);
+    let cell_r = (span_u / nx as f32)
+        .max(span_v / ny as f32)
+        .clamp(3.0, 12.0);
     let mut zones: Vec<StressZone> = Vec::new();
     for (ix, iy, iz, d) in high_cells {
         if zones.len() >= 8 {
@@ -1144,7 +1141,6 @@ pub fn project_topo_density_to_field(
         zones,
     }
 }
-
 
 // ============================================================================
 // v3.0.0 Orchestration: CNC CAM + Milling Physics, Parametric Solve, ECAD & Harness
@@ -1329,7 +1325,10 @@ pub fn run_cam_suite(
             },
         )
     } else {
-        ("Default 6 mm rougher".to_string(), MillingCutSpec::default())
+        (
+            "Default 6 mm rougher".to_string(),
+            MillingCutSpec::default(),
+        )
     };
 
     let milling_physics = analyze_milling_cut(&cut_spec);
@@ -1487,10 +1486,7 @@ fn extract_first_number(text: &str) -> Option<f32> {
     let mut buf = String::new();
     let mut started = false;
     for ch in text.chars() {
-        if ((ch == '-' || ch == '+') && !started)
-            || ch.is_ascii_digit()
-            || (ch == '.' && started)
-        {
+        if ((ch == '-' || ch == '+') && !started) || ch.is_ascii_digit() || (ch == '.' && started) {
             buf.push(ch);
             started = true;
         } else if started {
@@ -1594,7 +1590,8 @@ pub fn run_parametric_solve(
             .must_rules
             .iter()
             .any(|r| r.raw.to_ascii_lowercase().contains(" below "));
-    let max_temp_c = extract_must_temp_limit(doc, "die", extract_must_temp_limit(doc, "soc", 75.0)) as f32;
+    let max_temp_c =
+        extract_must_temp_limit(doc, "die", extract_must_temp_limit(doc, "soc", 75.0)) as f32;
     let check_modal = doc
         .must_rules
         .iter()
@@ -1799,10 +1796,7 @@ pub fn run_parametric_solve(
         }
 
         if has_wall_check {
-            let wall_chk = proof
-                .checks
-                .iter()
-                .find(|c| c.code == DiagnosticCode::Wall);
+            let wall_chk = proof.checks.iter().find(|c| c.code == DiagnosticCode::Wall);
             let lim = req_wall_mm
                 .or_else(|| wall_chk.and_then(|c| extract_first_number(&c.limit)))
                 .unwrap_or(1.6);
@@ -1834,7 +1828,8 @@ pub fn run_parametric_solve(
             let (meas, lim, margin, pass) = match fit_chk {
                 Some(c) => {
                     let ok = c.severity != Severity::Fail;
-                    let m = extract_first_number(&c.measured).unwrap_or(if ok { 0.1 } else { -0.1 });
+                    let m =
+                        extract_first_number(&c.measured).unwrap_or(if ok { 0.1 } else { -0.1 });
                     let l = extract_first_number(&c.limit).unwrap_or(0.0);
                     let mg = if ok { 0.1 } else { -0.15 - (m - l).abs() };
                     (m, l, mg, ok)

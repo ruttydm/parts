@@ -427,23 +427,103 @@ pub fn generate_tpms_lattice_mesh(
                     match n_in {
                         1 => {
                             let i0 = inside[0];
-                            let v0 = edge_vert(i0, outside[0], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let v1 = edge_vert(i0, outside[1], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let v2 = edge_vert(i0, outside[2], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
+                            let v0 = edge_vert(
+                                i0,
+                                outside[0],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let v1 = edge_vert(
+                                i0,
+                                outside[1],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let v2 = edge_vert(
+                                i0,
+                                outside[2],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
                             push_oriented_tri(&welded_pos, &mut tris, v0, v1, v2, outward);
                         }
                         3 => {
                             let o0 = outside[0];
-                            let v0 = edge_vert(inside[0], o0, &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let v1 = edge_vert(inside[1], o0, &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let v2 = edge_vert(inside[2], o0, &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
+                            let v0 = edge_vert(
+                                inside[0],
+                                o0,
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let v1 = edge_vert(
+                                inside[1],
+                                o0,
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let v2 = edge_vert(
+                                inside[2],
+                                o0,
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
                             push_oriented_tri(&welded_pos, &mut tris, v0, v1, v2, outward);
                         }
                         2 => {
-                            let e00 = edge_vert(inside[0], outside[0], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let e01 = edge_vert(inside[0], outside[1], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let e11 = edge_vert(inside[1], outside[1], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
-                            let e10 = edge_vert(inside[1], outside[0], &positions, &values, t_eps, &mut edge_vert_map, &mut welded_pos);
+                            let e00 = edge_vert(
+                                inside[0],
+                                outside[0],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let e01 = edge_vert(
+                                inside[0],
+                                outside[1],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let e11 = edge_vert(
+                                inside[1],
+                                outside[1],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
+                            let e10 = edge_vert(
+                                inside[1],
+                                outside[0],
+                                &positions,
+                                &values,
+                                t_eps,
+                                &mut edge_vert_map,
+                                &mut welded_pos,
+                            );
                             push_oriented_tri(&welded_pos, &mut tris, e00, e01, e11, outward);
                             push_oriented_tri(&welded_pos, &mut tris, e00, e11, e10, outward);
                         }

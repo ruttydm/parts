@@ -36,7 +36,14 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
     parts.push(torus_solid(40.0, 12.0, "14_gasket_torus").unwrap());
 
     // 15..19: Extruded 2D analytic & engineering contours
-    parts.push(extrude(&Profile2D::rounded_rect(50.0, 32.0, 6.0), 8.0, "15_rounded_plate").unwrap());
+    parts.push(
+        extrude(
+            &Profile2D::rounded_rect(50.0, 32.0, 6.0),
+            8.0,
+            "15_rounded_plate",
+        )
+        .unwrap(),
+    );
     parts.push(extrude(&Profile2D::slot(36.0, 12.0), 6.0, "16_slot_link").unwrap());
     let hex_pts: Vec<Vec2> = (0..6)
         .map(|k| {
@@ -46,7 +53,14 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
         .collect();
     parts.push(extrude(&Profile2D::polygon(&hex_pts), 10.0, "17_hex_nut_blank").unwrap());
     parts.push(extrude(&Profile2D::c_jaw(24.0, 22.0, 4.5), 14.0, "18_c_clamp_jaw").unwrap());
-    parts.push(extrude(&Profile2D::arch_profile(64.0, 24.0, 16.0), 16.0, "19_pillow_arch").unwrap());
+    parts.push(
+        extrude(
+            &Profile2D::arch_profile(64.0, 24.0, 16.0),
+            16.0,
+            "19_pillow_arch",
+        )
+        .unwrap(),
+    );
 
     // 20..24: Exact 2D Boolean extrusions (analytic circle preservation + general polygon clipping)
     let washer_prof = subtract_2d(&Profile2D::circle(30.0), &Profile2D::circle(12.0));
@@ -78,18 +92,37 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
 
     // 25..29: 2D profile modifiers (round_corners, chamfer_corners, offset, rotate)
     parts.push(
-        extrude(&Profile2D::rect(42.0, 28.0).round_corners(5.0), 6.0, "25_rounded_corners")
-            .unwrap(),
+        extrude(
+            &Profile2D::rect(42.0, 28.0).round_corners(5.0),
+            6.0,
+            "25_rounded_corners",
+        )
+        .unwrap(),
     );
     parts.push(
-        extrude(&Profile2D::rect(42.0, 28.0).chamfer_corners(4.0), 6.0, "26_chamfered_corners")
-            .unwrap(),
+        extrude(
+            &Profile2D::rect(42.0, 28.0).chamfer_corners(4.0),
+            6.0,
+            "26_chamfered_corners",
+        )
+        .unwrap(),
     );
     parts.push(
-        extrude(&Profile2D::rounded_rect(30.0, 20.0, 3.0).offset(3.0), 5.0, "27_offset_expanded")
-            .unwrap(),
+        extrude(
+            &Profile2D::rounded_rect(30.0, 20.0, 3.0).offset(3.0),
+            5.0,
+            "27_offset_expanded",
+        )
+        .unwrap(),
     );
-    parts.push(extrude(&Profile2D::slot(34.0, 10.0).rotate(30.0), 5.0, "28_rotated_slot").unwrap());
+    parts.push(
+        extrude(
+            &Profile2D::slot(34.0, 10.0).rotate(30.0),
+            5.0,
+            "28_rotated_slot",
+        )
+        .unwrap(),
+    );
     let rot_holed = subtract_2d(
         &Profile2D::rounded_rect(44.0, 26.0, 4.0).rotate(15.0),
         &Profile2D::circle(8.0),
@@ -191,7 +224,12 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
     let b42 = box_solid(50.0, 30.0, 8.0, "42_through_slot").unwrap();
     parts.push(cut_pocket(&b42, "window", &Profile2D::slot(26.0, 8.0), 8.5).unwrap());
 
-    let b43 = extrude(&Profile2D::rounded_rect(54.0, 38.0, 5.0), 22.0, "43_shelled_box").unwrap();
+    let b43 = extrude(
+        &Profile2D::rounded_rect(54.0, 38.0, 5.0),
+        22.0,
+        "43_shelled_box",
+    )
+    .unwrap();
     parts.push(shell_open_top(&b43, 2.5, 2.5).unwrap());
 
     let b44 = box_solid(42.0, 28.0, 12.0, "44_filleted_chamfered").unwrap();
@@ -209,7 +247,9 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
     parts.push(b46_b2);
 
     let b47_box = box_solid(44.0, 24.0, 10.0, "47_split_face_plate").unwrap();
-    parts.push(split_face_by_plane(&b47_box, "47_split_face_plate.top", Vec3::ZERO, Vec3::X).unwrap());
+    parts.push(
+        split_face_by_plane(&b47_box, "47_split_face_plate.top", Vec3::ZERO, Vec3::X).unwrap(),
+    );
 
     // 48: Mirrored + rotated + side-pocketed bracket (also verifies pattern helpers)
     let b48_raw = box_solid(36.0, 22.0, 20.0, "48_side_cut_bracket").unwrap();
@@ -224,7 +264,10 @@ fn build_50_part_corpus() -> Vec<BRepSolid> {
     let b48_mir = mirror(&b48_side, MirrorAxis::X);
     let b48_rot = rotate_xyz(&b48_mir, 0.0, 0.0, 15.0);
     // Exercise pattern_linear and pattern_radial helpers cleanly as well
-    assert_eq!(pattern_linear(&b48_rot, 3, Vec3::new(40.0, 0.0, 0.0)).len(), 3);
+    assert_eq!(
+        pattern_linear(&b48_rot, 3, Vec3::new(40.0, 0.0, 0.0)).len(),
+        3
+    );
     assert_eq!(pattern_radial(&b48_rot, 4, 30.0, Vec3::Z).len(), 4);
     parts.push(translate(&b48_rot, 5.0, -3.0, 0.0));
 
@@ -275,7 +318,11 @@ fn step_ap214_50_part_corpus_roundtrip_and_oracle() {
         );
         let orig_vol = orig_mesh.parts[0].volume_mm3;
         let orig_bounds = solid.bounds();
-        assert!(orig_vol > 1.0, "corpus part '{}' volume too small", solid.name);
+        assert!(
+            orig_vol > 1.0,
+            "corpus part '{}' volume too small",
+            solid.name
+        );
 
         // 2. Export true analytic STEP AP214
         let fname = format!("{}.step", solid.name);
@@ -362,12 +409,15 @@ fn step_ap214_50_part_corpus_roundtrip_and_oracle() {
     }
 
     let manifest_path = out_dir.join("manifest.json");
-    let manifest_json = format!("{{\n  \"parts\": [\n{}\n  ]\n}}\n", manifest_entries.join(",\n"));
+    let manifest_json = format!(
+        "{{\n  \"parts\": [\n{}\n  ]\n}}\n",
+        manifest_entries.join(",\n")
+    );
     fs::write(&manifest_path, &manifest_json).expect("write manifest.json");
 
     // 5. Invoke the Python OCCT / ISO-10303-21 STEP Oracle on all 50 parts!
-    let oracle_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/oracles/step_occt_oracle.py");
+    let oracle_script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/oracles/step_occt_oracle.py");
     assert!(
         oracle_script.exists(),
         "missing oracle script at {}",
@@ -399,7 +449,10 @@ fn step_ap214_50_part_corpus_roundtrip_and_oracle() {
     let bad_step = out_dir.join("bad_dangling.step");
     let bad_manifest = out_dir.join("bad_manifest.json");
     let good_text = fs::read_to_string(out_dir.join("01_plate_std.step")).unwrap();
-    let corrupted = good_text.replace("#14 = CARTESIAN_POINT", "#99998 = VERTEX_POINT('',#99999);\n#14 = CARTESIAN_POINT");
+    let corrupted = good_text.replace(
+        "#14 = CARTESIAN_POINT",
+        "#99998 = VERTEX_POINT('',#99999);\n#14 = CARTESIAN_POINT",
+    );
     fs::write(&bad_step, corrupted).unwrap();
     fs::write(
         &bad_manifest,

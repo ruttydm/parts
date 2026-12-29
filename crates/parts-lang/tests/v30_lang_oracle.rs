@@ -426,8 +426,16 @@ sketch "mounting_plate" {
 "##;
 
     let doc = parse_parts(source, None).expect("parse v3.0 full mechatronic assembly");
-    assert!(doc.unit_errors.is_empty(), "unit errors: {:?}", doc.unit_errors);
-    assert!(doc.ref_errors.is_empty(), "ref errors: {:?}", doc.ref_errors);
+    assert!(
+        doc.unit_errors.is_empty(),
+        "unit errors: {:?}",
+        doc.unit_errors
+    );
+    assert!(
+        doc.ref_errors.is_empty(),
+        "ref errors: {:?}",
+        doc.ref_errors
+    );
 
     // 1. load_doc_boards resolves built-in FOC controller cleanly with exact thermal/port/pad data
     let boards = load_doc_boards(&doc, None);
@@ -518,7 +526,9 @@ sketch "mounting_plate" {
         sk_report.status,
         sk_report.diagnostic
     );
-    let profile = sk_profile.as_ref().expect("closed rectangle must yield Profile2D");
+    let profile = sk_profile
+        .as_ref()
+        .expect("closed rectangle must yield Profile2D");
     assert!(
         (profile.outer.signed_area().abs() - 960.0).abs() < 2.0,
         "expected 40x24 = 960 mm² profile area, got {}",

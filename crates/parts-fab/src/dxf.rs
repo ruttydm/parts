@@ -164,7 +164,14 @@ pub fn export_flat_pattern_dxf(report: &SheetUnfoldReport) -> String {
             bend.inner_radius_mm,
             bend.k_factor
         );
-        emit_dxf_text(&mut out, "ETCH_TEXT", [mid_x, mid_y], 2.5, angle_deg, &label);
+        emit_dxf_text(
+            &mut out,
+            "ETCH_TEXT",
+            [mid_x, mid_y],
+            2.5,
+            angle_deg,
+            &label,
+        );
     }
 
     // Part identification etch label near flat-pattern center
@@ -326,7 +333,9 @@ pub fn parse_and_verify_dxf(dxf: &str) -> Result<DxfVerification, String> {
         }
         i += 1;
         if i >= len || pairs[i].0 != 2 {
-            return Err(format!("missing section name (code 2) after SECTION at pair {i}"));
+            return Err(format!(
+                "missing section name (code 2) after SECTION at pair {i}"
+            ));
         }
         let sec_name = pairs[i].1;
         i += 1;
@@ -343,29 +352,30 @@ pub fn parse_and_verify_dxf(dxf: &str) -> Result<DxfVerification, String> {
                         match (cur_var, c) {
                             ("$ACADVER", 1) => acad_version = v.to_string(),
                             ("$INSUNITS", 70) => {
-                                insunits = Some(v.parse::<i32>().map_err(|_| {
-                                    format!("invalid $INSUNITS integer `{v}`")
-                                })?);
+                                insunits = Some(
+                                    v.parse::<i32>()
+                                        .map_err(|_| format!("invalid $INSUNITS integer `{v}`"))?,
+                                );
                             }
                             ("$EXTMIN", 10) => {
-                                ext_min[0] = v.parse::<f64>().map_err(|_| {
-                                    format!("invalid $EXTMIN X `{v}`")
-                                })?;
+                                ext_min[0] = v
+                                    .parse::<f64>()
+                                    .map_err(|_| format!("invalid $EXTMIN X `{v}`"))?;
                             }
                             ("$EXTMIN", 20) => {
-                                ext_min[1] = v.parse::<f64>().map_err(|_| {
-                                    format!("invalid $EXTMIN Y `{v}`")
-                                })?;
+                                ext_min[1] = v
+                                    .parse::<f64>()
+                                    .map_err(|_| format!("invalid $EXTMIN Y `{v}`"))?;
                             }
                             ("$EXTMAX", 10) => {
-                                ext_max[0] = v.parse::<f64>().map_err(|_| {
-                                    format!("invalid $EXTMAX X `{v}`")
-                                })?;
+                                ext_max[0] = v
+                                    .parse::<f64>()
+                                    .map_err(|_| format!("invalid $EXTMAX X `{v}`"))?;
                             }
                             ("$EXTMAX", 20) => {
-                                ext_max[1] = v.parse::<f64>().map_err(|_| {
-                                    format!("invalid $EXTMAX Y `{v}`")
-                                })?;
+                                ext_max[1] = v
+                                    .parse::<f64>()
+                                    .map_err(|_| format!("invalid $EXTMAX Y `{v}`"))?;
                             }
                             _ => {}
                         }
@@ -467,7 +477,9 @@ pub fn parse_and_verify_dxf(dxf: &str) -> Result<DxfVerification, String> {
                         },
                         "CIRCLE" => {
                             if rad <= 0.0 || !rad.is_finite() {
-                                return Err(format!("invalid CIRCLE radius {rad} on layer {layer}"));
+                                return Err(format!(
+                                    "invalid CIRCLE radius {rad} on layer {layer}"
+                                ));
                             }
                             circle_diameters_mm.push(2.0 * rad);
                         }
@@ -538,7 +550,10 @@ fn verify_closed_loop(segs: &[([f64; 2], [f64; 2])]) -> (bool, f64) {
     // Quantize endpoints at 1e-4 mm resolution to check degree == 2 at every vertex,
     // and compute exact max gap between paired endpoints.
     let quant = |p: [f64; 2]| -> (i64, i64) {
-        ((p[0] * 10_000.0).round() as i64, (p[1] * 10_000.0).round() as i64)
+        (
+            (p[0] * 10_000.0).round() as i64,
+            (p[1] * 10_000.0).round() as i64,
+        )
     };
     let mut buckets: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
     for &(a, b) in segs {
@@ -741,8 +756,7 @@ pub fn write_cut_template_pdf(report: &SheetUnfoldReport, path: &Path) -> Result
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create PDF parent directory: {e}"))?;
     }
-    fs::write(path, &bytes)
-        .map_err(|e| format!("failed to write PDF '{}': {e}", path.display()))
+    fs::write(path, &bytes).map_err(|e| format!("failed to write PDF '{}': {e}", path.display()))
 }
 
 fn render_cut_template_page(
@@ -761,7 +775,14 @@ fn render_cut_template_page(
     // 1. Engineering Title Block (top strip)
     let hdr_h_pt = 46.0;
     let hdr_y_pt = page_h_pt - margin_pt - hdr_h_pt;
-    pdf_rect_fill(&mut s, margin_pt, hdr_y_pt, content_w_pt, hdr_h_pt, [0.10, 0.15, 0.23]);
+    pdf_rect_fill(
+        &mut s,
+        margin_pt,
+        hdr_y_pt,
+        content_w_pt,
+        hdr_h_pt,
+        [0.10, 0.15, 0.23],
+    );
     s.push_str("1 1 1 rg\n");
     let tile_tag = if layout.is_tiled {
         format!(
@@ -824,7 +845,14 @@ fn render_cut_template_page(
     };
     pdf_rect_fill(&mut s, badge_x, badge_y, badge_w, badge_h, badge_rgb);
     s.push_str("1 1 1 rg\n");
-    pdf_text(&mut s, "F2", 8.5, badge_x + 12.0, badge_y + 6.5, &badge_text);
+    pdf_text(
+        &mut s,
+        "F2",
+        8.5,
+        badge_x + 12.0,
+        badge_y + 6.5,
+        &badge_text,
+    );
 
     // 2. Exact 100.0 mm x 8.0 mm Calibration Scale Bar (bottom strip)
     let bar_w_pt = 100.0 * PT_PER_MM; // 283.464567 pt -> 283.46 pt
@@ -837,9 +865,23 @@ fn render_cut_template_page(
     for step in 0..10 {
         let bx = bar_x_pt + (step as f64) * tick_w_pt;
         if step % 2 == 0 {
-            pdf_rect_fill(&mut s, bx, bar_y_pt, tick_w_pt, bar_h_pt * 0.45, [0.10, 0.14, 0.20]);
+            pdf_rect_fill(
+                &mut s,
+                bx,
+                bar_y_pt,
+                tick_w_pt,
+                bar_h_pt * 0.45,
+                [0.10, 0.14, 0.20],
+            );
         } else {
-            pdf_rect_fill(&mut s, bx, bar_y_pt + bar_h_pt * 0.45, tick_w_pt, bar_h_pt * 0.55, [0.10, 0.14, 0.20]);
+            pdf_rect_fill(
+                &mut s,
+                bx,
+                bar_y_pt + bar_h_pt * 0.45,
+                tick_w_pt,
+                bar_h_pt * 0.55,
+                [0.10, 0.14, 0.20],
+            );
         }
         // Vertical 10 mm graduation tick
         pdf_line(
@@ -920,7 +962,12 @@ fn render_cut_template_page(
             0.0,
             ox,
             oy,
-            [margin_pt - 4.0, margin_pt - 4.0, content_w_pt + 8.0, page_h_pt - 2.0 * margin_pt + 8.0],
+            [
+                margin_pt - 4.0,
+                margin_pt - 4.0,
+                content_w_pt + 8.0,
+                page_h_pt - 2.0 * margin_pt + 8.0,
+            ],
         )
     } else {
         let pitch_x = (layout.tile_draw_w_mm - layout.overlap_mm).max(20.0);
@@ -946,21 +993,53 @@ fn render_cut_template_page(
         let ov_pt = layout.overlap_mm * PT_PER_MM;
         if col > 0 {
             s.push_str("[2 4] 0 d\n");
-            pdf_line(&mut s, cx + ov_pt, cy, cx + ov_pt, cy + ch, 0.25, [0.65, 0.72, 0.80]);
+            pdf_line(
+                &mut s,
+                cx + ov_pt,
+                cy,
+                cx + ov_pt,
+                cy + ch,
+                0.25,
+                [0.65, 0.72, 0.80],
+            );
             s.push_str("[] 0 d\n");
         }
         if row > 0 {
             s.push_str("[2 4] 0 d\n");
-            pdf_line(&mut s, cx, cy + ov_pt, cx + cw, cy + ov_pt, 0.25, [0.65, 0.72, 0.80]);
+            pdf_line(
+                &mut s,
+                cx,
+                cy + ov_pt,
+                cx + cw,
+                cy + ov_pt,
+                0.25,
+                [0.65, 0.72, 0.80],
+            );
             s.push_str("[] 0 d\n");
         }
 
         // 4 corner registration crosshairs (target circle + cross)
         let reg_corners = [
-            (cx + 8.0, cy + 8.0, format!("REG C{}R{} BL", col + 1, row + 1)),
-            (cx + cw - 8.0, cy + 8.0, format!("REG C{}R{} BR", col + 1, row + 1)),
-            (cx + 8.0, cy + ch - 8.0, format!("REG C{}R{} TL", col + 1, row + 1)),
-            (cx + cw - 8.0, cy + ch - 8.0, format!("REG C{}R{} TR", col + 1, row + 1)),
+            (
+                cx + 8.0,
+                cy + 8.0,
+                format!("REG C{}R{} BL", col + 1, row + 1),
+            ),
+            (
+                cx + cw - 8.0,
+                cy + 8.0,
+                format!("REG C{}R{} BR", col + 1, row + 1),
+            ),
+            (
+                cx + 8.0,
+                cy + ch - 8.0,
+                format!("REG C{}R{} TL", col + 1, row + 1),
+            ),
+            (
+                cx + cw - 8.0,
+                cy + ch - 8.0,
+                format!("REG C{}R{} TR", col + 1, row + 1),
+            ),
         ];
         for (rx, ry, rlabel) in reg_corners {
             draw_registration_target(&mut s, rx, ry, 5.5);
@@ -1007,8 +1086,24 @@ fn render_cut_template_page(
         pdf_circle_bezier(&mut s, c[0], c[1], r_pt, 0.35, [0.06, 0.08, 0.12]);
         // Drill center crosshair (+)
         let arm = r_pt + 4.5;
-        pdf_line(&mut s, c[0] - arm, c[1], c[0] + arm, c[1], 0.25, [0.42, 0.48, 0.56]);
-        pdf_line(&mut s, c[0], c[1] - arm, c[0], c[1] + arm, 0.25, [0.42, 0.48, 0.56]);
+        pdf_line(
+            &mut s,
+            c[0] - arm,
+            c[1],
+            c[0] + arm,
+            c[1],
+            0.25,
+            [0.42, 0.48, 0.56],
+        );
+        pdf_line(
+            &mut s,
+            c[0],
+            c[1] - arm,
+            c[0],
+            c[1] + arm,
+            0.25,
+            [0.42, 0.48, 0.56],
+        );
         s.push_str("0.22 0.28 0.36 rg\n");
         // Place hole diameter label cleanly centered below the crosshair so it never crosses edges
         pdf_text(
@@ -1062,8 +1157,24 @@ fn render_cut_template_page(
 
 fn draw_registration_target(buf: &mut String, cx: f64, cy: f64, r: f64) {
     pdf_circle_bezier(buf, cx, cy, r, 0.45, [0.20, 0.28, 0.40]);
-    pdf_line(buf, cx - r - 3.0, cy, cx + r + 3.0, cy, 0.35, [0.20, 0.28, 0.40]);
-    pdf_line(buf, cx, cy - r - 3.0, cx, cy + r + 3.0, 0.35, [0.20, 0.28, 0.40]);
+    pdf_line(
+        buf,
+        cx - r - 3.0,
+        cy,
+        cx + r + 3.0,
+        cy,
+        0.35,
+        [0.20, 0.28, 0.40],
+    );
+    pdf_line(
+        buf,
+        cx,
+        cy - r - 3.0,
+        cx,
+        cy + r + 3.0,
+        0.35,
+        [0.20, 0.28, 0.40],
+    );
 }
 
 fn pdf_circle_bezier(buf: &mut String, cx: f64, cy: f64, r: f64, lw: f64, rgb: [f64; 3]) {

@@ -447,7 +447,8 @@ pub fn build_scene_incremental(
 
     // 2. Evaluate or fetch cached per-part B-reps & tessellations!
     let mut evaluated_parts: BTreeMap<String, EvaluatedPart> = BTreeMap::new();
-    let mut part_meshes: Vec<SceneMesh> = Vec::with_capacity(prog.parts.len() + imported_uses.len());
+    let mut part_meshes: Vec<SceneMesh> =
+        Vec::with_capacity(prog.parts.len() + imported_uses.len());
     let mut part_order = Vec::with_capacity(prog.parts.len());
 
     for (idx, part) in prog.parts.iter().enumerate() {
@@ -525,11 +526,7 @@ pub fn build_scene_incremental(
     ))
 }
 
-fn hash_builtin_request(
-    doc: &PartDoc,
-    overrides: &BTreeMap<String, f32>,
-    latch_deg: f32,
-) -> u64 {
+fn hash_builtin_request(doc: &PartDoc, overrides: &BTreeMap<String, f32>, latch_deg: f32) -> u64 {
     let mut h = FnvHasher::new();
     match &doc.model_kind {
         ModelKind::BearingBlock => h.write_str("bearing_block"),

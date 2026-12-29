@@ -55,7 +55,10 @@ fn extended_math_functions_preserve_units_and_reject_mismatches() {
     assert!((c_sc.value - 0.0).abs() < 1e-4);
 
     let c_bad = eval_expr("clamp(5 mm, 0, 10 mm)", &env, 2).unwrap_err();
-    assert!(c_bad.contains("#UNIT!"), "expected #UNIT! on clamp mismatch: {c_bad}");
+    assert!(
+        c_bad.contains("#UNIT!"),
+        "expected #UNIT! on clamp mismatch: {c_bad}"
+    );
 
     // floor / ceil / round with strict unit preservation
     let fl = eval_expr("floor(12.8 mm)", &env, 1).expect("floor mm");
@@ -80,7 +83,10 @@ fn extended_math_functions_preserve_units_and_reject_mismatches() {
     assert!((hy_sc.value - 13.0).abs() < 1e-4);
 
     let hy_bad = eval_expr("hypot(3 mm, 4)", &env, 3).unwrap_err();
-    assert!(hy_bad.contains("#UNIT!"), "expected #UNIT! on hypot mismatch: {hy_bad}");
+    assert!(
+        hy_bad.contains("#UNIT!"),
+        "expected #UNIT! on hypot mismatch: {hy_bad}"
+    );
 
     // atan2: returns Angle in degrees for matching units, rejects mismatches
     let at_mm = eval_expr("atan2(10 mm, 10 mm)", &env, 1).expect("atan2 mm");
@@ -92,7 +98,10 @@ fn extended_math_functions_preserve_units_and_reject_mismatches() {
     assert!((at_sc.value - 90.0).abs() < 1e-3);
 
     let at_bad = eval_expr("atan2(10 mm, 10)", &env, 4).unwrap_err();
-    assert!(at_bad.contains("#UNIT!"), "expected #UNIT! on atan2 mismatch: {at_bad}");
+    assert!(
+        at_bad.contains("#UNIT!"),
+        "expected #UNIT! on atan2 mismatch: {at_bad}"
+    );
 
     // End-to-end usage inside a .parts file
     let src = r#"parts 1
@@ -114,7 +123,10 @@ part block {
 fn levenshtein_closest_match_and_self_teaching_diagnostics() {
     // Direct closest_match helper checks
     assert_eq!(
-        closest_match("housing.topp", ["housing.top", "housing.bottom", "housing.left"]),
+        closest_match(
+            "housing.topp",
+            ["housing.top", "housing.bottom", "housing.left"]
+        ),
         Some("housing.top".into())
     );
     assert_eq!(
@@ -268,7 +280,10 @@ part titanium_boss {
     assert!((cnc.density_g_cm3 - 2.70).abs() < 1e-3);
 
     let sheet = by_name("bent_tab");
-    assert_eq!(sheet.metadata.get("process").map(String::as_str), Some("sheet"));
+    assert_eq!(
+        sheet.metadata.get("process").map(String::as_str),
+        Some("sheet")
+    );
     assert_eq!(sheet.material, "5052-H32 Aluminum Sheet");
     assert!((sheet.density_g_cm3 - 2.68).abs() < 1e-3);
 
@@ -278,7 +293,10 @@ part titanium_boss {
     assert!((pcb.density_g_cm3 - 1.85).abs() < 1e-3);
 
     let print = by_name("printed_cover");
-    assert_eq!(print.metadata.get("process").map(String::as_str), Some("print"));
+    assert_eq!(
+        print.metadata.get("process").map(String::as_str),
+        Some("print")
+    );
     assert_eq!(print.material, "PA12-CF");
 
     // Explicit material overrides process default while preserving process tag
@@ -306,7 +324,11 @@ part lh_spring {
 }
 "#;
     let doc = parse_parts(src, None).expect("parse helix");
-    assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+    assert!(
+        doc.ref_errors.is_empty(),
+        "ref_errors: {:?}",
+        doc.ref_errors
+    );
 
     let prog = parse_program(src, false).expect("parse prog");
     let eval = eval_program(&prog, &BTreeMap::new(), None).expect("eval helix");
@@ -314,7 +336,11 @@ part lh_spring {
 
     let rh = eval.solids.iter().find(|s| s.name == "rh_spring").unwrap();
     let topo = rh.validate_topology();
-    assert!(topo.valid && topo.watertight, "rh_spring topology errors: {:?}", topo.errors);
+    assert!(
+        topo.valid && topo.watertight,
+        "rh_spring topology errors: {:?}",
+        topo.errors
+    );
     assert!(eval.mesh.face_by_path("rh_spring.helix").is_some());
 
     let b = rh.bounds();
@@ -331,7 +357,11 @@ part lh_spring {
 
     let lh = eval.solids.iter().find(|s| s.name == "lh_spring").unwrap();
     let lh_topo = lh.validate_topology();
-    assert!(lh_topo.valid && lh_topo.watertight, "lh_spring topology errors: {:?}", lh_topo.errors);
+    assert!(
+        lh_topo.valid && lh_topo.watertight,
+        "lh_spring topology errors: {:?}",
+        lh_topo.errors
+    );
 }
 
 #[test]
@@ -356,7 +386,11 @@ part regular_box_trimmed {
 }
 "#;
     let doc = parse_parts(src, None).expect("parse nurbs canopy");
-    assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+    assert!(
+        doc.ref_errors.is_empty(),
+        "ref_errors: {:?}",
+        doc.ref_errors
+    );
 
     let prog = parse_program(src, false).expect("parse prog");
     let eval = eval_program(&prog, &BTreeMap::new(), None).expect("eval nurbs canopy");
@@ -396,7 +430,11 @@ part channel_u {
 }
 "#;
     let doc = parse_parts(src, None).expect("parse sheet_bracket");
-    assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+    assert!(
+        doc.ref_errors.is_empty(),
+        "ref_errors: {:?}",
+        doc.ref_errors
+    );
     assert_eq!(doc.sheet_decls.len(), 2);
 
     let d0 = &doc.sheet_decls[0];
@@ -422,8 +460,15 @@ part channel_u {
 
     let mount_s = eval.solids.iter().find(|s| s.name == "mount_l").unwrap();
     let topo = mount_s.validate_topology();
-    assert!(topo.valid && topo.watertight, "mount_l topology: {:?}", topo.errors);
-    assert_eq!(mount_s.metadata.get("process").map(String::as_str), Some("sheet"));
+    assert!(
+        topo.valid && topo.watertight,
+        "mount_l topology: {:?}",
+        topo.errors
+    );
+    assert_eq!(
+        mount_s.metadata.get("process").map(String::as_str),
+        Some("sheet")
+    );
     assert_eq!(mount_s.material, "5052-H32 Aluminum Sheet");
     assert!((mount_s.density_g_cm3 - 2.68).abs() < 1e-3);
 
@@ -454,12 +499,24 @@ part gusset_rib {
 
     let rib = &eval.solids[0];
     let topo = rib.validate_topology();
-    assert!(topo.valid && topo.watertight, "rib topology errors: {:?}", topo.errors);
+    assert!(
+        topo.valid && topo.watertight,
+        "rib topology errors: {:?}",
+        topo.errors
+    );
     assert!(eval.mesh.face_by_path("gusset_rib.rib_fillet").is_some());
 
     let b = rib.bounds();
-    assert!((b.size().x - 24.0).abs() < 0.1, "rib width x={}", b.size().x);
-    assert!((b.size().z - 10.0).abs() < 0.1, "rib height z={}", b.size().z);
+    assert!(
+        (b.size().x - 24.0).abs() < 0.1,
+        "rib width x={}",
+        b.size().x
+    );
+    assert!(
+        (b.size().z - 10.0).abs() < 0.1,
+        "rib height z={}",
+        b.size().z
+    );
     // Max Y extent includes wall half-thickness (2.5 mm) + max fillet radius (4.0 mm) = 6.5 mm
     assert!((b.max.y - 6.5).abs() < 0.15, "rib max y={}", b.max.y);
 }
@@ -504,11 +561,19 @@ assembly {
 
     let doc = parse_parts(src, None).expect("parse assembly mates & joints");
     assert_eq!(doc.model_kind, ModelKind::Declarative);
-    assert!(doc.ref_errors.is_empty(), "ref_errors: {:?}", doc.ref_errors);
+    assert!(
+        doc.ref_errors.is_empty(),
+        "ref_errors: {:?}",
+        doc.ref_errors
+    );
 
     // Verify both top-level and assembly-block kinematic joints populate doc.joints!
     assert_eq!(doc.joints.len(), 2);
-    let slider = doc.joints.iter().find(|j| j.name == "slider").expect("slider joint");
+    let slider = doc
+        .joints
+        .iter()
+        .find(|j| j.name == "slider")
+        .expect("slider joint");
     assert_eq!(slider.kind, "prismatic");
     assert_eq!(slider.parent, "base");
     assert_eq!(slider.child, "side_tab");
@@ -517,7 +582,11 @@ assembly {
     assert!((slider.range_min - 0.0).abs() < 1e-4);
     assert!((slider.range_max - 20.0).abs() < 1e-4);
 
-    let hinge = doc.joints.iter().find(|j| j.name == "hinge").expect("hinge joint");
+    let hinge = doc
+        .joints
+        .iter()
+        .find(|j| j.name == "hinge")
+        .expect("hinge joint");
     assert_eq!(hinge.kind, "revolute");
     assert_eq!(hinge.parent, "base");
     assert_eq!(hinge.child, "lid");
@@ -625,8 +694,14 @@ part stiff_rib {
     ov.insert("spring_r".into(), 9.0);
     let (m2, s2) = build_scene_incremental(&doc, &ov, 0.0, &mut cache).expect("warm matrix");
     assert_scene_clean_and_watertight(&m2, "full v2.1 matrix override");
-    assert_eq!(s2.cache_hits, 5, "expected 5 untouched parts to hit DAG cache: {s2:?}");
-    assert_eq!(s2.cache_misses, 2, "expected spring + assembly.root to rebuild: {s2:?}");
+    assert_eq!(
+        s2.cache_hits, 5,
+        "expected 5 untouched parts to hit DAG cache: {s2:?}"
+    );
+    assert_eq!(
+        s2.cache_misses, 2,
+        "expected spring + assembly.root to rebuild: {s2:?}"
+    );
 }
 
 #[test]
@@ -670,7 +745,11 @@ assembly {
 }
 "#;
     let mech_doc = parse_parts(mech_src, None).expect("parse zero-place mate");
-    assert!(mech_doc.ref_errors.is_empty(), "ref_errors: {:?}", mech_doc.ref_errors);
+    assert!(
+        mech_doc.ref_errors.is_empty(),
+        "ref_errors: {:?}",
+        mech_doc.ref_errors
+    );
     assert_eq!(mech_doc.joints.len(), 3);
     assert_eq!(mech_doc.joints[0].kind, "revolute");
     assert!((mech_doc.joints[0].range_max - 110.0).abs() < 1e-4);
@@ -678,7 +757,8 @@ assembly {
     assert!((mech_doc.joints[1].range_max - 720.0).abs() < 1e-4);
     assert_eq!(mech_doc.joints[2].kind, "fixed");
 
-    let mech_mesh = build_scene_for_doc(&mech_doc, &BTreeMap::new(), 0.0).expect("build zero-place");
+    let mech_mesh =
+        build_scene_for_doc(&mech_doc, &BTreeMap::new(), 0.0).expect("build zero-place");
     assert_scene_clean_and_watertight(&mech_mesh, "zero-place mate");
     let b = mech_mesh.parts.iter().find(|p| p.name == "base").unwrap();
     let l = mech_mesh.parts.iter().find(|p| p.name == "lid").unwrap();
@@ -763,8 +843,9 @@ part yoke {
                 )
             })
             .collect();
-        assert_eq!(order, expected_order, "outer[i] face ordering drifted on run {run}");
+        assert_eq!(
+            order, expected_order,
+            "outer[i] face ordering drifted on run {run}"
+        );
     }
 }
-
-

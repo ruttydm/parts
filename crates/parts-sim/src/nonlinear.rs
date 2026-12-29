@@ -217,7 +217,8 @@ pub fn evaluate_hyperelastic_state(
             let c_mr = 4.0
                 * c01
                 * jm43
-                * (d_ab * d_cd - i_odot_i
+                * (d_ab * d_cd
+                    - i_odot_i
                     - (2.0 / 3.0) * m_ab * ci_cd
                     - (2.0 / 3.0) * ci_ab * m_cd
                     + (4.0 / 9.0) * i2 * ci_ab * ci_cd
@@ -1229,8 +1230,10 @@ fn integrate_elastica_rk4(
         for i in 0..n_seg {
             let s = i as f64 * ds;
             let (k1_t, k1_x, k1_y) = deriv(s, theta, x);
-            let (k2_t, k2_x, k2_y) = deriv(s + 0.5 * ds, theta + 0.5 * ds * k1_t, x + 0.5 * ds * k1_x);
-            let (k3_t, k3_x, k3_y) = deriv(s + 0.5 * ds, theta + 0.5 * ds * k2_t, x + 0.5 * ds * k2_x);
+            let (k2_t, k2_x, k2_y) =
+                deriv(s + 0.5 * ds, theta + 0.5 * ds * k1_t, x + 0.5 * ds * k1_x);
+            let (k3_t, k3_x, k3_y) =
+                deriv(s + 0.5 * ds, theta + 0.5 * ds * k2_t, x + 0.5 * ds * k2_x);
             let (k4_t, k4_x, k4_y) = deriv(s + ds, theta + ds * k3_t, x + ds * k3_x);
             theta += (ds / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t);
             x += (ds / 6.0) * (k1_x + 2.0 * k2_x + 2.0 * k3_x + k4_x);
@@ -1292,13 +1295,7 @@ fn solve_elastica_for_deflection(
 }
 
 /// Smooth C¹ ramp elevation `y(u)` and slope `dy/du` across lead-in, crest, and snap-return.
-fn snap_ramp_profile(
-    u: f64,
-    y_max: f64,
-    u_lead: f64,
-    u_crest: f64,
-    u_ret: f64,
-) -> (f64, f64) {
+fn snap_ramp_profile(u: f64, y_max: f64, u_lead: f64, u_crest: f64, u_ret: f64) -> (f64, f64) {
     let u_total = u_lead + u_crest + u_ret;
     if u <= 0.0 || u >= u_total {
         return (0.0, 0.0);
@@ -1419,7 +1416,8 @@ pub fn solve_nonlinear_snap_fit(spec: &NonlinearSnapSpec) -> NonlinearSnapReport
         for _ in 0..10 {
             let (f_eq, _, _) = eval_eq(u_try);
             let r1 = f_try - f_eq;
-            let r2 = ((u_try - u_cur) / u_scale) * t_u + ((f_try - f_cur) / f_scale) * t_f - ds_step;
+            let r2 =
+                ((u_try - u_cur) / u_scale) * t_u + ((f_try - f_cur) / f_scale) * t_f - ds_step;
             if r1.abs() < 1e-7 * f_scale && r2.abs() < 1e-7 {
                 break;
             }
@@ -1605,7 +1603,8 @@ pub fn solve_hertzian_contact(contact: &HertzContactSpec) -> HertzContactReport 
             let a = ((4.0 * f * r) / (PI * l * e_star)).sqrt();
             let p0 = (2.0 * f) / (PI * a * l);
             let p_mean = f / (2.0 * a * l);
-            let delta = (f / (PI * l * e_star)) * (2.0 * ((4.0 * r / a).max(1.0)).ln() - 1.0).max(0.0);
+            let delta =
+                (f / (PI * l * e_star)) * (2.0 * ((4.0 * r / a).max(1.0)).ln() - 1.0).max(0.0);
             (r, a, p0, p_mean, 0.78 * a, delta)
         }
         HertzGeometry::BorePin {
@@ -1620,7 +1619,8 @@ pub fn solve_hertzian_contact(contact: &HertzContactSpec) -> HertzContactReport 
             let a = ((4.0 * f * r) / (PI * l * e_star)).sqrt();
             let p0 = (2.0 * f) / (PI * a * l);
             let p_mean = f / (2.0 * a * l);
-            let delta = (f / (PI * l * e_star)) * (2.0 * ((4.0 * r / a).max(1.0)).ln() - 1.0).max(0.0);
+            let delta =
+                (f / (PI * l * e_star)) * (2.0 * ((4.0 * r / a).max(1.0)).ln() - 1.0).max(0.0);
             (r, a, p0, p_mean, 0.78 * a, delta)
         }
     };
@@ -1963,9 +1963,8 @@ pub fn solve_bolted_flange_contact(spec: &BoltedFlangeSpec) -> BoltedFlangeRepor
     };
 
     let req_slip = spec.required_slip_sf.max(1.0);
-    let passed = !flange_separates
-        && bolt_utilization_pct <= 90.0
-        && slip_safety_factor >= req_slip;
+    let passed =
+        !flange_separates && bolt_utilization_pct <= 90.0 && slip_safety_factor >= req_slip;
 
     let summary = format!(
         "Bolted flange ({}x {:?}, T={:.1} N·m): F_i={:.0} N/bolt, C={:.3}, util={:.1}%, p_gasket=[{:.2}, {:.2}] MPa, F_sep={:.0} N, slip SF={:.2}× ({}).",

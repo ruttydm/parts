@@ -128,8 +128,14 @@ fn strength_coupon_breps_are_exact_watertight_closed_solids_without_clash() {
     assert!((xy_bounds.size().y - 10.0).abs() < 0.05);
     assert!(xy_bounds.size().z >= 4.0 && xy_bounds.size().z <= 5.0);
     // z_bar stands upright with wide detachable foot: height > 52 mm along Z, foot wider than 4 mm thickness
-    assert!(z_bounds.min.z.abs() < 1e-4, "z_bar must sit flat on bed Z=0");
-    assert!(z_bounds.size().z > 53.0, "z_bar must stand upright with brim foot");
+    assert!(
+        z_bounds.min.z.abs() < 1e-4,
+        "z_bar must sit flat on bed Z=0"
+    );
+    assert!(
+        z_bounds.size().z > 53.0,
+        "z_bar must stand upright with brim foot"
+    );
     assert!(
         z_bounds.size().x >= 14.0,
         "z_bar must include wide detachable brim foot, got X span {}",
@@ -171,8 +177,12 @@ fn strength_calibration_toml_roundtrip_and_low_anisotropy_warning() {
     assert!(cal.has_low_anisotropy_warning());
     assert!(
         !cal.warnings.is_empty()
-            && cal.warnings[0].to_ascii_lowercase().contains("under-extrusion")
-            && cal.warnings[0].to_ascii_lowercase().contains("nozzle temperature"),
+            && cal.warnings[0]
+                .to_ascii_lowercase()
+                .contains("under-extrusion")
+            && cal.warnings[0]
+                .to_ascii_lowercase()
+                .contains("nozzle temperature"),
         "expected under-extrusion / nozzle temp warning, got {:?}",
         cal.warnings
     );
@@ -201,9 +211,7 @@ fn strength_calibration_toml_roundtrip_and_low_anisotropy_warning() {
     assert!((loaded.e_z_mpa - cal.e_z_mpa).abs() < 1e-4);
     assert!((loaded.anisotropy_ratio_z_over_xy - cal.anisotropy_ratio_z_over_xy).abs() < 1e-5);
     assert_eq!(loaded.z_deflection_mm, None);
-    assert!(
-        (loaded.xy_deflection_mm.unwrap() - cal.xy_deflection_mm.unwrap()).abs() < 1e-5
-    );
+    assert!((loaded.xy_deflection_mm.unwrap() - cal.xy_deflection_mm.unwrap()).abs() < 1e-5);
 }
 
 #[test]
@@ -249,12 +257,15 @@ fn montecarlo_4000_matches_analytical_rss_and_closed_form_cpk() {
 
     let rep1 = run_monte_carlo_stackup(&spec);
     let rep2 = run_monte_carlo_stackup(&spec);
-    assert_eq!(rep1, rep2, "Monte Carlo must be 100% deterministic across runs");
+    assert_eq!(
+        rep1, rep2,
+        "Monte Carlo must be 100% deterministic across runs"
+    );
 
     let exact_mean = (30.15 + 0.01) - (30.00 - 0.01); // 0.170 mm
     let exact_sigma = (0.012_f64.powi(2) + 0.016_f64.powi(2) + 0.015_f64.powi(2)).sqrt(); // 0.025 mm
-    let exact_cpk = ((0.29 - exact_mean) / (3.0 * exact_sigma))
-        .min((exact_mean - 0.05) / (3.0 * exact_sigma)); // 0.12 / 0.075 = 1.600
+    let exact_cpk =
+        ((0.29 - exact_mean) / (3.0 * exact_sigma)).min((exact_mean - 0.05) / (3.0 * exact_sigma)); // 0.12 / 0.075 = 1.600
 
     let mean_err_mm = (rep1.mean_gap_mm - exact_mean).abs();
     let sigma_rel_err = (rep1.std_dev_mm - exact_sigma).abs() / exact_sigma;
@@ -345,7 +356,11 @@ fn montecarlo_608_2rs_petg_catches_cold_thermal_binding_vs_passing_bore() {
         pass_rep.assembly_yield_pct,
         pass_rep.summary
     );
-    assert!(pass_rep.cpk > 1.0, "expected Cpk > 1.0, got {:.3}", pass_rep.cpk);
+    assert!(
+        pass_rep.cpk > 1.0,
+        "expected Cpk > 1.0, got {:.3}",
+        pass_rep.cpk
+    );
     let pass_chk = montecarlo_to_check_item(&pass_rep);
     assert_eq!(pass_chk.code, DiagnosticCode::Fit);
     assert_eq!(pass_chk.severity, Severity::Pass);
@@ -362,8 +377,14 @@ fn montecarlo_608_2rs_petg_catches_cold_thermal_binding_vs_passing_bore() {
 
 #[test]
 fn montecarlo_iso286_20mm_h7_g6_yields_100_pct_clearance() {
-    let spec = stack_from_iso286("Ø20 H7/g6 bearing journal", 20.0, "H7/g6", [10.0, 45.0], 4_000)
-        .expect("valid Ø20 H7/g6 spec");
+    let spec = stack_from_iso286(
+        "Ø20 H7/g6 bearing journal",
+        20.0,
+        "H7/g6",
+        [10.0, 45.0],
+        4_000,
+    )
+    .expect("valid Ø20 H7/g6 spec");
     let rep = run_monte_carlo_stackup(&spec);
 
     // Every single one of 4,000 samples must exhibit positive clearance (min_observed > 0.0)!
@@ -382,12 +403,15 @@ fn montecarlo_iso286_20mm_h7_g6_yields_100_pct_clearance() {
         "Ø20 H7/g6 mean clearance should be ~0.024 mm, got {:.5} mm",
         rep.mean_gap_mm
     );
-    assert!(rep.cpk > 1.25, "Ø20 H7/g6 expected Cpk > 1.25, got {:.3}", rep.cpk);
+    assert!(
+        rep.cpk > 1.25,
+        "Ø20 H7/g6 expected Cpk > 1.25, got {:.3}",
+        rep.cpk
+    );
 
     // Sanity check ISO 286 interference fit Ø20 H7/p6: 100% negative clearance (interference)!
-    let press_spec =
-        stack_from_iso286("Ø20 H7/p6 press fit", 20.0, "H7/p6", [20.0, 20.0], 2_000)
-            .expect("valid Ø20 H7/p6 spec");
+    let press_spec = stack_from_iso286("Ø20 H7/p6 press fit", 20.0, "H7/p6", [20.0, 20.0], 2_000)
+        .expect("valid Ø20 H7/p6 spec");
     let press_rep = run_monte_carlo_stackup(&press_spec);
     assert!(
         press_rep.max_observed_mm < 0.0,

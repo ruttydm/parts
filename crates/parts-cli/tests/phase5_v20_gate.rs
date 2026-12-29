@@ -88,7 +88,10 @@ fn p5_1_actuator_pod_loads_parses_multiphysics_and_passes_strict_check() {
     assert_eq!(state.doc.model_kind, ModelKind::ActuatorPod);
     // 6 core assemblies + 4 M3x10 SHCS fasteners = 10 distinct watertight parts
     assert_eq!(state.mesh.parts.len(), 10);
-    assert!(state.mesh.watertight, "actuator pod mesh must be watertight");
+    assert!(
+        state.mesh.watertight,
+        "actuator pod mesh must be watertight"
+    );
     assert!(
         check_part_interference(&state.mesh).is_empty(),
         "actuator pod must have zero BVH part interference"
@@ -255,7 +258,12 @@ fn p5_3_cable_clip_toolpath_nonlinear_warp_and_gradients() {
     // Nonlinear suite (Riks snap-fit, TPU living hinge, buckling, bolted flange)
     let nl = &body["nonlinear"];
     assert!(nl["snap_fit"]["peak_insertion_force_n"].as_f64().unwrap() > 0.0);
-    assert!(nl["living_hinge"]["max_engineering_strain_pct"].as_f64().unwrap() > 0.0);
+    assert!(
+        nl["living_hinge"]["max_engineering_strain_pct"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
     assert!(nl["buckling"]["critical_load_n"].as_f64().unwrap() > 10.0);
     assert!(nl["bolted_flange"]["preload_per_bolt_n"].as_f64().unwrap() > 500.0);
 
@@ -419,8 +427,7 @@ fn p5_5_calibrate_strength_generate_and_record_roundtrip() {
     assert!((ratio - (28.0 / 64.0)).abs() < 0.01);
 
     // Verify TOML round-trip via `parts_proof::load_strength_calibration`
-    let loaded =
-        parts_proof::load_strength_calibration(&toml_path).expect("reload strength TOML");
+    let loaded = parts_proof::load_strength_calibration(&toml_path).expect("reload strength TOML");
     assert!((loaded.yield_xy_mpa - sigma_xy).abs() < 1e-3);
     assert!((loaded.yield_z_mpa - sigma_z).abs() < 1e-3);
 
@@ -667,11 +674,11 @@ fn p5_8_mcp_ten_tools_and_skill_under_2000_tokens() {
         env!("CARGO_PKG_VERSION")
     );
 
-    // Exact 16 tools exposed
+    // Exact 18 tools exposed
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 18);
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "parts_check",
