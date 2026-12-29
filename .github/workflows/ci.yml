@@ -72,8 +72,13 @@ jobs:
             libvulkan1 \
             vulkan-tools \
             python3
-          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
-          echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+          LVP_ICD="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "${LVP_ICD}" ]]; then
+            echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+            echo "VK_DRIVER_FILES=${LVP_ICD}" >> "${GITHUB_ENV}"
+          fi
+          ls -la /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>/dev/null || true
+          vulkaninfo --summary || true
 
       - name: Install Rust toolchain from rust-toolchain.toml
         uses: dtolnay/rust-toolchain@master
@@ -126,8 +131,11 @@ jobs:
             libvulkan1 \
             python3 \
             calculix-ccx || true
-          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
-          echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+          LVP_ICD="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "${LVP_ICD}" ]]; then
+            echo "VK_ICD_FILENAMES=${LVP_ICD}" >> "${GITHUB_ENV}"
+            echo "VK_DRIVER_FILES=${LVP_ICD}" >> "${GITHUB_ENV}"
+          fi
 
       - name: Install Rust toolchain from rust-toolchain.toml
         uses: dtolnay/rust-toolchain@master
