@@ -867,6 +867,9 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::BatteryThermal => 15.0,
         crate::RenderMode::CompressibleMach => 16.0,
         crate::RenderMode::DurabilityRisk => 17.0,
+        crate::RenderMode::SafetyCompliance => 18.0,
+        crate::RenderMode::EnvCorrosion => 19.0,
+        crate::RenderMode::MetalFabRisk => 20.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

@@ -298,7 +298,78 @@ pub(super) fn part_rows(s: &AppState) -> Vec<Vec<usize>> {
             _ => rows.push(vec![idx]),
         }
     }
+    let mut rows = gather_twins(s, rows);
+    // A copy that `place` sets down belongs to a part declared elsewhere. The parts themselves
+    // come first, so a folded list opens with the product and not with its trim.
+    rows.sort_by_key(|row| {
+        let part = &s.mesh.parts[row[0]];
+        matches!(part.kind, PartKind::Printed) && !s.doc.face_source_lines.contains_key(&part.name)
+    });
     rows
+}
+
+/// Parts of one shape that are named for where they sit, such as `cap_screw_sw` and `cap_screw_ne`,
+/// share the row of the first. Two may be a left and a right that matter apart, so it takes three.
+fn gather_twins(s: &AppState, rows: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+    const SAME_MASS: f32 = 0.005;
+    let parts = &s.mesh.parts;
+    let made = |row: &Vec<usize>| row.len() == 1 && matches!(parts[row[0]].kind, PartKind::Printed);
+    // Every way to drop one word of a name leads to the rows it could join.
+    let mut by_rest: HashMap<(usize, String), Vec<usize>> = HashMap::new();
+    for (at, row) in rows.iter().enumerate().filter(|(_, row)| made(row)) {
+        let words = parts[row[0]].name.split('_').count();
+        for word in (0..words).filter(|_| words > 1) {
+            let rest = without_word(&parts[row[0]].name, word);
+            by_rest.entry((word, rest)).or_default().push(at);
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = by_rest
+        .into_values()
+        .map(|group| {
+            let first = &parts[rows[group[0]][0]];
+            let process = Process::of_part_in_doc(first, &s.doc);
+            let same = |at: &usize| {
+                let part = &parts[rows[*at][0]];
+                part.material == first.material
+                    && Process::of_part_in_doc(part, &s.doc) == process
+                    && (part.mass_g - first.mass_g).abs() <= first.mass_g.abs() * SAME_MASS
+            };
+            group.into_iter().filter(same).collect::<Vec<_>>()
+        })
+        .filter(|group| group.len() >= 3)
+        .collect();
+    // The larger family wins a part that two could claim; the model's order settles the rest.
+    groups.sort_by_key(|group| (std::cmp::Reverse(group.len()), group[0]));
+    let mut joins: Vec<Option<usize>> = vec![None; rows.len()];
+    for group in groups {
+        if group.iter().all(|&at| joins[at].is_none()) {
+            for &at in &group {
+                joins[at] = Some(group[0]);
+            }
+        }
+    }
+    let mut merged = rows.clone();
+    for (at, row) in rows.iter().enumerate() {
+        if let Some(head) = joins[at].filter(|&head| head != at) {
+            merged[head].extend(row);
+            merged[at].clear();
+        }
+    }
+    merged.retain(|row| !row.is_empty());
+    merged
+}
+
+/// `chassis_cap_screw_sw` without its fourth word.
+fn without_word(name: &str, word: usize) -> String {
+    let kept = name.split('_').enumerate().filter(|(at, _)| *at != word);
+    kept.map(|(_, w)| w).collect::<Vec<_>>().join("_")
+}
+
+/// What two twins are both called, once the one word that tells them apart is gone.
+fn twin_name(a: &str, b: &str) -> Option<String> {
+    let word = a.split('_').zip(b.split('_')).position(|(a, b)| a != b)?;
+    let shared = without_word(a, word);
+    (shared == without_word(b, word)).then_some(shared)
 }
 
 /// The `board` a bought part belongs to: the bare board itself, or a component soldered to it.
@@ -346,7 +417,11 @@ pub(super) fn part_row_name(s: &AppState, members: &[usize]) -> String {
         return board.to_string();
     }
     let PartKind::Bought { sku } = &first.kind else {
-        return pattern_stem(&first.name).unwrap_or(&first.name).to_string();
+        let second = &s.mesh.parts[members[1]].name;
+        return match pattern_stem(&first.name) {
+            Some(stem) if pattern_stem(second) == Some(stem) => stem.to_string(),
+            _ => twin_name(&first.name, second).unwrap_or_else(|| first.name.clone()),
+        };
     };
     let mut declared = s.doc.bought.iter().filter(|b| b.sku == *sku);
     match (declared.next(), declared.next()) {
@@ -382,7 +457,10 @@ fn checks_section(s: &AppState, p: &Palette, frame: Frame) -> El {
     // fit it; one that still doesn't takes the next line, and never meets the label.
     let budget = frame.sidebar - 16.0 - 16.0 - 13.0 - 8.0 - 8.0;
     let beside = |value: El| value.align(Align::End).wrap().min_w(0.0).shrink();
-    let (rows, folded) = check_rows(&s.proof.checks);
+    // Under a folded parts list, a page of passes would push the last of the pins out of view.
+    let crowded = s.sidecar.pins.len() > 2 && part_rows(s).len() > PARTS_SHOWN + 2;
+    let long = if crowded { PASSES_SHOWN + 2 } else { LONG_LIST };
+    let (rows, folded) = check_rows(&s.proof.checks, long);
     for CheckRow { first, label, help } in rows {
         let idx = first;
         let chk = &s.proof.checks[idx];
@@ -480,17 +558,16 @@ pub(super) struct CheckRow {
     help: String,
 }
 
-/// The rows of the checks list and how many checks the last one folds away. Only a long list that
-/// passes throughout is shortened here, so the pins under it stay in view.
-pub(super) fn check_rows(checks: &[CheckItem]) -> (Vec<CheckRow>, usize) {
-    const PASSES_SHOWN: usize = 6;
+/// The rows of the checks list and how many checks the last one folds away. Only a list of more
+/// than `long` that passes throughout is shortened here, so the pins under it stay in view.
+pub(super) fn check_rows(checks: &[CheckItem], long: usize) -> (Vec<CheckRow>, usize) {
     let (order, folded) = check_order(checks);
     let one = |idx: usize| CheckRow {
         first: idx,
         label: check_label(&checks[idx], checks),
         help: checks[idx].title.clone(),
     };
-    if folded > 0 || order.len() <= LONG_LIST || order.iter().any(|&i| is_open(&checks[i])) {
+    if folded > 0 || order.len() <= long || order.iter().any(|&i| is_open(&checks[i])) {
         return (order.into_iter().map(one).collect(), folded);
     }
     let mut rows: Vec<(CheckRow, Vec<usize>)> = Vec::new();
@@ -531,7 +608,10 @@ fn is_open(chk: &CheckItem) -> bool {
 }
 
 /// A checks list longer than this does not stand open.
-const LONG_LIST: usize = 12;
+pub(super) const LONG_LIST: usize = 12;
+
+/// How many rows of passes a folded list still shows.
+const PASSES_SHOWN: usize = 6;
 
 /// The order checks are read in: what failed, then what needs a look, then what passed. A long
 /// list folds its passes into one row, and the second number says how many.

@@ -6,13 +6,14 @@ use super::controls::{
     quiet_button, sans_width, severity_glyph, slider, soft_button,
 };
 use super::frontier::{frontier_readout, legend_entries};
+use super::lifecycle::{self, lifecycle_keys, lifecycle_readout};
 use super::sidebar::pin_badge;
 use super::words::{plural, surface_name, thousands, typographic};
 use super::{FIGURE, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL};
 use crate::multiphysics;
 use crate::state::{AppState, Tab, V6Preview};
 use crate::theme::{Palette, blend};
-use parts_geom::{DiffTag, FaceMeta};
+use parts_geom::{DiffTag, FaceMeta, SurfaceKind, Vec3};
 use parts_proof::Severity;
 use parts_view::RenderMode;
 use rune::{Align, Color, El, Shape, TextStyle, canvas, col, el, row, text};
@@ -103,7 +104,7 @@ fn ramp([from, to]: [Color; 2]) -> El {
     canvas(shape.view_box(STEPS as f32 * 2.0, 8.0)).size(STEPS as f32 * 2.0, 8.0)
 }
 
-/// What a scan, mold, sensor or frontier overlay came to, in one line.
+/// What a scan, mold, sensor, frontier or lifecycle overlay came to, in one line.
 pub(super) struct LabReadout {
     /// `None` where the input is assumed or simulated: that proves nothing either way.
     pub(super) severity: Option<Severity>,
@@ -117,6 +118,9 @@ pub(super) fn lab_readout(s: &AppState) -> Option<LabReadout> {
     let mode = s.render_mode();
     if V6Preview::supports(mode) {
         return frontier_readout(s);
+    }
+    if lifecycle::supports(mode) {
+        return lifecycle_readout(s);
     }
     if !matches!(
         mode,
@@ -360,6 +364,13 @@ pub(super) fn lab_pill(s: &AppState, p: &Palette, room: f32) -> Option<El> {
     Some(floating_solid(pill, p))
 }
 
+/// Whether a flat face at `at` has its back to the camera, so something else is drawn there.
+pub(super) fn looks_away(s: &AppState, face: &FaceMeta, at: Vec3) -> bool {
+    let eye = s.viewport.lock().ok().map(|vp| vp.camera.eye());
+    matches!(face.kind, SurfaceKind::Plane)
+        && eye.is_some_and(|eye| eye.sub(at).dot(face.normal) < 0.0)
+}
+
 pub(super) fn pin_markers(s: &AppState, p: &Palette) -> Vec<El> {
     const SIZE: f32 = 22.0;
     let [vw, vh] = s.active_viewport_size();
@@ -384,8 +395,23 @@ pub(super) fn pin_markers(s: &AppState, p: &Palette) -> Vec<El> {
         }
         let selected = s.selected_face == Some(face.face_id);
         let face_id = face.face_id;
-        out.push(
+        // Its pin stays within reach, but hollow, so it is not read as a note on the face in front.
+        let badge = if looks_away(s, face, at) && !selected && !pin.resolved {
+            el().size(SIZE, SIZE)
+                .radius(SIZE * 0.5)
+                .center()
+                .fill(p.sidebar)
+                .border(1.0, p.border_strong)
+                .child(
+                    text((idx + 1).to_string())
+                        .font(META_NUM)
+                        .color(p.text_muted),
+                )
+        } else {
             pin_badge(idx + 1, SIZE, selected, pin.resolved, p)
+        };
+        out.push(
+            badge
                 .key(format!("vp_pin_{idx}"))
                 .absolute(sx - SIZE * 0.5, sy - SIZE * 0.5)
                 .shadow(3.0, 10.0, p.shadow)
@@ -438,13 +464,16 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
     }
     let entries: &[(&str, Color)] = match mode {
         RenderMode::Shaded => return None,
-        // Drawn from `frontier::legend_entries` below.
+        // Drawn from `frontier::legend_entries` and `lifecycle_keys` below.
         RenderMode::EmField
         | RenderMode::MpmDamage
         | RenderMode::MultiphaseSeal
         | RenderMode::BatteryThermal
         | RenderMode::CompressibleMach
-        | RenderMode::DurabilityRisk => &[],
+        | RenderMode::DurabilityRisk
+        | RenderMode::SafetyCompliance
+        | RenderMode::EnvCorrosion
+        | RenderMode::MetalFabRisk => &[],
         // Without a result the model keeps its own colours, and a key would explain nothing.
         RenderMode::MetrologyDev if s.v4_scan_report.is_none() => return None,
         RenderMode::MoldFill if s.v4_mold_report.is_none() => return None,
@@ -515,6 +544,8 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
         entries
             .map(|(label, from, to)| (*label, ink(*from), to.map(ink)))
             .collect()
+    } else if lifecycle::supports(mode) {
+        lifecycle_keys(s, p)?
     } else {
         let one = |&(label, color): &(&'static str, Color)| {
             // Everything between the gate and the last pocket runs from hot to cold.
@@ -524,7 +555,7 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
         entries.iter().map(one).collect()
     };
     // Bright stock, toolpaths and saturated fields fill the stage right behind this key.
-    let busy = mode == RenderMode::CamStock || frontier;
+    let busy = mode == RenderMode::CamStock || frontier || lifecycle::supports(mode);
     let mut keys = row().gap(14.0).items_center();
     for (label, color, to) in entries {
         keys = keys.child(
@@ -576,11 +607,16 @@ pub(super) fn mode_legend(s: &AppState, p: &Palette, frame: Frame, inspect: bool
     }
     .key("mode_legend")
     .radius(p.rounded(1.5));
+    // The lifecycle keys carry the longest words. In a narrow stage they start beside the gizmo,
+    // clear of the view presets.
+    let (dock, left) = if frame.compact && lifecycle::supports(mode) {
+        (row().justify_start(), 84.0)
+    } else {
+        (row().justify_center(), gizmo)
+    };
     Some(
-        row()
-            .key("mode_legend_dock")
-            .pin(Some(gizmo), None, Some(margin), Some(14.0))
-            .justify_center()
+        dock.key("mode_legend_dock")
+            .pin(Some(left), None, Some(margin), Some(14.0))
             .hover_passes_below()
             .wheel_passes_below()
             .child(if busy {

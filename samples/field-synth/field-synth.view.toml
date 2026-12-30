@@ -1,0 +1,25 @@
+[camera]
+yaw = 0.46
+pitch = 0.72
+distance = 255.0
+
+[[pins]]
+id = "pin-1"
+face = "top_plate.top"
+author = "Controls"
+text = "At 14 mm pitch the web between key pockets is 2 mm. Check the first and eighth keys with both thumbs."
+resolved = false
+
+[[pins]]
+id = "pin-2"
+face = "top_oled_glass.top"
+author = "Optics"
+text = "Check flushness at Z16.8 and the 0.2 mm bezel gap on each edge after the hot soak."
+resolved = false
+
+[[pins]]
+id = "pin-3"
+face = "battery_door.bottom"
+author = "Service"
+text = "Release both captive screws and unplug the JST lead. Verify straight-down removal through the 82 × 44 mm lip."
+resolved = false

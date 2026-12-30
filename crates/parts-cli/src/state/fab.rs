@@ -501,7 +501,7 @@ impl AppState {
         ));
     }
 
-    fn export_stem(&self) -> String {
+    pub(super) fn export_stem(&self) -> String {
         self.doc
             .source_path
             .as_ref()

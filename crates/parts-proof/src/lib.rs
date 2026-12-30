@@ -5,8 +5,12 @@
 
 pub mod calibration;
 pub mod cnc;
+pub mod comply;
+pub mod env_audit;
+pub mod ergo;
 pub mod islands;
 pub mod iso286;
+pub mod lifecycle;
 pub mod metrology;
 pub mod montecarlo;
 pub mod retention;
@@ -105,6 +109,25 @@ pub enum DiagnosticCode {
     Delam,
     Moisture,
     SurrogateOod,
+    FingerProbe,
+    Pinch,
+    Choke,
+    BurnRisk,
+    Compliance,
+    Feel,
+    WrenchSwing,
+    ToolAccess,
+    ErgoTorque,
+    Galvanic,
+    Chem,
+    UvDegrade,
+    PackShock,
+    Hotspot,
+    WeldWarp,
+    Recoater,
+    PowderTrap,
+    Binding,
+    RepairScore,
 }
 
 impl DiagnosticCode {
@@ -144,6 +167,25 @@ impl DiagnosticCode {
             Self::Delam => "#DELAM!",
             Self::Moisture => "#MOISTURE!",
             Self::SurrogateOod => "#SURROGATE_OOD!",
+            Self::FingerProbe => "#FINGER_PROBE!",
+            Self::Pinch => "#PINCH!",
+            Self::Choke => "#CHOKE!",
+            Self::BurnRisk => "#BURN_RISK!",
+            Self::Compliance => "#COMPLIANCE!",
+            Self::Feel => "#FEEL!",
+            Self::WrenchSwing => "#WRENCH_SWING!",
+            Self::ToolAccess => "#TOOL_ACCESS!",
+            Self::ErgoTorque => "#ERGO_TORQUE!",
+            Self::Galvanic => "#GALVANIC!",
+            Self::Chem => "#CHEM!",
+            Self::UvDegrade => "#UV_DEGRADE!",
+            Self::PackShock => "#PACK_SHOCK!",
+            Self::Hotspot => "#HOTSPOT!",
+            Self::WeldWarp => "#WELD_WARP!",
+            Self::Recoater => "#RECOATER!",
+            Self::PowderTrap => "#POWDER_TRAP!",
+            Self::Binding => "#BINDING!",
+            Self::RepairScore => "#REPAIR_SCORE!",
         }
     }
 }

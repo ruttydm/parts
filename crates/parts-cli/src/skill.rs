@@ -7,15 +7,15 @@ use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, ha
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v6.1 agent-first declarative CAD skill (<2,000 tokens).
+/// Compact, zero-fluff `.parts` v7.0 agent-first declarative CAD skill (<2,000 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
 description: Review, edit, verify, simulate and fabricate `.parts` CAD models.
 ---
 
-# `parts` v6.1
+# `parts` v7.0
 
-Compile `parts 1`, `parts 3`, `parts 4`, `parts 6` or STEP. Verify before fabrication.
+Compile `parts 1`, `parts 3`, `parts 4`, `parts 6`, `parts 7` or STEP. Verify before fabrication.
 
 ## Review loop
 
@@ -25,14 +25,14 @@ parts set <file> param=val --check --json # checks #REF!/#UNIT!/#RANGE!
 parts render <file> --changes -o diff.png
 ```
 
-New: `parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. Schema: `parts schema [cmd] --json`. `PARTS_JSON=1` auto-JSON & `{"ok":false,"error_code":...}`.
+`parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. Use `parts schema [cmd] --json` for flags. `PARTS_JSON=1` auto-JSON & `{"ok":false,"error_code":...}`.
 
 ## Hard Rules
 
 1. **Units (`#UNIT!`):** Need units (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare = scalar.
 2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`), never indices.
-3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** FDM bores shrink (~0.14 mm PETG/0.4 mm); checked vs dated coupons.
-4. **34 codes** `#UNIT!`, `#REF!`, `#SOLID!`, `#FIT!`, `#CAL!`, `#CLASH!`, `#WALL!`, `#OVERHANG!`, `#RETAIN!`, `#STALE!`, `#APPROX!`, `#BEND!`, `#CREEPAGE!`, `#SKETCH!`, `#GOUGE!`, `#CLAMP!`, `#CHATTER!`, `#METROLOGY!`, `#DRAFT!`, `#AMPACITY!`, `#RF_BLOCKED!`, `#FOV_CLIP!`, `#EMI_LEAK!`, `#VSWR!`, `#SHATTER!`, `#IP_LEAK!`, `#RUNAWAY!`, `#SWELL!`, `#CHOKED!`, `#SHOCK!`, `#FATIGUE_LIFE!`, `#DELAM!`, `#MOISTURE!`, `#SURROGATE_OOD!`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
+3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** Verify FDM bore shrinkage with dated coupons.
+4. **53 codes** in `parts schema --json`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
 
 ## Model syntax
 
@@ -52,7 +52,7 @@ parts inspect m.parts [face] [--features] --json
 parts measure m.parts a b [-o m.png] --json
 parts notes m.parts --json
 parts diff m.parts --against base.parts --json
-parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65|--metrology-sim|--mold-fill|--optics-rf|--em-field|--mpm-damage|--multiphase|--battery-thermal|--mach|--durability] -o out.png
+parts render m.parts --views quad --changes --dfm [--fea|--thermal|--flow|--modal|--optimize|--cam-sim 0.65] -o out.png
 parts drawing m.parts [-o s.pdf] --json
 parts build m.parts --format step|3mf|stl|ap242|dxf|cut-pdf|drawing|urdf|cam -o out
 parts cam m.parts [--post grbl|linuxcnc|haas|fanuc --out p.nc] --json
@@ -90,9 +90,21 @@ parts iga m.parts --load-n 100
 parts compressible m.parts --mach 2
 parts durability m.parts --years 10
 parts train-surrogate m.parts --samples 24 # preview only
+parts comply field-synth --standard iec62368 # screening only
+parts feel field-synth --wav click.wav
+parts ergo field-synth --tool hex_key
+parts env field-synth --environment marine
+parts pack field-synth --dxf box.dxf
+parts metal-fab m.parts --process lpbf
+parts linkage four_bar --emit bar.parts
+parts repair field-synth --target-part battery_door
+parts lca field-synth --grid eu
+parts meta auxetic --stl pad.stl # CLI only
+parts clone demo-broken-gear --emit gear.parts
+parts render field-synth --overlay compliance -o risk.png # or corrosion, metal-fab
 parts hand status --json # Holos, local models
 parts xr status --json # glasses
-parts mcp # 34 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_em, parts_mpm, parts_multiphase, parts_battery, parts_iga, parts_compressible, parts_durability, parts_train_surrogate, parts_hand_status, parts_xr_status
+parts mcp # 44 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_comply, parts_feel, parts_repair, parts_lca, parts_clone
 ```
 
 ## Example (`bracket.parts`)

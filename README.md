@@ -19,15 +19,16 @@
 <p>
   <a href="#how-it-works">How it works</a> ·
   <a href="#the-four-tabs">The four tabs</a> ·
+  <a href="#beyond-the-bench">Beyond the bench</a> ·
   <a href="#the-parts-file">The .parts file</a> ·
   <a href="#install--build">Install &amp; Build</a> ·
   <a href="#cli--mcp">CLI &amp; MCP</a> ·
   <a href="#architecture">Architecture</a>
 </p>
 
-<img src="docs/assets/08-rover-view-graphite.png" width="100%" alt="The View tab with a rover joint actuator: its parts, checks and pins on the left, the 3D model in the middle, and the parameter tray below" />
+<img src="docs/assets/22-field-synth-view-graphite.png" width="100%" alt="The View tab with a handheld synthesizer: parts, checks and pins on the left, the 3D model beside them, parameters below" />
 
-<sub>A rover actuator under review. Seven checks still fail, so it is not ready to build.</sub>
+<sub>v7.0.0 · The <a href="samples/field-synth/field-synth.parts">field synth</a>, 101 parts from one text file. All ten checks pass, and three notes still wait for a person.</sub>
 
 </div>
 
@@ -35,7 +36,7 @@
 
 Coding agents are good at text and bad at knowing whether a bearing will fit. `parts` gives them a text format for mechanical parts, and gives you a place to check the result.
 
-Your agent writes and edits `.parts` files with the tools it already has. You open the same file in `parts`, look at the model, read the checks and leave notes. When the part is right, you export it for a printer, a mill or a machine shop. There is no chat panel, no account and no API key.
+Your agent edits `.parts` files with the tools it already has. You open the same file, look at the model, read the checks and leave notes. When the part is right, you export it for a printer or a machine shop. There is no chat panel, no account and no API key.
 
 It is one Rust binary for Linux, macOS and Windows. The geometry kernel, checks, simulation, slicer and CAM are all in this repository.
 
@@ -59,7 +60,7 @@ Updated bearing-block.parts:
   Check: PASS (0 fail) -> PASS (0 fail) · Mass: 52.9 g -> 55.1 g (+2.2 g)
 ```
 
-**3. Look.** It renders what moved, and so can you. The desktop app follows the file, so the new shape is already on your screen.
+**3. Look.** It renders what moved, and so can you. The app follows the file, so your screen already shows the new shape.
 
 ```sh
 parts render bearing-block.parts --changes -o changes.png
@@ -71,10 +72,10 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 
 | Tab | What you do there |
 | --- | --- |
-| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays show overhangs, stress, heat, airflow, vibration, leftover stock, scan deviation, mold filling, antenna clearance, battery heat or supersonic flow. The menu lists only those that fit the model. |
-| **Code** | Read the source with each rule's result beside it. It is read-only: your agent edits the file, or you open it in your own editor. |
-| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. Circuits show voltage, wire loss and run time. **Train preview** learns a model from its own variants, so dragging a parameter shows an estimate until the exact result is in. |
-| **Build It** | Check the plate layer by layer, then export G-code or a drawing. CNC, sheet-metal, wiring and batch prices appear only for models that need them. |
+| **View** | Turn the model, measure between two faces, cut a section, and see what changed. Overlays color the model by stress, heat, airflow, leftover stock, scan deviation, safety, corrosion and more. The menu lists only those that fit the model. |
+| **Code** | Read the source with each rule's result beside it. It is read-only: edits happen in your own editor. |
+| **Try It** | Put a load on the part, move its joints, and read the safety factor along and across the print layers. **Solve** looks for a lighter design that still passes. Circuits show voltage and run time. Models with keys or knobs show how a click feels, and **Click WAV** exports its sound. **Train preview** learns from the model's own variants, so a drag shows an estimate until the exact result is in. |
+| **Build It** | Check the plate layer by layer, then export G-code or a drawing. A card sums up repair, carbon and shipping. CNC, sheet-metal, wiring and batch prices appear only for models that need them. |
 
 | Measure · View | Solve · Try It |
 | :---: | :---: |
@@ -83,38 +84,54 @@ It works the other way too. Click a face to pin a note to it, or drag a paramete
 
 | Stock simulation · View | Plate and exports · Build It |
 | :---: | :---: |
-| ![A servo bracket partly milled out of its billet, with toolpaths above it](docs/assets/09-cam-stock-view-graphite.png) | ![The Build It tab with one print layer on the plate, the export buttons, and cards for milling and wiring](docs/assets/11-rover-build-gruvbox.png) |
-| Drag the slider to watch the mill work through the billet. | This model is printed, milled and wired, so it has a card for each. |
+| ![A servo bracket partly milled out of its billet, with toolpaths above it](docs/assets/09-cam-stock-view-graphite.png) | ![The Build It tab with a print layer, the export buttons, and cards for milling and wiring](docs/assets/11-rover-build-gruvbox.png) |
+| Drag the slider to watch the mill work. | Printed, milled and wired, so it has a card for each. |
 
-| Printed, milled and wired · View | Scan deviation · View |
+| Failing checks · View | Scan deviation · View |
 | :---: | :---: |
-| ![A drone sensor pod with a circuit board, two wires and a gimbal](docs/assets/12-quad-drone-view-graphite.png) | ![A bearing block colored by its deviation from a simulated scan](docs/assets/13-metrology-dev-graphite.png) |
-| The [quad drone pod](samples/quad-drone-pod/quad-drone-pod.parts) sample. | Green is in tolerance. This scan is simulated. |
+| ![A rover joint actuator with seven failing checks listed beside it](docs/assets/08-rover-view-graphite.png) | ![A bearing block colored by its deviation from a simulated scan](docs/assets/13-metrology-dev-graphite.png) |
+| Seven checks still fail, so this actuator is not ready to build. | Green is in tolerance. This scan is simulated. |
 
 | Battery fire test · View | Supersonic flow · View |
 | :---: | :---: |
-| ![An eight-cell battery module colored by heat after one cell fails, with a readout saying it was contained for 15 minutes](docs/assets/19-ev-battery-thermal-rosepine.png) | ![An aerospike nozzle colored from subsonic at the base to supersonic at the tip](docs/assets/20-aerospike-mach-graphite.png) |
-| One cell is forced to fail. In this simulation the aerogel holds the rest for 15 minutes. | An assumed air nozzle laid over the model, so the readout says so and claims no pass. |
+| ![An eight-cell battery module colored by heat after one cell fails](docs/assets/19-ev-battery-thermal-rosepine.png) | ![An aerospike nozzle colored from subsonic at the base to supersonic at the tip](docs/assets/20-aerospike-mach-graphite.png) |
+| One cell is forced to fail. The simulated aerogel holds for 15 minutes. | The air nozzle is assumed, so the readout claims no pass. |
 
-The [EV battery module](samples/ev-battery-module/ev-battery-module.parts) has 100 parts: eight cells, aerogel walls, a cold plate, a gasket lid and a circuit board. The [frontier guide](docs/13-v6-frontier-multiphysics.md) explains each of these simulations, what it assumes and how it was checked.
+The [frontier guide](docs/13-v6-frontier-multiphysics.md) explains these simulations, what they assume and how they were checked.
 
-Press `H` to steer the model with your hands and look around it with AR glasses, through [Holos](https://github.com/ruttydm/holos).
-Pinch to orbit, use both hands to zoom, sweep a palm to cut a section, or point at a face and hold still to pick it.
-It is off until you switch it on. Holos owns the camera, and `parts` receives joint positions, never a picture.
+Press `H` to steer the model with your hands or look around it with AR glasses, through [Holos](https://github.com/ruttydm/holos). It is off until you switch it on. Holos owns the camera, and `parts` receives joint positions, never a picture.
 
-![The View tab with hand control on: a wireframe hand pinching beside the battery module, above the view presets](docs/assets/21-hand-ghost-view-graphite.png)
+![A wireframe hand pinching beside the battery module in the View tab](docs/assets/21-hand-ghost-view-graphite.png)
 
-| A3 drawing, third angle | A4 drawing, first angle |
-| :---: | :---: |
-| ![A3 shop drawing of the servo bracket with tolerances, datums and a bill of materials](docs/assets/06-servo-drawing-a3.png) | ![A4 shop drawing of the bearing block at true size](docs/assets/07-bearing-drawing-a4.png) |
-| `parts drawing servo-bracket --paper a3 --projection third` | `parts drawing bearing-block --paper a4 --projection first` |
+![A3 shop drawing of the servo bracket with tolerances, datums and a bill of materials](docs/assets/06-servo-drawing-a3.png)
 
-| Aerospike thruster · Frontiers | Compact tokamak sector · Frontiers |
-| :---: | :---: |
-| ![A 119-part regeneratively cooled aerospike rocket thruster rendered by parts](docs/assets/16-aerospike-thruster.png) | ![A 169-part compact toroidal fusion tokamak sector with copper coils and quartz viewports](docs/assets/17-tokamak-sector.png) |
-| 119 watertight parts from [the Frontiers gallery](samples/frontiers/README.md). | 169 parts: vacuum torus, D-shaped coils and viewports. |
+<sub>`parts drawing servo-bracket --paper a3 --projection third`</sub>
 
-`parts` rendered every image on this page. On Omarchy the app follows your desktop theme. The repository also ships [10 frontier assemblies](samples/frontiers/README.md) (872 watertight parts) and [PartsBench-1000](benchmarks/partsbench-1000/README.md) (1,050 parametric, edit-survival and adversarial cases).
+`parts` rendered every image on this page. It ships with 11 built-in samples, [10 larger assemblies](samples/frontiers/README.md) such as a rocket thruster and a tokamak sector, and [PartsBench-1000](benchmarks/partsbench-1000/README.md), a benchmark of 1,050 cases.
+
+## Beyond the bench
+
+A part can pass every strength check and still burn a finger, corrode at a screw or be impossible to repair. Version 7.0 adds eleven commands for that.
+
+![The field synth colored by safety risk, with a readout saying that 9 checks need review and 27 could not be assessed](docs/assets/23-field-synth-compliance-latte.png)
+
+Teal is low risk and gray was not assessed. Nine circuit components are small enough to choke on if they come loose, and 27 surfaces have no heat data. So the readout asks for a review and claims no pass.
+
+| Question | Command | What it checks |
+| --- | --- | --- |
+| Is it safe to touch? | `parts comply` | Finger access, pinch gaps, small parts, hot surfaces, material declarations |
+| How does a key feel and sound? | `parts feel` | Force, travel and snap, and the sound as a WAV file |
+| Can hands and tools reach? | `parts ergo` | Thumb reach, wrist load, hex-key and soldering access |
+| Will it corrode or go brittle? | `parts env` | Metal pairs, chemicals and sunlight |
+| Will it survive shipping? | `parts pack` | A carton, an EVA cradle and ten simulated ISTA-3A-style drops |
+| Can a metal shop make it? | `parts metal-fab` | Casting hot spots, weld warp and trapped LPBF powder |
+| Which linkage moves like this? | `parts linkage` | Burmester linkages, and flexures sized for stiffness |
+| Can it be repaired? | `parts repair` | The shortest teardown to a worn part, scored out of 10 |
+| What does it cost the climate? | `parts lca` | Carbon from material, making and freight |
+| Can structure do the work? | `parts meta` | Metamaterials: auxetic pads, sound-blocking ducts, heat lattices |
+| Can a broken part come back? | `parts clone` | A scanned gear or bracket, rebuilt as an editable `.parts` file |
+
+These are screens, not certificates. What your file does not declare is assumed and labeled, and missing data counts as open. The [lifecycle guide](docs/14-v7-compliance-feel-lifecycle.md) has the methods, the limits and the measured test results.
 
 ## The `.parts` file
 
@@ -138,7 +155,7 @@ must wall >= 1.6 mm
 must hold 35 N radial on housing.seat, safety_factor: 2.0
 ```
 
-Faces have names, such as `housing.seat`, so a rule or a note still points at the right place after an edit. The rules live next to the dimensions, so an agent that removes one shows up in `git diff`.
+Faces have names, such as `housing.seat`, so a rule or a note still points at the right place after an edit. If an agent removes a rule, `git diff` shows it.
 
 A rule that fails gives a code, a measurement and a limit:
 
@@ -151,15 +168,20 @@ A rule that fails gives a code, a measurement and a limit:
 | `#WALL!` `#OVERHANG!` | A wall is too thin, or a print needs support |
 | `#GOUGE!` `#CLAMP!` `#CHATTER!` | The mill would cut the part, hit the vise, or vibrate |
 | `#DRAFT!` `#METROLOGY!` | A part would stick in its mold, or a scan is out of tolerance |
-| `#BEND!` `#CREEPAGE!` `#AMPACITY!` | A bend is too tight, high-voltage copper is too close, or a wire carries too much |
+| `#BEND!` `#CREEPAGE!` `#AMPACITY!` | A bend is too tight, high-voltage copper too close, or a wire overloaded |
 | `#FOV_CLIP!` `#RF_BLOCKED!` `#VSWR!` `#EMI_LEAK!` | A sensor or antenna is blocked, badly matched, or the housing radiates |
 | `#SHATTER!` `#IP_LEAK!` | A drop cracks the part, or water gets past the gasket |
 | `#RUNAWAY!` `#SWELL!` | A failing cell sets off the next one, or the cells outgrow their space |
-| `#CHOKED!` `#SHOCK!` | The flow reaches its limit in the throat, or a shock wave costs pressure |
+| `#CHOKED!` `#SHOCK!` | The flow chokes in the throat, or a shock wave costs pressure |
 | `#FATIGUE_LIFE!` `#DELAM!` `#MOISTURE!` | Over the years a part cracks, its layers separate, or it takes up water |
+| `#FINGER_PROBE!` `#PINCH!` `#CHOKE!` `#BURN_RISK!` `#COMPLIANCE!` | A finger, a child or bare skin is at risk, or a declaration is missing |
+| `#FEEL!` `#WRENCH_SWING!` `#TOOL_ACCESS!` `#ERGO_TORQUE!` | A key misses its feel, a tool cannot reach or turn, or it strains the wrist |
+| `#GALVANIC!` `#CHEM!` `#UV_DEGRADE!` | Metals corrode each other, or a plastic breaks down |
+| `#PACK_SHOCK!` `#REPAIR_SCORE!` | A drop shocks the packed product, or it is too hard to repair |
+| `#HOTSPOT!` `#WELD_WARP!` `#RECOATER!` `#POWDER_TRAP!` `#BINDING!` | Metal freezes late, warps, hits the blade or traps powder, or a linkage jams |
 | `#APPROX!` `#STALE!` `#SURROGATE_OOD!` | The result is approximate, out of date, or outside what the preview learned |
 
-Those are the 34 proof codes. `parts schema` prints every command and code for an agent.
+Those are the 53 proof codes. `parts schema` prints every command and code for an agent.
 
 The checks are calculations, not measurements. Print a calibration coupon with `parts calibrate` before you trust a tight fit, and test anything that carries a real load.
 
@@ -172,7 +194,7 @@ git clone https://github.com/ruttydm/parts && cd parts
 ./scripts/omarchy.sh
 ```
 
-This builds `parts`, installs it to `~/.local/bin`, and registers `.parts` files with your desktop. There is also a [`PKGBUILD`](packaging/PKGBUILD).
+This installs `parts` to `~/.local/bin` and registers `.parts` files with your desktop. There is also a [`PKGBUILD`](packaging/PKGBUILD).
 
 ### From source
 
@@ -185,11 +207,7 @@ cargo build --release --locked --bin parts
 
 On macOS, `./scripts/mac-app.sh` makes an app bundle. On Windows, `.\scripts\windows-msi.ps1` makes an installer.
 
-Before you open a pull request, run the same checks as CI:
-
-```sh
-bash scripts/release-check.sh
-```
+Before you open a pull request, run the same checks as CI: `bash scripts/release-check.sh`.
 
 ## CLI & MCP
 
@@ -197,21 +215,15 @@ Teach your agent the format and the commands. The skill is under 2,000 tokens.
 
 ```sh
 parts skill --install     # Claude Code, Codex, OpenCode, Cursor and .agents/
-parts hand status --json  # inspect Holos and verify local MediaPipe models
-parts hand setup          # print download and checksum commands for missing models
-parts xr status --json    # inspect glasses and pose (parts xr recenter resets the origin)
-parts mcp                 # the main commands as 34 MCP tools, for hosts without a shell
+parts mcp                 # the main commands as 44 MCP tools, for hosts without a shell
 ```
 
-`parts hand` and `parts xr` talk to the [Holos](https://github.com/ruttydm/holos) daemon over
-`$PARTS_HOLOS_SOCK` or `$XDG_RUNTIME_DIR/holos.sock`. Without a daemon, a relay can send frames to
-UDP `127.0.0.1:52999` (`PARTS_HAND_UDP`). The two MCP tools for them only read.
+`parts hand` and `parts xr` set up hand control and glasses through the Holos daemon.
 
 | To | Run |
 | --- | --- |
 | Start a new part | `parts init bracket.parts --template bracket` |
 | Check it | `parts check bracket.parts --strict` |
-| Measure between two faces | `parts measure bracket.parts <face> <face>` |
 | Test strength and motion | `parts try bracket.parts` |
 | Find a lighter design | `parts solve bracket.parts --objective mass` |
 | Slice for a printer | `parts slice bracket.parts` |
@@ -219,28 +231,13 @@ UDP `127.0.0.1:52999` (`PARTS_HAND_UDP`). The two MCP tools for them only read.
 | Make a shop drawing | `parts drawing bracket.parts --paper a3` |
 | Export STEP, 3MF, STL, DXF or URDF | `parts build bracket.parts --format step` |
 | Turn a STEP file into source | `parts decompile housing.step -o housing.parts` |
-| Design an injection mold | `parts mold clip.parts` |
-| Plan 5-axis milling or turning | `parts cam5x yoke.parts`, `parts lathe shaft.parts` |
 | Compare a scan with the model | `parts scan-diff bracket.parts scan.ply` |
-| Test sizes and temperatures | `parts test pod.parttest` |
-| Check battery and wiring | `parts circuit pod.parts` |
-| Simulate a driven joint | `parts sim pod.parts` |
-| Estimate rotor loads and noise | `parts aero pod.parts` |
-| Check a sensor or antenna | `parts optics pod.parts`, `parts rf pod.parts` |
-| Look for radio leaks | `parts em pod.parts --freq-ghz 2.45` |
-| Drop it | `parts mpm pod.parts --drop-m 1.8` |
-| Check a gasket and a cold plate | `parts multiphase module.parts --ip67 --depth-m 1` |
-| Make one battery cell fail | `parts battery module.parts --barrier-mm 3` |
-| Solve stress on the exact surfaces | `parts iga bracket.parts --load-n 120` |
-| Run supersonic flow | `parts compressible nozzle.parts --area-ratio 2` |
-| Age it ten years | `parts durability bracket.parts --years 10 --rh-pct 85` |
-| Train the fast preview | `parts train-surrogate bracket.parts` |
 | Price a batch | `parts factory pod.parts --qty 1,100` |
 | Make a 3D page for a pull request | `parts pr-pack pod.parts` |
 
-The [v4 guide](docs/12-v4-universal-product-compiler.md) and the [frontier guide](docs/13-v6-frontier-multiphysics.md) cover the newer commands and their limits. A frontier command fills in defaults for what your file does not declare, so read its inputs before you trust its answer.
+[Beyond the bench](#beyond-the-bench) lists the eleven v7 commands. The [v4](docs/12-v4-universal-product-compiler.md) and [frontier](docs/13-v6-frontier-multiphysics.md) guides cover the rest, such as molds, antennas, batteries and supersonic flow. These commands fill in defaults for what your file does not declare, so read the inputs before you trust an answer.
 
-Most commands take `--json`. They exit with `0` when everything passes, `1` when a check fails and `2` when the input is wrong, so they work in CI as they are. [Hardware CI](docs/09-hardware-ci-with-bowerbird.md) has an example.
+Most commands take `--json`. They exit with `0` for a pass, `1` for a failed check and `2` for wrong input, so they [work in CI](docs/09-hardware-ci-with-bowerbird.md).
 
 ## Architecture
 
@@ -261,10 +258,10 @@ flowchart LR
 | Crate | What it does |
 | --- | --- |
 | [`parts-lang`](crates/parts-lang) | Reads `.parts` files, checks units, and rebuilds only what changed |
-| [`parts-geom`](crates/parts-geom) | Solids, NURBS surfaces, sketches, and STEP, 3MF, STL and KiCad import |
-| [`parts-proof`](crates/parts-proof) | Fits, walls, overhangs, clearances, tolerances, tool access and scans |
-| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration, circuits, batteries, radio fields and optimization |
-| [`parts-fab`](crates/parts-fab) | Slicing, CAM, molds, sheet-metal unfolding, drawings and URDF |
+| [`parts-geom`](crates/parts-geom) | Solids, NURBS surfaces, sketches, metamaterials, scan repair, and STEP, 3MF, STL and KiCad import |
+| [`parts-proof`](crates/parts-proof) | Fits, walls, clearances, tolerances, scans, safety, corrosion, repair and carbon |
+| [`parts-sim`](crates/parts-sim) | Stress, motion, heat, airflow, vibration, feel, linkages, circuits, batteries, radio fields and optimization |
+| [`parts-fab`](crates/parts-fab) | Slicing, CAM, molds, sheet metal, casting, packaging, drawings and URDF |
 | [`parts-view`](crates/parts-view) | The 3D renderer, shared by the app and the command line |
 | [`parts-cli`](crates/parts-cli) | The desktop app, built on [Rune](https://github.com/anomalyco/rune), plus the CLI and MCP server |
 

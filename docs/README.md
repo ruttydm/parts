@@ -1,7 +1,7 @@
 # `parts` Master Plan & Engineering Specifications
 
 Date: 2026-12-29
-Status: v6.1.0 — Holos hand tracking and spatial input
+Status: v7.0.0 — Real-World Craft, Compliance & Product Lifecycle Suite
 License: `Apache-2.0` (clean-room)
 Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d4824) (background research: `GIN-5817`)
 
@@ -22,6 +22,7 @@ Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d48
 | 11 | [11-v3-hardware-factory.md](11-v3-hardware-factory.md) | Phase 8 (`v3.0` / `M8`) hardware factory: 3-axis/3+2 CNC CAM & dexel simulation, Altintas chatter, KiCad ECAD–MCAD, 3D wire harnesses, `parts solve`, TPMS lattices, STEP decompiler, and `std/*` packs. |
 | 12 | [12-v4-universal-product-compiler.md](12-v4-universal-product-compiler.md) | Phase 10 (`v4.0` / `M10`) universal product compiler: exact curved B-rep, physical metrology & `.parttest` TDD, 5-axis CAM / lathe / injection molds, circuits & Featherstone multibody, GPU aero/RF/optics, factory costing, and spatial PR packs. |
 | 13 | [13-v6-frontier-multiphysics.md](13-v6-frontier-multiphysics.md) | M12 frontier multi-physics. The EV module, eight solver models, CLI and MCP contracts, diagnostic codes, measured oracles and qualification limits. |
+| 14 | [14-v7-compliance-feel-lifecycle.md](14-v7-compliance-feel-lifecycle.md) | M13 engineering reference. Field Synth, ten engines, diagnostic codes, Wave 3B interfaces, oracle measurements and qualification limits. |
 
 ## Visual Mockups & Overview (`docs/mockups/`)
 

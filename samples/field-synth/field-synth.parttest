@@ -1,0 +1,12 @@
+# Cross every dimensional corner with the reference and both thermal limits.
+# all_checks_pass includes BVH interference and the 3 mm PCB spacing rule.
+suite "Field Synth | Key webs, grip and thermal clearance"
+target "field-synth.parts"
+matrix temp_c = [-10, 20, 50]
+sweep param wall_mm = [1.8 mm, 3.4 mm]
+sweep param vent_slot = [2 mm, 5 mm]
+sweep param key_pitch = [14 mm, 18 mm]
+sweep param knob_dia = [12 mm, 18 mm]
+assert all_checks_pass
+assert min_wall_mm >= 1.6
+assert max_mass_g <= 250

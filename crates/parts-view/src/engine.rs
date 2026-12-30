@@ -410,6 +410,9 @@ impl CadGpuEngine {
                 | RenderMode::BatteryThermal
                 | RenderMode::CompressibleMach
                 | RenderMode::DurabilityRisk
+                | RenderMode::SafetyCompliance
+                | RenderMode::EnvCorrosion
+                | RenderMode::MetalFabRisk
         ) && params.stress_values.is_none())
             || (params.mode == RenderMode::CamStock && !cam_stock_active)
         {

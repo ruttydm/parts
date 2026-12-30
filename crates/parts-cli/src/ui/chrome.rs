@@ -21,7 +21,7 @@ const OPENED_FILE: usize = 7;
 
 /// The samples that ship with the studio: the number [`AppState::switch_model`] knows each by, its
 /// name, and its file.
-const SAMPLES: [(usize, &str, &str); 9] = [
+const SAMPLES: [(usize, &str, &str); 10] = [
     (0, "608-2RS Bearing Block", "bearing-block.parts"),
     (1, "PETG Desk Cable Clip", "cable-clip.parts"),
     (2, "ESP32 Sensor Enclosure", "electronics-enclosure.parts"),
@@ -31,6 +31,7 @@ const SAMPLES: [(usize, &str, &str); 9] = [
     (6, "Rover Joint Actuator v3", "rover-actuator.parts"),
     (8, "Quad Drone Pod v4", "quad-drone-pod.parts"),
     (9, "EV Battery Module v6", "ev-battery-module.parts"),
+    (10, "Field Synth v7", "field-synth.parts"),
 ];
 
 pub(super) fn top_bar(s: &AppState, p: &Palette, frame: Frame) -> El {

@@ -212,6 +212,7 @@ impl AppState {
         self.circuit_cache.take();
         self.factory_cache.take();
         self.declared_cache.take();
+        self.v7_cache = Default::default();
         self.v6_declared_cache.take();
         self.v6_battery_cache.take();
         self.v6_durability_cache.take();

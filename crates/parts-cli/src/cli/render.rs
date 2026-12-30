@@ -9,7 +9,7 @@ use super::{
     parse_seam_style, parse_section_axis, parse_support_style, write_output_file,
 };
 use crate::multiphysics;
-use crate::state::{AppState, Tab, V6Preview};
+use crate::state::{AppState, Tab, V6Preview, lifecycle};
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{SeamStyle, SupportStyle};
@@ -180,6 +180,22 @@ fn poll_app(s: &mut AppState, now_secs: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+fn overlay_mode(args: &[String], i: &mut usize) -> Option<RenderMode> {
+    let name = if let Some(value) = args[*i].strip_prefix("--overlay=") {
+        value
+    } else {
+        *i += 1;
+        args.get(*i)?.as_str()
+    };
+    *i += 1;
+    match name {
+        "compliance" => Some(RenderMode::SafetyCompliance),
+        "corrosion" => Some(RenderMode::EnvCorrosion),
+        "metal-fab" => Some(RenderMode::MetalFabRisk),
+        _ => None,
+    }
+}
+
 pub(super) fn cmd_render(args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut opts = HeadlessRenderOpts {
@@ -201,6 +217,14 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
 
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--overlay" || args[i].starts_with("--overlay=") {
+            let Some(mode) = overlay_mode(args, &mut i) else {
+                errln!("error: --overlay requires compliance|corrosion|metal-fab");
+                return 2;
+            };
+            opts.mode = mode;
+            continue;
+        }
         if let Some(mode) = V6Preview::from_flag(&args[i]) {
             opts.mode = mode;
             i += 1;
@@ -519,6 +543,15 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
     };
 
     match opts.mode {
+        mode if lifecycle::supports(mode) => {
+            match lifecycle::Cache::default().scalars(mode, &doc, &mesh) {
+                Ok(values) => opts.set_custom_vertex_scalars(&values),
+                Err(e) => {
+                    errln!("error: {e}");
+                    return 2;
+                }
+            }
+        }
         mode if V6Preview::supports(mode) => match V6Preview::compute(mode, &doc, &mesh) {
             Ok(p) => opts.set_custom_vertex_scalars(&p.scalars()),
             Err(e) => {
@@ -639,6 +672,14 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
     let mut opts = SnapOpts::default();
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--overlay" || args[i].starts_with("--overlay=") {
+            let Some(mode) = overlay_mode(args, &mut i) else {
+                errln!("error: --overlay requires compliance|corrosion|metal-fab");
+                return 2;
+            };
+            opts.mode = mode;
+            continue;
+        }
         if let Some(mode) = V6Preview::from_flag(&args[i]) {
             opts.mode = mode;
             i += 1;

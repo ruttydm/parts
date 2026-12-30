@@ -266,7 +266,7 @@ fn schema_and_mcp_roundtrip() {
         .iter()
         .map(|d| d["code"].as_str().unwrap())
         .collect();
-    assert_eq!(codes.len(), 34);
+    assert_eq!(codes.len(), 53);
     for code in [
         "#EMI_LEAK!",
         "#VSWR!",
@@ -308,7 +308,7 @@ fn schema_and_mcp_roundtrip() {
         .collect();
     assert_eq!(replies.len(), 3);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 44);
     for verb in VERBS {
         assert!(
             schema["commands"]

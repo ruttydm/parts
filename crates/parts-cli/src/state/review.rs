@@ -584,6 +584,7 @@ impl AppState {
             vp.dirty = true;
         }
         match mode {
+            mode if super::lifecycle::supports(mode) => self.refresh_v7(mode),
             mode if super::V6Preview::supports(mode) => self.refresh_v6(mode),
             RenderMode::MetrologyDev | RenderMode::MoldFill | RenderMode::OpticsRf => {
                 self.refresh_v4(mode)

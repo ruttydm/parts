@@ -226,6 +226,12 @@ pub enum RenderMode {
     CompressibleMach,
     /// Ten-year fatigue, delamination and moisture swelling risk.
     DurabilityRisk,
+    /// IEC 62368 finger-probe, pinch, burn and ergonomic tool-access hazards.
+    SafetyCompliance,
+    /// Galvanic corrosion, chemical attack and UV degradation risk.
+    EnvCorrosion,
+    /// Casting hotspots, weld warp, LPBF recoater curl and trapped powder risk.
+    MetalFabRisk,
 }
 
 impl RenderMode {
@@ -249,6 +255,9 @@ impl RenderMode {
                 | Self::BatteryThermal
                 | Self::CompressibleMach
                 | Self::DurabilityRisk
+                | Self::SafetyCompliance
+                | Self::EnvCorrosion
+                | Self::MetalFabRisk
         )
     }
 
@@ -493,7 +502,7 @@ pub struct ViewportState {
 impl ViewportState {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
-    /// Use -1 on every vertex of an unsimulated part in mold fill and the six M12 modes.
+    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and the M12 and M13 fields.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }
@@ -879,7 +888,7 @@ impl Default for HeadlessRenderOpts {
 impl HeadlessRenderOpts {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
-    /// Use -1 on every vertex of an unsimulated part in mold fill and the six M12 modes.
+    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and the M12 and M13 fields.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }
@@ -994,6 +1003,46 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn scene_shaders_and_pipelines_compile_without_gpu_errors() {
+        use rune::render::Gpu;
+        use rune_gpu::{ErrorFilter, Features};
+
+        let gpu = Gpu::try_with_features(Gpu::instance(), None, Features::IMMEDIATES).unwrap();
+        let internal = gpu.device.push_error_scope(ErrorFilter::Internal);
+        let validation = gpu.device.push_error_scope(ErrorFilter::Validation);
+        let _engine = engine::CadGpuEngine::new(&gpu.device, None);
+        let invalid = rune::task::block_on(validation.pop());
+        let failed = rune::task::block_on(internal.pop());
+        assert!(
+            invalid.is_none() && failed.is_none(),
+            "{invalid:?} {failed:?}"
+        );
+    }
+
+    #[test]
+    fn m13_modes_pack_their_shader_ids() {
+        for (mode, id) in [
+            (RenderMode::SafetyCompliance, 18.0),
+            (RenderMode::EnvCorrosion, 19.0),
+            (RenderMode::MetalFabRisk, 20.0),
+        ] {
+            let uniforms = geometry::pack_uniforms(&geometry::UniformParams {
+                camera: OrbitCamera::default(),
+                aspect: 1.6,
+                mode,
+                section_plane: None,
+                accent_color: [0.0; 3],
+                is_light: false,
+                selected_face: None,
+                hovered_face: None,
+                grid_fade_radius: 1.0,
+            });
+            assert_eq!(uniforms[19], id, "{mode:?}");
+        }
+    }
+
     fn distinct_luma_count(rgba: &[u8]) -> usize {
         let mut lumas = HashSet::new();
         for px in rgba.as_chunks::<4>().0 {

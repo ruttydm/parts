@@ -36,7 +36,7 @@ fn assert_hangs(rt: &Runtime<AppState>, menu: &str, button: &str, size: (f32, f3
 #[test]
 fn the_top_bar_never_crowds() {
     // The longest title, and the widest verdict.
-    for sample in [POD, ROVER, QUAD, EV] {
+    for sample in [POD, ROVER, QUAD, EV, SYNTH] {
         let state = AppState::new_with_sample(sample, ThemePreset::Graphite);
         every_desk(state, |rt, _, context| {
             assert_no_overlap(rt, "top_bar", context);
@@ -59,7 +59,7 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
     state.model_menu_open = true;
     every_desk(state, |rt, size, context| {
         assert_hangs(rt, "model_menu", "model_switcher", size, context);
-        for idx in (0..7).chain([QUAD, EV]) {
+        for idx in (0..7).chain([QUAD, EV, SYNTH]) {
             let row = format!("model_pick_{idx}");
             assert!(inside(rt, &row, "model_menu"), "{row}: {context}");
             assert!(
@@ -72,6 +72,7 @@ fn the_model_switcher_lists_every_model_and_opens_the_one_picked() {
             says(rt, "model_pick_9", "EV Battery Module v6"),
             "{context}"
         );
+        assert!(says(rt, "model_pick_10", "Field Synth v7"), "{context}");
         assert!(gone(rt, "model_pick_7"), "no file was opened: {context}");
     });
 
@@ -159,6 +160,8 @@ fn the_overlay_menu_offers_only_what_applies() {
         "Topo",
         "Impact (MPM)",
         "10-yr life",
+        "Safety & compliance",
+        "Corrosion & UV",
     ];
     let with = |extra: &[&'static str]| -> Vec<&'static str> {
         let all = [
@@ -166,11 +169,14 @@ fn the_overlay_menu_offers_only_what_applies() {
             "CAM",
             "Mold fill",
             "Metrology",
+            "Metal fab risk",
             "FEA",
             "Modal",
             "Topo",
             "Impact (MPM)",
             "10-yr life",
+            "Safety & compliance",
+            "Corrosion & UV",
             "Thermal",
             "Flow",
             "Battery thermal",
@@ -187,10 +193,18 @@ fn the_overlay_menu_offers_only_what_applies() {
     }
     // An enclosure is a housing around electronics. This one is vented, so it seals nothing.
     assert_eq!(offered(2), with(&["EM field"]));
-    assert_eq!(offered(4), with(&["CAM"]));
+    assert_eq!(offered(4), with(&["CAM", "Metal fab risk"]));
     // Hot electronics have to stay cool, and a KiCad board also has something to receive.
-    assert_eq!(offered(POD), with(&["CAM", "Thermal", "Flow", "EM field"]));
-    let board = ["CAM", "Thermal", "Flow", "Optics & RF", "EM field"];
+    let pod = ["CAM", "Metal fab risk", "Thermal", "Flow", "EM field"];
+    assert_eq!(offered(POD), with(&pod));
+    let board = [
+        "CAM",
+        "Metal fab risk",
+        "Thermal",
+        "Flow",
+        "Optics & RF",
+        "EM field",
+    ];
     for sample in [ROVER, QUAD] {
         assert_eq!(offered(sample), with(&board), "sample {sample}");
     }

@@ -8,6 +8,7 @@ mod hand;
 mod try_it;
 mod v4;
 mod v6;
+mod v7;
 mod view;
 
 use super::build_it::{
@@ -155,6 +156,7 @@ const POD: usize = 5;
 const ROVER: usize = 6;
 const QUAD: usize = 8;
 const EV: usize = 9;
+const SYNTH: usize = 10;
 
 /// Every sample in every theme at the three window sizes, one sample to a test so they run
 /// side by side.

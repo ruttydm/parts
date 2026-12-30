@@ -9,6 +9,7 @@ pub(crate) mod frontier_v6;
 pub(crate) mod hand_xr;
 mod inspect;
 pub(crate) mod lab_sim_v4;
+pub(crate) mod lifecycle_v7;
 pub(crate) mod output;
 pub(crate) mod physics_factory_v4;
 mod print_ops;
@@ -111,15 +112,29 @@ FRONTIER PHYSICS:
   parts train-surrogate <file>    Train and checksum a local physics surrogate
   render/snap overlays      --em-field | --mpm-damage | --multiphase | --battery-thermal | --mach | --durability
 
+Product lifecycle (v7)
+  parts comply <target>  Screen accessible surfaces and material declarations
+  parts feel <target>  Predict force, travel and modal sound
+  parts ergo <target>  Audit hand fit, wrist torque and tool clearance
+  parts env <target>  Screen galvanic couples, chemical attack and UV exposure
+  parts pack <target>  Size a carton and foam cradle and check transit shocks
+  parts metal-fab <target>  Screen casting, weld distortion or powder bed fusion
+  parts linkage <target_or_preset>  Synthesize a planar linkage or flexure from a design or preset
+  parts repair <target>  Plan teardown and estimate repairability
+  parts lca <target>  Estimate cradle-to-gate CO2e and freight
+  parts meta <kind>  Generate an auxetic, phononic or thermal unit cell array
+  parts clone <scan.ply|scan.xyz|preset>  Reconstruct a gear or bracket from a scan or demo-broken-gear / demo-broken-bracket
+  render/snap overlays      --overlay compliance|corrosion|metal-fab
+
 AGENT & STUDIO:
   parts [file] [--theme ..] Launch the calm Omarchy-native 3D Review Studio
-  parts schema [cmd]        Offline self-describing CLI & 34-code physical diagnostic catalog
+  parts schema [cmd]        Offline self-describing CLI & 53-code physical diagnostic catalog
   parts render <file>       Headless wgpu PNG (--views quad --changes --dfm --fea --thermal --cam-sim)
   parts hand status|setup|mode <spatial|desktop|off>  Holos gestures and local ONNX models
   parts xr status|recenter  Inspect glasses or reset relative pose
   parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build --hand-demo)
   parts skill --install     Install or inspect the <2,000-token coding-agent SKILL.md (--tokens|--print)
-  parts mcp                 Run the 34-tool stdio JSON-RPC 2.0 MCP server
+  parts mcp                 Run the 44-tool stdio JSON-RPC 2.0 MCP server
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
@@ -129,6 +144,7 @@ BUILT-IN MODELS (usable as <file>):
   geared-latch           Geared Compliant Latch
   servo-bracket          Precision CNC Servo Bracket (6061-T6 + 5052-H32 + NURBS)
   actuator-pod           Forced-Air Robotic Actuator Pod (v2.0 Multi-Physics)
+  field-synth            Field Synth v7
   ev-battery-module      EV Battery Module v6
   aerospike-thruster     Aerospike Thruster
   quad-drone-pod         Quad Drone Pod v4
@@ -229,6 +245,7 @@ pub(crate) fn resolve_model_disk_path(file: &str) -> Option<PathBuf> {
             Some("samples/servo-bracket.parts")
         }
         "actuator-pod" | "actuator-pod.parts" | "pod" => Some("samples/actuator-pod.parts"),
+        "field-synth" | "field-synth.parts" => Some("samples/field-synth/field-synth.parts"),
         "ev-battery-module" | "ev-battery-module.parts" => {
             Some("samples/ev-battery-module/ev-battery-module.parts")
         }
@@ -335,6 +352,16 @@ pub(crate) fn load_model_for_cli_at(
             let d = parts_lang::parse_parts(parts_lang::sample_actuator_pod_source(), None)?;
             (d, SidecarView::default())
         }
+    } else if matches!(lower.as_str(), "field-synth" | "field-synth.parts")
+        && resolve_model_disk_path(file).is_none()
+    {
+        (
+            parts_lang::parse_parts(
+                include_str!("../../../../samples/field-synth/field-synth.parts"),
+                None,
+            )?,
+            SidecarView::default(),
+        )
     } else if lower == "rover-actuator" || lower == "rover-actuator.parts" || lower == "rover" {
         let p = resolve_model_disk_path("rover-actuator")
             .unwrap_or_else(|| PathBuf::from("samples/rover-actuator/rover-actuator.parts"));
@@ -825,7 +852,7 @@ impl V4Args {
             }
             let value = if matches!(
                 flag,
-                "--synthetic" | "--ip67" | "--ip68" | "--qi" | "--slosh"
+                "--synthetic" | "--ip67" | "--ip68" | "--qi" | "--slosh" | "--reinforce"
             ) {
                 if inline.is_some() {
                     return Err(format!("{flag} takes no value"));
@@ -883,6 +910,9 @@ fn declarations(doc: &PartDoc) -> Result<parts_lang::V4Declarations, String> {
 }
 
 fn run_v4(verb: &str, args: &V4Args) -> V4Result {
+    if schema::is_lifecycle(verb) {
+        return lifecycle_v7::run(verb, args);
+    }
     if verb == "test" {
         return lab_sim_v4::test(args);
     }

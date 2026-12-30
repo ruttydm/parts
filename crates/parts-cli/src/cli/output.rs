@@ -377,6 +377,27 @@ pub(crate) fn build_next_actions_for_checks(
             }
             DiagnosticCode::SurrogateOod => push(&mut actions, format!("parts try {q} --json")),
             DiagnosticCode::FovClip => push(&mut actions, format!("parts optics {q} --json")),
+            DiagnosticCode::FingerProbe
+            | DiagnosticCode::Pinch
+            | DiagnosticCode::Choke
+            | DiagnosticCode::BurnRisk
+            | DiagnosticCode::Compliance => push(&mut actions, format!("parts comply {q} --json")),
+            DiagnosticCode::Feel => push(&mut actions, format!("parts feel {q} --json")),
+            DiagnosticCode::WrenchSwing
+            | DiagnosticCode::ToolAccess
+            | DiagnosticCode::ErgoTorque => push(&mut actions, format!("parts ergo {q} --json")),
+            DiagnosticCode::Galvanic | DiagnosticCode::Chem | DiagnosticCode::UvDegrade => {
+                push(&mut actions, format!("parts env {q} --json"))
+            }
+            DiagnosticCode::PackShock => push(&mut actions, format!("parts pack {q} --json")),
+            DiagnosticCode::Hotspot
+            | DiagnosticCode::WeldWarp
+            | DiagnosticCode::Recoater
+            | DiagnosticCode::PowderTrap => {
+                push(&mut actions, format!("parts metal-fab {q} --json"))
+            }
+            DiagnosticCode::Binding => push(&mut actions, format!("parts linkage {q} --json")),
+            DiagnosticCode::RepairScore => push(&mut actions, format!("parts repair {q} --json")),
             DiagnosticCode::Fit
             | DiagnosticCode::Wall
             | DiagnosticCode::Clash

@@ -8,6 +8,7 @@ use super::controls::{
 };
 use super::frontier::{preview_pill, relevance};
 use super::hand::{dwell_reticle, hand_ghost};
+use super::lifecycle::makes_metal;
 use super::overlays::{
     caliper_pill, cam_stock_pill, face_sheet, lab_pill, mode_legend, pin_markers,
 };
@@ -65,6 +66,7 @@ pub(super) const LENS_BUTTON: &str = "btn_overlay";
 pub(super) enum Group {
     Making,
     Strength,
+    InUse,
     HeatAndFlow,
     Signals,
 }
@@ -74,6 +76,7 @@ impl Group {
         match self {
             Self::Making => "Making it",
             Self::Strength => "Strength",
+            Self::InUse => "In use",
             Self::HeatAndFlow => "Heat and flow",
             Self::Signals => "Signals",
         }
@@ -161,6 +164,17 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
             ),
         ),
         (
+            makes_metal(s),
+            lens(
+                Group::Making,
+                "mode_metal_fab",
+                "Metal fab risk",
+                "Hot spots, warp and trapped powder",
+                RenderMode::MetalFabRisk,
+                None,
+            ),
+        ),
+        (
             true,
             lens(
                 Group::Strength,
@@ -196,7 +210,7 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         (
             frontier.impact,
             lens(
-                Group::Strength,
+                Group::InUse,
                 "mode_impact",
                 "Impact (MPM)",
                 "Where a drop would crack it",
@@ -207,11 +221,33 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         (
             frontier.life,
             lens(
-                Group::Strength,
+                Group::InUse,
                 "mode_life",
                 "10-yr life",
                 "Fatigue, layers and moisture",
                 RenderMode::DurabilityRisk,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                Group::InUse,
+                "mode_compliance",
+                "Safety & compliance",
+                "Touch, pinch and small parts",
+                RenderMode::SafetyCompliance,
+                None,
+            ),
+        ),
+        (
+            true,
+            lens(
+                Group::InUse,
+                "mode_corrosion",
+                "Corrosion & UV",
+                "Metal pairs, chemicals and sun",
+                RenderMode::EnvCorrosion,
                 None,
             ),
         ),
@@ -424,22 +460,33 @@ fn tool_dock(s: &AppState, p: &Palette) -> El {
 }
 
 /// The overlays, each with what it shows. Pressing the lit one gives the plain model back.
-pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
+pub(super) fn lens_menu(s: &AppState, p: &Palette, frame: Frame) -> El {
     /// Up to this many read as one list.
-    const GLANCE: usize = 8;
+    const GLANCE: usize = 10;
+    const HEADING_H: f32 = 19.0;
+    /// The two bars above the first row, the menu's own padding, and air under it.
+    const AROUND: f32 = 114.0;
     let current = s.render_mode();
     let offered = lenses(s);
     // A long list closes up and gets headings, and still fits the smallest window.
     let grouped = offered.len() > GLANCE;
-    let row_h = if grouped { 25.0 } else { 28.0 };
-    let mut list = menu("lens_menu", LENS_BUTTON, 322.0, p);
+    let row_h = if grouped {
+        let groups = offered.chunk_by(|a, b| a.group == b.group).count();
+        let room = frame.height - AROUND - groups as f32 * (HEADING_H + 1.0);
+        (room / offered.len() as f32 - 1.0)
+            .floor()
+            .clamp(20.0, 25.0)
+    } else {
+        28.0
+    };
+    let mut list = menu("lens_menu", LENS_BUTTON, 348.0, p);
     let mut group = None;
     for lens in offered {
         if grouped && group != Some(lens.group) {
             group = Some(lens.group);
             list = list.child(
                 row()
-                    .h(20.0)
+                    .h(HEADING_H)
                     .px(8.0)
                     .items_end()
                     .child(section_text(lens.group.title(), p).color(p.text_muted)),
@@ -461,10 +508,11 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette) -> El {
                         RenderMode::MoldFill => st.run_v4_mold_preview(),
                         RenderMode::OpticsRf => st.run_v4_optics_rf_preview(),
                         mode if crate::state::V6Preview::supports(mode) => st.run_v6_overlay(mode),
+                        mode if super::lifecycle::supports(mode) => st.run_v7_overlay(mode),
                         other => st.set_render_mode(other),
                     }
                 })
-                .child(text(lens.label).w(92.0).font(LABEL).color(p.text))
+                .child(text(lens.label).w(122.0).font(LABEL).color(p.text))
                 .child(text(lens.about).font(META).color(p.text_muted))
                 .child(el().grow(1.0))
                 .children(

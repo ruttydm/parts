@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! 34-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! 44-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
@@ -146,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 34 MCP verbs.
+/// Returns the JSON Schema definitions for all 44 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -798,6 +798,10 @@ pub fn tool_definitions() -> Value {
         let spec = crate::cli::schema::v4_command(verb).unwrap();
         let mut properties =
             json!({"file":{"type":"string","description":"Design path or sample alias"}});
+        if verb == "clone" {
+            properties["file"]["description"] =
+                json!("PLY or XYZ path, demo-broken-gear or demo-broken-bracket");
+        }
         if verb == "scan-diff" {
             properties["scan"] = json!({"type":"string","description":"PLY, STL or XYZ path, required unless synthetic is true"});
         }
@@ -837,7 +841,7 @@ pub fn tool_definitions() -> Value {
     tools
 }
 
-const SCHEMA_TOOLS: [(&str, &str); 14] = [
+const SCHEMA_TOOLS: [(&str, &str); 24] = [
     ("parts_mold", "mold"),
     ("parts_scan_diff", "scan-diff"),
     ("parts_circuit", "circuit"),
@@ -852,11 +856,22 @@ const SCHEMA_TOOLS: [(&str, &str); 14] = [
     ("parts_compressible", "compressible"),
     ("parts_durability", "durability"),
     ("parts_train_surrogate", "train-surrogate"),
+    ("parts_comply", "comply"),
+    ("parts_feel", "feel"),
+    ("parts_ergo", "ergo"),
+    ("parts_env", "env"),
+    ("parts_pack", "pack"),
+    ("parts_metal_fab", "metal-fab"),
+    ("parts_linkage", "linkage"),
+    ("parts_repair", "repair"),
+    ("parts_lca", "lca"),
+    ("parts_clone", "clone"),
 ];
 fn v4_type(key: &str) -> &'static str {
     match key {
-        "min_draft" | "tol" | "capacity_mah" | "current_a" | "duration" => "number",
-        "synthetic" | "qi" | "slosh" | "ip67" | "ip68" => "boolean",
+        "temp_c" | "uv_hours" | "drop_mm" | "recycled_pct" | "distance_km" | "min_draft"
+        | "tol" | "capacity_mah" | "current_a" | "duration" => "number",
+        "reinforce" | "synthetic" | "qi" | "slosh" | "ip67" | "ip68" => "boolean",
         "cycles" | "samples" => "integer",
         "freq_ghz" | "seam_mm" | "drop_m" | "depth_m" | "heat_w" | "barrier_mm" | "load_n"
         | "mach" | "area_ratio" | "chamber_bar" | "years" | "rh_pct" => "number",
@@ -1255,6 +1270,9 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::BatteryThermal => "battery-thermal",
         RenderMode::CompressibleMach => "mach",
         RenderMode::DurabilityRisk => "durability",
+        RenderMode::SafetyCompliance => "compliance",
+        RenderMode::EnvCorrosion => "corrosion",
+        RenderMode::MetalFabRisk => "metal-fab",
     };
 
     Ok(json!({
@@ -2568,7 +2586,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 34 verbs
+        // tools/list returns exact 44 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -2607,6 +2625,16 @@ mod tests {
                 "parts_compressible",
                 "parts_durability",
                 "parts_train_surrogate",
+                "parts_comply",
+                "parts_feel",
+                "parts_ergo",
+                "parts_env",
+                "parts_pack",
+                "parts_metal_fab",
+                "parts_linkage",
+                "parts_repair",
+                "parts_lca",
+                "parts_clone",
                 "parts_hand_status",
                 "parts_xr_status",
             ]

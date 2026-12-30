@@ -510,7 +510,7 @@ mod unix {
             .map(Result::unwrap)
             .collect();
         assert_eq!(replies.len(), 3);
-        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 34);
+        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 44);
         for reply in &replies[1..] {
             assert_eq!(reply["result"]["isError"], false);
             let payload: Value =

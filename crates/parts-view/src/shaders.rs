@@ -97,7 +97,7 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-// M12 normalized fields. Preserve a narrow transition at fracture and shock thresholds.
+// Normalized analysis fields. Preserve a narrow transition at fracture and shock thresholds.
 fn field_color(mode: f32, t: f32) -> vec3<f32> {
     if (mode < 12.5) {
         // Maxwell |E|: indigo, electric cyan, magenta and a white-hot core.
@@ -129,9 +129,26 @@ fn field_color(mode: f32, t: f32) -> vec3<f32> {
         let sup = mix(sonic, vec3<f32>(1.0, 0.78, 0.09), smoothstep(0.47, 0.8, t));
         return mix(sup, vec3<f32>(0.97, 0.04, 0.59), smoothstep(0.8, 0.84, t));
     }
-    // Ten-year durability: sage slate, aged ochre, high-risk crimson.
-    let aged = mix(vec3<f32>(0.33, 0.51, 0.45), vec3<f32>(0.84, 0.57, 0.20), smoothstep(0.0, 0.5, t));
-    return mix(aged, vec3<f32>(0.76, 0.03, 0.13), smoothstep(0.5, 1.0, t));
+    if (mode < 17.5) {
+        // Ten-year durability: sage slate, aged ochre, high-risk crimson.
+        let aged = mix(vec3<f32>(0.33, 0.51, 0.45), vec3<f32>(0.84, 0.57, 0.20), smoothstep(0.0, 0.5, t));
+        return mix(aged, vec3<f32>(0.76, 0.03, 0.13), smoothstep(0.5, 1.0, t));
+    }
+    if (mode < 18.5) {
+        // Safety: slate teal through caution amber to violation crimson.
+        let caution = mix(vec3<f32>(0.10, 0.48, 0.55), vec3<f32>(1.0, 0.64, 0.04), smoothstep(0.0, 0.5, t));
+        return mix(caution, vec3<f32>(0.99, 0.03, 0.18), smoothstep(0.5, 1.0, t));
+    }
+    if (mode < 19.5) {
+        // Corrosion: silver mint, verdigris, tarnished copper and deep rust.
+        let patina = mix(vec3<f32>(0.76, 0.91, 0.87), vec3<f32>(0.12, 0.66, 0.54), smoothstep(0.0, 0.32, t));
+        let copper = mix(patina, vec3<f32>(0.82, 0.46, 0.18), smoothstep(0.32, 0.56, t));
+        return mix(copper, vec3<f32>(0.61, 0.04, 0.27), smoothstep(0.56, 1.0, t));
+    }
+    // Metal fabrication: machined steel, molten gold and a white-hot orange core.
+    let gold = mix(vec3<f32>(0.24, 0.40, 0.68), vec3<f32>(1.0, 0.82, 0.12), smoothstep(0.0, 0.5, t));
+    let molten = mix(gold, vec3<f32>(1.0, 0.25, 0.04), smoothstep(0.5, 0.8, t));
+    return mix(molten, vec3<f32>(1.0, 0.91, 0.72), smoothstep(0.8, 1.0, t));
 }
 
 // Procedural light tent: bright overhead softbox, a tall side strip, dark floor. Gives metal
@@ -192,13 +209,13 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    let m12_field = mode >= 11.5 && mode < 17.5;
+    let contoured_field = mode >= 11.5 && mode < 20.5;
     let mold_fill = mode >= 9.5 && mode < 10.5;
-    if ((m12_field || mold_fill) && overhang_deg < -0.5) {
+    if ((contoured_field || mold_fill) && overhang_deg < -0.5) {
         // Unsimulated assembly context retains a trace of its original material.
         let neutral = select(vec3<f32>(0.46, 0.48, 0.50), vec3<f32>(0.70, 0.72, 0.74), is_light);
         albedo_srgb = mix(neutral, albedo_srgb, 0.25);
-    } else if (m12_field) {
+    } else if (contoured_field) {
         let t = clamp(overhang_deg, 0.0, 1.0);
         // 25 °C isotherms for cells, deciles elsewhere. Fade lines on flat or undersampled fields.
         let levels = select(10.0, 6.0, mode >= 14.5 && mode < 15.5);

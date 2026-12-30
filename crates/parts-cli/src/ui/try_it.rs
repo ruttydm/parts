@@ -7,6 +7,7 @@ use super::controls::{
     slider, soft_button, stat, step_decimals,
 };
 use super::frontier::{battery_line, life_line, preview_pill};
+use super::lifecycle::{feel_row, feel_row_h};
 use super::overlays::{caliper_pill, field_readout, readout_pill, solve_pareto_card};
 use super::viewport::{tool_stack, viewport_stage};
 use super::words::{Reading, capitalised, check_label, face_title, typographic};
@@ -525,6 +526,7 @@ fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         .children(battery_line(s).map(|line| line.view(p, frame)))
         .children(life_line(s).map(|line| line.view(p, frame)))
         .children(top_lever(s, p, frame))
+        .children(feel_row(s, p, frame))
 }
 
 /// One solved figure on the bench, with what it depends on under it.
@@ -1020,8 +1022,13 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     let extra_lines = usize::from(power_reading(s).is_some())
         + usize::from(battery_line(s).is_some())
         + usize::from(life_line(s).is_some());
+    let extra = extra_lines as f32 * POWER_LINE_H + feel_row_h(s, frame);
     // Without a lever to pull, its row is free for one of them.
-    let extra_lines = extra_lines.saturating_sub(usize::from(top_lever(s, p, frame).is_none()));
+    let extra = if top_lever(s, p, frame).is_none() {
+        (extra - POWER_LINE_H).max(0.0)
+    } else {
+        extra
+    };
     // Room for a diameter and its gap side by side; in a narrower table the gap wraps under it.
     let measured_w = match frame.content_w() {
         w if w >= 1000.0 => 244.0,
@@ -1166,7 +1173,7 @@ fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
     col()
         .key("proof_audit_table")
         .w_full()
-        .max_h(frame.audit_h(BENCH_H + extra_lines as f32 * POWER_LINE_H))
+        .max_h(frame.audit_h(BENCH_H + extra))
         .min_h(0.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)

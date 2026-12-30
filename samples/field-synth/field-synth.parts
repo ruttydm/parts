@@ -1,0 +1,407 @@
+parts 3
+part "Field Synth | Tactile handheld instrument"
+material = "PC-FR"
+printer = "Bambu P1S"
+nozzle = 0.4 mm
+layer = 0.2 mm
+
+# Underside datum Z=0. The player faces +Y, service tools approach from -Z.
+param wall_mm = 2.4 mm in 1.8..3.4 step 0.2 "Chassis wall thickness"
+param vent_slot = 3.2 mm in 2.0..5.0 step 0.4 "Speaker grill slot width"
+param key_pitch = 16.0 mm in 14.0..18.0 step 0.5 "Tactile key spacing"
+param knob_dia = 14.0 mm in 12.0..18.0 step 1.0 "Encoder knob diameter"
+
+# Bead-blasted face. Four flutes follow the circular driver envelope.
+part top_plate {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#c9d3dc"
+    explode (0 mm, 0 mm, 22 mm)
+    box(168 mm, 78 mm, 2.6 mm) |> fillet(10 mm) |> translate(0 mm, 0 mm, 14.2 mm)
+    grille_a = pocket(rounded_rect(5.2 mm, 13 mm, 2.5 mm) |> translate(-72 mm, 14 mm), 2.6 mm)
+    grille_b = pocket(rounded_rect(5.2 mm, 23 mm, 2.5 mm) |> translate(-65 mm, 14 mm), 2.6 mm)
+    grille_c = pocket(rounded_rect(5.2 mm, 23 mm, 2.5 mm) |> translate(-58 mm, 14 mm), 2.6 mm)
+    grille_d = pocket(rounded_rect(5.2 mm, 13 mm, 2.5 mm) |> translate(-51 mm, 14 mm), 2.6 mm)
+    display = pocket(rounded_rect(36 mm, 24 mm, 3 mm) |> translate(-26 mm, 14 mm), 2.6 mm)
+    tune = bore(6.6 mm, at: (5 mm, 14 mm), depth: through)
+    filter = bore(6.6 mm, at: (25 mm, 14 mm), depth: through)
+    decay = bore(6.6 mm, at: (45 mm, 14 mm), depth: through)
+    level = bore(6.6 mm, at: (65 mm, 14 mm), depth: through)
+
+    key_1 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(-3.5 * key_pitch, -14 mm), 2.6 mm)
+    key_2 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(-2.5 * key_pitch, -14 mm), 2.6 mm)
+    key_3 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(-1.5 * key_pitch, -14 mm), 2.6 mm)
+    key_4 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(-0.5 * key_pitch, -14 mm), 2.6 mm)
+    key_5 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(0.5 * key_pitch, -14 mm), 2.6 mm)
+    key_6 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(1.5 * key_pitch, -14 mm), 2.6 mm)
+    key_7 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(2.5 * key_pitch, -14 mm), 2.6 mm)
+    key_8 = pocket(rounded_rect(12 mm, 14 mm, 2 mm) |> translate(3.5 * key_pitch, -14 mm), 2.6 mm)
+    play = pocket(rounded_rect(14 mm, 8 mm, 3 mm) |> translate(-9 mm, -29 mm), 2.6 mm)
+    record = pocket(rounded_rect(14 mm, 8 mm, 3 mm) |> translate(9 mm, -29 mm), 2.6 mm)
+
+    sw = bore(7.8 mm, at: (-73 mm, -28 mm), depth: through, counterbore: (10.4 mm, 1.5 mm))
+    se = bore(7.8 mm, at: (73 mm, -28 mm), depth: through, counterbore: (10.4 mm, 1.5 mm))
+    nw = bore(7.8 mm, at: (-73 mm, 28 mm), depth: through, counterbore: (10.4 mm, 1.5 mm))
+    ne = bore(7.8 mm, at: (73 mm, 28 mm), depth: through, counterbore: (10.4 mm, 1.5 mm))
+}
+
+# The PC-FR unibody is sectioned into the perimeter, floor, lip and bosses.
+# Specify a V-0 grade qualified at the thinnest wall before tooling.
+part bottom_shell {
+    process = "mold"
+    material = "PC-FR"
+    color "#2d333b"
+    explode (0 mm, 0 mm, -18 mm)
+    extrude(rounded_rect(168 mm, 78 mm, 10 mm) - rounded_rect(168 mm - 2 * wall_mm, 78 mm - 2 * wall_mm, 10 mm - wall_mm), 11.8 mm)
+    |> translate(0 mm, 0 mm, 2.4 mm)
+}
+part shell_floor {
+    process = "mold"
+    material = "PC-FR"
+    color "#2d333b"
+    explode (0 mm, 0 mm, -18 mm)
+    extrude(rounded_rect(168 mm, 78 mm, 10 mm) - rounded_rect(101.6 mm, 48 mm, 5 mm), 2.4 mm)
+    sw = bore(8 mm, at: (-73 mm, -28 mm), depth: through)
+    se = bore(8 mm, at: (73 mm, -28 mm), depth: through)
+    nw = bore(8 mm, at: (-73 mm, 28 mm), depth: through)
+    ne = bore(8 mm, at: (73 mm, 28 mm), depth: through)
+    foot_a = bore(8.4 mm, at: (-57 mm, -29 mm), depth: through)
+    foot_b = bore(8.4 mm, at: (57 mm, -29 mm), depth: through)
+    foot_c = bore(8.4 mm, at: (-57 mm, 29 mm), depth: through)
+    foot_d = bore(8.4 mm, at: (57 mm, 29 mm), depth: through)
+}
+part rubber_feet {
+    material "TPU 95A"
+    color "#1d2128"
+    explode (0 mm, 0 mm, -34 mm)
+    cylinder(8 mm, 3 mm)
+    |> pattern_linear(2, 114 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 58 mm, 0 mm)
+    |> translate(-57 mm, -29 mm, -0.6 mm)
+}
+part hatch_lip {
+    process = "mold"
+    material "PC-FR"
+    color "#2d333b"
+    explode (0 mm, 0 mm, -18 mm)
+    extrude(rounded_rect(106 mm, 54 mm, 8 mm) - rounded_rect(82 mm, 44 mm, 4 mm), 3.2 mm)
+    |> bore(2.7 mm, at: (-45 mm, 0 mm), depth: through)
+    |> bore(2.7 mm, at: (45 mm, 0 mm), depth: through)
+    |> translate(0 mm, 0 mm, 2.4 mm)
+}
+
+# 1800 mAh pouch envelope. Clear the captive screws, drop the hatch, unplug
+# the pack and withdraw straight down. Leave the mainboard in its seats.
+part li_ion_pack {
+    material "NMC-811 Pouch"
+    color "#2c5ea8"
+    explode (0 mm, 0 mm, -42 mm)
+    box(72 mm, 40 mm, 5.4 mm) |> fillet(3 mm) |> translate(-4 mm, 0 mm, 2.4 mm)
+}
+part battery_door {
+    process = "mold"
+    material "PC-FR"
+    color "#3b434e"
+    explode (0 mm, 0 mm, -61 mm)
+    box(101 mm, 47.4 mm, 2.4 mm) |> fillet(4.7 mm)
+    left_fix = bore(2.8 mm, at: (-45 mm, 0 mm), depth: through, counterbore: (5.2 mm, 0.35 mm))
+    right_fix = bore(2.8 mm, at: (45 mm, 0 mm), depth: through, counterbore: (5.2 mm, 0.35 mm))
+}
+buy hatch_fixings = "captive/m2.5x5" x 2 @ 0.24 "Captive low-profile battery screws"
+part hatch_screws {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -61 mm)
+    cylinder(2.5 mm, 5 mm) |> pattern_linear(2, 90 mm, 0 mm, 0 mm) |> translate(-45 mm, 0 mm, 0 mm)
+}
+part captive_rings {
+    process = "sheet"
+    material "316 Stainless Steel sheet"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -61 mm)
+    extrude(circle(4.6 mm) - circle(2.6 mm), 0.3 mm)
+    |> pattern_linear(2, 90 mm, 0 mm, 0 mm)
+    |> translate(-45 mm, 0 mm, 2.05 mm)
+}
+part hatch_heads {
+    process = "sheet"
+    material "316 Stainless Steel sheet"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -61 mm)
+    cylinder(5 mm, 0.6 mm)
+    |> pocket(rect(3.5 mm, 0.7 mm), 0.35 mm)
+    |> rotate(180 deg, 0 deg, 0 deg)
+    |> pattern_linear(2, 90 mm, 0 mm, 0 mm)
+    |> translate(-45 mm, 0 mm, 0 mm)
+}
+
+# Four coaxial tool wells, 146 x 56 grid. Screw heads face down.
+part chassis_bosses {
+    process = "mold"
+    material "PC-FR"
+    color "#2d333b"
+    explode (0 mm, 0 mm, -18 mm)
+    extrude(circle(11.4 mm) - circle(7 mm), 6.2 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 2.4 mm)
+}
+board "synth-mainboard.kicad_pcb" as pcb, at: (0 mm, 0 mm, 8.6 mm), heat: 1.2 W
+
+part top_spacers {
+    material "PC-FR"
+    color "#2d333b"
+    explode (0 mm, 0 mm, 7 mm)
+    extrude(circle(9 mm) - circle(3.4 mm), 2.2 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 10.2 mm)
+}
+# Two sections of each nylon shoulder. The upper flange surrounds a threaded insert.
+part isolation_washers {
+    material "Nylon 6/6"
+    color "#d8dee4"
+    explode (0 mm, 0 mm, 31 mm)
+    extrude(circle(7.6 mm) - circle(3.2 mm), 2.9 mm)
+}
+part top_washer_flanges {
+    material "Nylon 6/6"
+    color "#d8dee4"
+    explode (0 mm, 0 mm, 31 mm)
+    extrude(circle(10.2 mm) - circle(5.8 mm), 2.1 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 15.3 mm)
+}
+part top_threaded_inserts {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, 31 mm)
+    extrude(circle(5.6 mm) - circle(3.2 mm), 2.1 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 15.3 mm)
+}
+buy fixings = "din912/m3x8" x 4 @ 0.18 "M3×8 socket head, 316 stainless"
+part chassis_screws {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -52 mm)
+    cylinder(3 mm, 8 mm)
+}
+# Two sections of a purchased cap head. The stamped socket profile is
+# 2.5 mm across flats and opens towards -Z.
+part socket_cap_heads {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -52 mm)
+    cylinder(5.5 mm, 1.5 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 7.1 mm)
+}
+part socket_cap_rims {
+    process = "sheet"
+    material "316 Stainless Steel sheet"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, -52 mm)
+    extrude(circle(5.5 mm) - polygon([(1.443 mm, 0 mm), (0.722 mm, 1.25 mm), (-0.722 mm, 1.25 mm), (-1.443 mm, 0 mm), (-0.722 mm, -1.25 mm), (0.722 mm, -1.25 mm)]), 1.5 mm)
+    |> pattern_linear(2, 146 mm, 0 mm, 0 mm)
+    |> pattern_linear(2, 0 mm, 56 mm, 0 mm)
+    |> translate(-73 mm, -28 mm, 5.6 mm)
+}
+
+# A sheared acoustic mask under the milled ports sets the clear width.
+part speaker_mask {
+    process = "sheet"
+    material "Black anodized aluminum sheet"
+    color "#394653"
+    explode (0 mm, 0 mm, 17 mm)
+    box(29 mm, 26 mm, 0.4 mm) |> fillet(12.5 mm)
+    slit_a = pocket(rounded_rect(vent_slot, 12 mm, 0.9 mm) |> translate(-10.5 mm, 0 mm), 0.4 mm)
+    slit_b = pocket(rounded_rect(vent_slot, 22 mm, 0.9 mm) |> translate(-3.5 mm, 0 mm), 0.4 mm)
+    slit_c = pocket(rounded_rect(vent_slot, 22 mm, 0.9 mm) |> translate(3.5 mm, 0 mm), 0.4 mm)
+    slit_d = pocket(rounded_rect(vent_slot, 12 mm, 0.9 mm) |> translate(10.5 mm, 0 mm), 0.4 mm)
+}
+part top_speaker {
+    material "Black oxide steel"
+    color "#1d2128"
+    explode (0 mm, 0 mm, 10 mm)
+    cylinder(26 mm, 3.5 mm) |> translate(-61.5 mm, 14 mm, 10.2 mm)
+}
+part oled_glass {
+    material "Tempered Glass"
+    color "#16202c"
+    explode (0 mm, 0 mm, 36 mm)
+    box(35.6 mm, 23.6 mm, 2.6 mm) |> fillet(2.8 mm) |> translate(-26 mm, 14 mm, 14.2 mm)
+}
+
+# Low-profile switch envelopes and tapered caps travel on the same centres.
+part top_snap_domes {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, 11 mm)
+    loft(circle(10 mm), circle(6 mm), 3.6 mm)
+    |> pattern_linear(8, key_pitch, 0 mm, 0 mm)
+    |> translate(-3.5 * key_pitch, -14 mm, 10.2 mm)
+}
+part keycaps {
+    process = "mold"
+    material "PBT"
+    color "#f0ede6"
+    explode (0 mm, 0 mm, 38 mm)
+    loft(rounded_rect(11.4 mm, 13.4 mm, 1.7 mm), rounded_rect(10.2 mm, 12.2 mm, 2.2 mm), 4.8 mm)
+    |> pattern_linear(8, key_pitch, 0 mm, 0 mm)
+    |> translate(-3.5 * key_pitch, -14 mm, 13.8 mm)
+}
+part top_transport_keys {
+    process = "mold"
+    material "PBT"
+    color "#e06636"
+    explode (0 mm, 0 mm, 38 mm)
+    loft(rounded_rect(13.4 mm, 7.4 mm, 2.7 mm), rounded_rect(12.4 mm, 6.4 mm, 2.2 mm), 4.8 mm)
+    |> pattern_linear(2, 18 mm, 0 mm, 0 mm)
+    |> translate(-9 mm, -29 mm, 13.8 mm)
+}
+part top_play_mark {
+    process = "sheet"
+    material "PBT sheet"
+    color "#f0ede6"
+    explode (0 mm, 0 mm, 38 mm)
+    extrude(polygon([(-1.2 mm, -1.7 mm), (1.7 mm, 0 mm), (-1.2 mm, 1.7 mm)]), 0.1 mm)
+    |> translate(-9 mm, -29 mm, 18.6 mm)
+}
+part top_record_mark {
+    process = "sheet"
+    material "PBT sheet"
+    color "#f0ede6"
+    explode (0 mm, 0 mm, 38 mm)
+    cylinder(3.2 mm, 0.1 mm) |> translate(9 mm, -29 mm, 18.6 mm)
+}
+
+# Each Ø6 spindle steps out to a 36-flute grip and a smaller indexed crown.
+part top_encoder_shafts {
+    material "316 Stainless Steel"
+    color "#9aa7b4"
+    explode (0 mm, 0 mm, 12 mm)
+    cylinder(6 mm, 6.8 mm)
+    |> pattern_linear(4, 20 mm, 0 mm, 0 mm)
+    |> translate(5 mm, 14 mm, 10.2 mm)
+}
+part encoders {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#5588b5"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 5 mm, 1.2 mm) |> translate(5 mm, 14 mm, 17 mm)
+}
+part top_tune_knob_knurl {
+    process = "sheet"
+    material = "6061-T6 Aluminum sheet"
+    color "#5588b5"
+    explode (0 mm, 0 mm, 42 mm)
+    extrude(gear(36, knob_dia / 38, knob_dia - 4.8 mm), 1.2 mm) |> translate(5 mm, 14 mm, 17 mm)
+}
+part top_tune_knob_crown {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#5588b5"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 2.4 mm, 1.1 mm)
+    |> translate(5 mm, 14 mm, 18.2 mm)
+}
+part top_filter_knob {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#d4873b"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 5 mm, 1.2 mm) |> translate(25 mm, 14 mm, 17 mm)
+}
+part top_filter_knob_knurl {
+    process = "sheet"
+    material = "6061-T6 Aluminum sheet"
+    color "#d4873b"
+    explode (0 mm, 0 mm, 42 mm)
+    extrude(gear(36, knob_dia / 38, knob_dia - 4.8 mm), 1.2 mm) |> translate(25 mm, 14 mm, 17 mm)
+}
+part top_filter_knob_crown {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#d4873b"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 2.4 mm, 1.1 mm)
+    |> translate(25 mm, 14 mm, 18.2 mm)
+}
+part top_decay_knob {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#5fa07a"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 5 mm, 1.2 mm) |> translate(45 mm, 14 mm, 17 mm)
+}
+part top_decay_knob_knurl {
+    process = "sheet"
+    material = "6061-T6 Aluminum sheet"
+    color "#5fa07a"
+    explode (0 mm, 0 mm, 42 mm)
+    extrude(gear(36, knob_dia / 38, knob_dia - 4.8 mm), 1.2 mm) |> translate(45 mm, 14 mm, 17 mm)
+}
+part top_decay_knob_crown {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#5fa07a"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 2.4 mm, 1.1 mm)
+    |> translate(45 mm, 14 mm, 18.2 mm)
+}
+part top_level_knob {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#b85d6f"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 5 mm, 1.2 mm) |> translate(65 mm, 14 mm, 17 mm)
+}
+part top_level_knob_knurl {
+    process = "sheet"
+    material = "6061-T6 Aluminum sheet"
+    color "#b85d6f"
+    explode (0 mm, 0 mm, 42 mm)
+    extrude(gear(36, knob_dia / 38, knob_dia - 4.8 mm), 1.2 mm) |> translate(65 mm, 14 mm, 17 mm)
+}
+part top_level_knob_crown {
+    process = "cnc"
+    material = "6061-T6 Aluminum"
+    color "#b85d6f"
+    explode (0 mm, 0 mm, 42 mm)
+    cylinder(knob_dia - 2.4 mm, 1.1 mm)
+    |> translate(65 mm, 14 mm, 18.2 mm)
+}
+
+part top_index_marks {
+    process = "sheet"
+    material "PBT sheet"
+    color "#f0ede6"
+    explode (0 mm, 0 mm, 42 mm)
+    box(1 mm, 3 mm, 0.1 mm) |> fillet(0.4 mm)
+    |> pattern_linear(4, 20 mm, 0 mm, 0 mm)
+    |> translate(5 mm, 0.5 * knob_dia + 10.8 mm, 19.3 mm)
+}
+
+# The top controls lift off before the lid and board. Cap screws exit below.
+assembly {
+    place speaker_mask at (-61.5 mm, 14 mm, 13.8 mm) as top_speaker_mask
+    place oled_glass as top_oled_glass
+    place encoders as top_tune_knob
+    place chassis_screws at (-73 mm, -28 mm, 8.6 mm) as chassis_cap_screw_sw
+    place chassis_screws at (73 mm, -28 mm, 8.6 mm) as chassis_cap_screw_se
+    place chassis_screws at (-73 mm, 28 mm, 8.6 mm) as chassis_cap_screw_nw
+    place chassis_screws at (73 mm, 28 mm, 8.6 mm) as chassis_cap_screw_ne
+    place isolation_washers at (-73 mm, -28 mm, 12.4 mm) as top_isolation_washer_sw
+    place isolation_washers at (73 mm, -28 mm, 12.4 mm) as top_isolation_washer_se
+    place isolation_washers at (-73 mm, 28 mm, 12.4 mm) as top_isolation_washer_nw
+    place isolation_washers at (73 mm, 28 mm, 12.4 mm) as top_isolation_washer_ne
+}
+
+must watertight(top_plate, bottom_shell, shell_floor, battery_door, li_ion_pack, rubber_feet, oled_glass, keycaps, top_transport_keys, encoders, isolation_washers, chassis_screws)
+must wall >= 1.6 mm
+must keep creepage above 3.0 mm

@@ -765,6 +765,10 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
             synopsis: "parts render <file> [--views iso|quad] [--changes] [--dfm] [--fea] -o <out.png>",
             flags: vec![
                 SchemaFlag {
+                    flag: "--overlay",
+                    description: "compliance | corrosion | metal-fab",
+                },
+                SchemaFlag {
                     flag: "--views <preset>",
                     description: "iso | front | right | top | quad",
                 },
@@ -831,6 +835,10 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
             synopsis: "parts snap [file] [--hand-demo] [--tab view|code|try|build] [--theme <preset>] -o <app.png>",
             flags: vec![
                 SchemaFlag {
+                    flag: "--overlay",
+                    description: "compliance | corrosion | metal-fab",
+                },
+                SchemaFlag {
                     flag: "--hand-demo",
                     description: "Use a synthetic 21-joint pinch pose without a camera",
                 },
@@ -872,7 +880,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         SchemaCommand {
             name: "mcp",
             group: "Agent & Studio",
-            summary: "Run the 34-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            summary: "Run the 44-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
             synopsis: "parts mcp",
             flags: vec![],
             exit_codes: exit_map_standard(),
@@ -930,6 +938,11 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
                 .iter()
                 .map(|spec| ("Frontier physics", spec)),
         )
+        .chain(
+            LIFECYCLE_COMMANDS
+                .iter()
+                .map(|spec| ("Product lifecycle", spec)),
+        )
     {
         let mut flags: Vec<_> = spec
             .flags
@@ -966,8 +979,262 @@ pub(crate) fn v4_command(name: &str) -> Option<&'static V4Command> {
     V4_COMMANDS
         .iter()
         .chain(FRONTIER_COMMANDS)
+        .chain(LIFECYCLE_COMMANDS)
         .find(|c| c.name == name)
 }
+
+pub(super) fn is_lifecycle(verb: &str) -> bool {
+    LIFECYCLE_COMMANDS.iter().any(|c| c.name == verb)
+}
+
+const LIFECYCLE_COMMANDS: &[V4Command] = &[
+    V4Command {
+        name: "comply",
+        summary: "Screen accessible surfaces and material declarations",
+        usage: "parts comply <target> [--standard iec62368|en71|ce|ul94] [--temp-c C] [--json]",
+        flags: &[("--standard", "iec62368|en71|ce|ul94"), ("--temp-c", "C")],
+        fields: &[
+            "standard",
+            "checks",
+            "touches",
+            "probes",
+            "small_parts",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts comply field-synth --temp-c 45 --json",
+    },
+    V4Command {
+        name: "feel",
+        summary: "Predict force, travel and modal sound",
+        usage: "parts feel <target> [--mechanism snap_dome|cantilever|detent] [--material aluminum|steel|abs|pc|petg|tpu] [--wav out.wav] [--json]",
+        flags: &[
+            ("--mechanism", "snap_dome|cantilever|detent"),
+            ("--material", "aluminum|steel|abs|pc|petg|tpu"),
+            ("--wav", "out.wav"),
+        ],
+        fields: &[
+            "tactile",
+            "sound",
+            "curve",
+            "wav",
+            "wav_bytes",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts feel field-synth --wav click.wav --json",
+    },
+    V4Command {
+        name: "ergo",
+        summary: "Audit hand fit, wrist torque and tool clearance",
+        usage: "parts ergo <target> [--percentile p5_female|p50_mixed|p95_male] [--tool hex_key|screwdriver|solder_iron] [--json]",
+        flags: &[
+            ("--percentile", "p5_female|p50_mixed|p95_male"),
+            ("--tool", "hex_key|screwdriver|solder_iron"),
+        ],
+        fields: &[
+            "grip",
+            "fasteners",
+            "solder_sites",
+            "checks",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts ergo field-synth --tool hex_key --json",
+    },
+    V4Command {
+        name: "env",
+        summary: "Screen galvanic couples, chemical attack and UV exposure",
+        usage: "parts env <target> [--environment indoor|outdoor|marine|industrial] [--exposure acetone|ipa|fuel|salt_spray|oil|none] [--uv-hours hours] [--json]",
+        flags: &[
+            ("--environment", "indoor|outdoor|marine|industrial"),
+            ("--exposure", "acetone|ipa|fuel|salt_spray|oil|none"),
+            ("--uv-hours", "hours"),
+        ],
+        fields: &[
+            "pairs",
+            "polymers",
+            "checks",
+            "uv_hours",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts env field-synth --environment marine --json",
+    },
+    V4Command {
+        name: "pack",
+        summary: "Size a carton and foam cradle and check transit shocks",
+        usage: "parts pack <target> [--box fefco_0201|fefco_0427] [--flute B|E] [--drop-mm mm] [--foam eva_30|eva_45|pu_25] [--pallet euro|us_gma] [--dxf box.dxf] [--foam-dxf foam.dxf] [--cradle-step cradle.step] [--json]",
+        flags: &[
+            ("--box", "fefco_0201|fefco_0427"),
+            ("--flute", "B|E"),
+            ("--drop-mm", "mm"),
+            ("--foam", "eva_30|eva_45|pu_25"),
+            ("--pallet", "euro|us_gma"),
+            ("--dxf", "box.dxf"),
+            ("--foam-dxf", "foam.dxf"),
+            ("--cradle-step", "cradle.step"),
+        ],
+        fields: &[
+            "box_outer_mm",
+            "gross_kg",
+            "drops",
+            "pallets",
+            "dxf",
+            "foam_dxf",
+            "cradle_step",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts pack field-synth --dxf box.dxf --json",
+    },
+    V4Command {
+        name: "metal-fab",
+        summary: "Screen casting, weld distortion or powder bed fusion",
+        usage: "parts metal-fab <target> [--process casting|welding|lpbf] [--alloy name] [--json]",
+        flags: &[("--process", "casting|welding|lpbf"), ("--alloy", "name")],
+        fields: &[
+            "casting",
+            "welding",
+            "lpbf",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts metal-fab field-synth --process casting --alloy A356 --json",
+    },
+    V4Command {
+        name: "linkage",
+        summary: "Synthesize a planar linkage or flexure from a design or preset",
+        usage: "parts linkage <target_or_preset> [--kind four_bar|six_bar|flexure_stage|flexure_notch|flexure_cross] [--emit out.parts] [--json]",
+        flags: &[
+            (
+                "--kind",
+                "four_bar|six_bar|flexure_stage|flexure_notch|flexure_cross",
+            ),
+            ("--emit", "out.parts"),
+        ],
+        fields: &[
+            "kind",
+            "transmission_deg",
+            "stiffness",
+            "emit",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts linkage four_bar --emit bar.parts --json",
+    },
+    V4Command {
+        name: "repair",
+        summary: "Plan teardown and estimate repairability",
+        usage: "parts repair <target> [--target-part name] [--json]",
+        flags: &[("--target-part", "name")],
+        fields: &[
+            "targets",
+            "steps",
+            "score",
+            "total_seconds",
+            "tools",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts repair field-synth --target-part battery_door --json",
+    },
+    V4Command {
+        name: "lca",
+        summary: "Estimate cradle-to-gate CO2e and freight",
+        usage: "parts lca <target> [--grid eu|us|global|renewable] [--recycled-pct percent] [--freight ocean|rail|truck|air] [--distance-km km] [--json]",
+        flags: &[
+            ("--grid", "eu|us|global|renewable"),
+            ("--recycled-pct", "percent"),
+            ("--freight", "ocean|rail|truck|air"),
+            ("--distance-km", "km"),
+        ],
+        fields: &[
+            "rows",
+            "total_kg_co2e",
+            "transport_kg_co2e",
+            "hotspot",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts lca field-synth --grid eu --json",
+    },
+    V4Command {
+        name: "meta",
+        summary: "Generate an auxetic, phononic or thermal unit cell array",
+        usage: "parts meta <kind> [--poisson ratio] [--stopband-hz Hz] [--stl out.stl] [--json]",
+        flags: &[
+            ("--poisson", "ratio"),
+            ("--stopband-hz", "Hz"),
+            ("--stl", "out.stl"),
+        ],
+        fields: &[
+            "kind",
+            "nu_xy",
+            "band_gap_hz",
+            "anisotropy_ratio",
+            "watertight",
+            "stl",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts meta auxetic --poisson -0.5 --stl pad.stl --json",
+    },
+    V4Command {
+        name: "clone",
+        summary: "Reconstruct a gear or bracket from a scan or demo-broken-gear / demo-broken-bracket",
+        usage: "parts clone <scan.ply|scan.xyz|preset> [--kind auto|gear|bracket] [--reinforce] [--emit out.parts] [--json]",
+        flags: &[
+            ("--kind", "auto|gear|bracket"),
+            ("--reinforce", "Reinforce recovered part"),
+            ("--emit", "out.parts"),
+        ],
+        fields: &[
+            "kind",
+            "gear",
+            "bracket",
+            "watertight",
+            "emit",
+            "parts_source",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts clone demo-broken-gear --reinforce --emit gear.parts --json",
+    },
+];
 
 const FRONTIER_COMMANDS: &[V4Command] = &[
     V4Command {
@@ -1339,6 +1606,120 @@ fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
             category: "durability",
             meaning: "Moisture conditioning limit",
             recovery: "Check material and wet fit",
+        },
+        SchemaDiagnostic {
+            code: "#FINGER_PROBE!",
+            category: "comply",
+            meaning: "Articulated probe reaches a hazard",
+            recovery: "Check the witness point and add a baffle or narrow the opening. Run parts comply <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#PINCH!",
+            category: "comply",
+            meaning: "Gap closes through the danger band",
+            recovery: "Inspect the sweep and guard the moving interface. Run parts comply <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#CHOKE!",
+            category: "comply",
+            meaning: "Detachable part fits the fixture",
+            recovery: "Review retention and accessibility after abuse. Run parts comply <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#BURN_RISK!",
+            category: "comply",
+            meaning: "Reachable surface exceeds its touch limit",
+            recovery: "Verify contact time, material and surface temperature. Run parts comply <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#COMPLIANCE!",
+            category: "comply",
+            meaning: "Required declaration fails or lacks evidence",
+            recovery: "Review grade, concentration and process records. Run parts comply <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#FEEL!",
+            category: "feel",
+            meaning: "Invalid mechanism, sound input or missed tactile target",
+            recovery: "Check peak, travel, snap ratio, class and material. Run parts feel <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#WRENCH_SWING!",
+            category: "ergo",
+            meaning: "Continuous hex-key stroke is too short",
+            recovery: "Inspect the obstacle at the end of the widest arc. Run parts ergo <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#TOOL_ACCESS!",
+            category: "ergo",
+            meaning: "Insertion, solder approach or hand envelope fails",
+            recovery: "Review shaft, handle, tip and thumb clearances. Run parts ergo <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#ERGO_TORQUE!",
+            category: "ergo",
+            meaning: "Wrist moment exceeds duty limit",
+            recovery: "Move the grip or redistribute mass. Run parts ergo <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#GALVANIC!",
+            category: "env",
+            meaning: "Potential or area-weighted risk requires review",
+            recovery: "Check conductor pair, environment and isolation. Run parts env <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#CHEM!",
+            category: "env",
+            meaning: "Polymer and chemical exposure need review",
+            recovery: "Check grade, stress, concentration and barrier. Run parts env <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#UV_DEGRADE!",
+            category: "env",
+            meaning: "Outdoor exposure threatens the polymer",
+            recovery: "Verify stabilized stock or protective finish. Run parts env <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#PACK_SHOCK!",
+            category: "pack",
+            meaning: "Cushion densifies or exceeds fragility limit",
+            recovery: "Recheck dynamic curve, supported area and thickness. Run parts pack <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#HOTSPOT!",
+            category: "metal-fab",
+            meaning: "Late-freezing section needs feeding",
+            recovery: "Inspect local modulus and riser placement. Run parts metal-fab <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#WELD_WARP!",
+            category: "metal-fab",
+            meaning: "Predicted distortion exceeds tolerance",
+            recovery: "Compare balanced and backstep runs at equal heat. Run parts metal-fab <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#RECOATER!",
+            category: "metal-fab",
+            meaning: "Raised edge faces the blade",
+            recovery: "Review yaw, layer height and anchor spacing. Run parts metal-fab <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#POWDER_TRAP!",
+            category: "metal-fab",
+            meaning: "No adequate powder escape path",
+            recovery: "Open a drain and refine the voxel grid. Run parts metal-fab <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#BINDING!",
+            category: "linkage",
+            meaning: "Incomplete rotation or transmission margin below 40°",
+            recovery: "Check branch, toggle and pivot spacing. Run parts linkage <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: "#REPAIR_SCORE!",
+            category: "repair",
+            meaning: "Repair score misses the selected minimum",
+            recovery: "Inspect depth, tool changes and destructive operations. Run parts repair <target> --json.",
         },
         SchemaDiagnostic {
             code: "#SURROGATE_OOD!",

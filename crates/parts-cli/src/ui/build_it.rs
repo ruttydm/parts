@@ -3,6 +3,7 @@
 use super::controls::{
     choice, fact, measure, segmented, severity_glyph, soft_button, stat, switch,
 };
+use super::lifecycle::{card_leads, lifecycle_section};
 use super::plate::plate_pane;
 use super::sidebar::Process;
 use super::words::{plural, thousands, typographic};
@@ -93,6 +94,10 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .child(cell("Bought parts", euros(fab.bought_cost_eur)))
                 .child(cell("Total", euros(fab.total_cost_eur))),
         );
+
+    let leads = card_leads(s);
+    let after = lifecycle_section(s, p, frame);
+    let (before, after) = if leads { (after, None) } else { (None, after) };
 
     const EXPORT_GAP: f32 = 6.0;
     let room = frame.content_w() - frame.plate_w() - frame.summary_pad() * 2.0;
@@ -191,6 +196,7 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
         )
         .children(harness_build_section(s, p).map(|h| h.mt(12.0)))
         .children(shop_summary(s, p).map(|facts| facts.mt(12.0)))
+        .children(before.map(|card| card.mt(14.0)))
         .child(bill_of_materials(s, p, frame).mt(18.0))
         .children(
             s.doc
@@ -208,6 +214,7 @@ fn build_summary(s: &AppState, p: &Palette, frame: Frame) -> El {
                 .flatten()
                 .map(|batch| batch.mt(14.0)),
         )
+        .children(after.map(|card| card.mt(14.0)))
 }
 
 /// Whether more than one kind of workshop has a hand in this model.
@@ -1214,7 +1221,11 @@ fn bill_of_materials(s: &AppState, p: &Palette, frame: Frame) -> El {
             .border_sides([1.0, 0.0, 0.0, 0.0], p.border_strong)
             .child(text("Total").font(LABEL).color(p.text).grow(1.0))
             .child(el().w(qty_w))
-            .child(num(format!("{mass:.1} g"), mass_w, p.text_muted))
+            .child(num(
+                format!("{mass:.*} g", usize::from(mass < 1000.0)),
+                mass_w,
+                p.text_muted,
+            ))
             .child(num(format!("€{:.2}", s.fab.total_cost_eur), cost_w, p.text)),
     )
 }

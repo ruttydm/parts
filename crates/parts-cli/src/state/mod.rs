@@ -4,6 +4,7 @@
 
 mod fab;
 mod frontier;
+pub(crate) mod lifecycle;
 pub(crate) use frontier::V6Preview;
 mod hand;
 mod review;
@@ -157,6 +158,7 @@ pub struct AppState {
     circuit_cache: std::sync::OnceLock<Result<parts_sim::CircuitPowerReport, String>>,
     factory_cache: std::sync::OnceLock<parts_lang::AssemblyFactoryReport>,
     declared_cache: std::sync::OnceLock<parts_lang::V4Declarations>,
+    v7_cache: lifecycle::Cache,
     v6_declared_cache: std::sync::OnceLock<parts_lang::V6Declarations>,
     v6_battery_cache: std::sync::OnceLock<Result<V6Preview, String>>,
     v6_durability_cache: std::sync::OnceLock<Result<V6Preview, String>>,
@@ -322,10 +324,11 @@ impl AppState {
             circuit_cache: Default::default(),
             factory_cache: Default::default(),
             declared_cache: Default::default(),
+            v7_cache: Default::default(),
             v6_declared_cache: Default::default(),
             v6_battery_cache: Default::default(),
             v6_durability_cache: Default::default(),
-            active_sample: if matches!(sample_idx, 8 | 9) {
+            active_sample: if matches!(sample_idx, 8..=10) {
                 sample_idx
             } else {
                 sample_idx.min(6)
@@ -458,6 +461,9 @@ impl AppState {
             ) {
                 return Ok(Self::new_with_sample(9, theme_preset));
             }
+            if matches!(lower.as_str(), "field-synth" | "field-synth.parts") {
+                return Ok(Self::new_with_sample(10, theme_preset));
+            }
             if matches!(lower.as_str(), "quad-drone-pod" | "quad-drone-pod.parts") {
                 return Ok(Self::new_with_sample(8, theme_preset));
             }
@@ -504,6 +510,7 @@ impl AppState {
                 (4, None)
             }
             (ModelKind::ActuatorPod, "actuator-pod.parts") | (_, "actuator-pod.parts") => (5, None),
+            (_, "field-synth.parts") => (10, None),
             (_, "ev-battery-module.parts") => (9, None),
             (_, "quad-drone-pod.parts") => (8, None),
             (_, "rover-actuator.parts") => (6, None),
@@ -553,6 +560,7 @@ impl AppState {
             circuit_cache: Default::default(),
             factory_cache: Default::default(),
             declared_cache: Default::default(),
+            v7_cache: Default::default(),
             v6_declared_cache: Default::default(),
             v6_battery_cache: Default::default(),
             v6_durability_cache: Default::default(),
@@ -815,6 +823,7 @@ impl AppState {
                     self.slice_options.stress_zones.clear();
                 }
                 match mode {
+                    mode if lifecycle::supports(mode) => self.refresh_v7(mode),
                     mode if V6Preview::supports(mode) => self.refresh_v6(mode),
                     RenderMode::Thermal => self.refresh_thermal_cfd(true),
                     RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
@@ -972,6 +981,7 @@ impl AppState {
         if self.v6_surrogate_enabled && self.v6_surrogate.is_some() {
             if self.overrides.get(name) != Some(&snapped) {
                 self.overrides.insert(name.into(), snapped);
+                self.v7_cache = Default::default();
                 self.v6_last_drag = Some(Instant::now());
                 self.predict_v6_surrogate();
             }
@@ -1169,7 +1179,7 @@ impl AppState {
             }
             return;
         }
-        let sample_idx = if matches!(idx, 8 | 9) {
+        let sample_idx = if matches!(idx, 8..=10) {
             idx
         } else {
             idx.min(6)
@@ -1509,6 +1519,12 @@ fn load_sample_doc(
             ModelKind::ActuatorPod,
             "Forced-Air Robotic Actuator Pod",
         ),
+        10 => (
+            "samples/field-synth/field-synth.parts",
+            include_str!("../../../../samples/field-synth/field-synth.parts"),
+            ModelKind::Declarative,
+            "Field Synth v7",
+        ),
         9 => (
             "samples/ev-battery-module/ev-battery-module.parts",
             include_str!("../../../../samples/ev-battery-module/ev-battery-module.parts"),
@@ -1538,7 +1554,7 @@ fn load_sample_doc(
 
     let sample_path = {
         let rel = PathBuf::from(sample_file);
-        if rel.is_file() || !matches!(sample_idx, 6 | 8 | 9) {
+        if rel.is_file() || !matches!(sample_idx, 6 | 8..=10) {
             rel
         } else {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))

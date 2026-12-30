@@ -88,6 +88,7 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
     let mut check_env = UnitEnv::new();
     let mut v4 = crate::v4_dsl::V4Declarations::default();
     let mut v6 = crate::v6_dsl::V6Declarations::default();
+    let mut v7 = crate::v7_dsl::V7Declarations::default();
 
     for stmt in &stmts[idx..] {
         let text = stmt.text.trim();
@@ -96,7 +97,7 @@ pub fn parse_program(source: &str, allow_partdown: bool) -> Result<PartsProgram,
             continue;
         }
 
-        if v4.consume(text, line)? || v6.consume(text, line)? {
+        if v4.consume(text, line)? || v6.consume(text, line)? || v7.consume(text, line)? {
             continue;
         }
 

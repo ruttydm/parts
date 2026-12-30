@@ -19,6 +19,7 @@ mod code;
 mod controls;
 mod frontier;
 mod hand;
+mod lifecycle;
 mod overlays;
 mod plate;
 mod sidebar;
@@ -306,7 +307,7 @@ fn open_menu(s: &AppState, p: &Palette, frame: Frame) -> Option<(&'static str, E
     if s.model_menu_open {
         Some((MODEL_SWITCHER, model_menu(s, p, frame)))
     } else if s.lens_menu_open && s.tab == Tab::View {
-        Some((LENS_BUTTON, lens_menu(s, p)))
+        Some((LENS_BUTTON, lens_menu(s, p, frame)))
     } else {
         None
     }

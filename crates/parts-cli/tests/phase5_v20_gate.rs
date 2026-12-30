@@ -676,11 +676,11 @@ fn p5_8_mcp_ten_tools_and_skill_under_2000_tokens() {
         env!("CARGO_PKG_VERSION")
     );
 
-    // Exact 34 tools exposed
+    // Exact 44 tools exposed
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 44);
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "parts_check",

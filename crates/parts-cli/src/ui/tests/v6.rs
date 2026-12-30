@@ -2,7 +2,7 @@
 //! stand, and that a learned preview never passes for a result.
 
 use super::super::frontier::{battery_line, legend_entries, life_line, preview_status, relevance};
-use super::super::sidebar::check_rows;
+use super::super::sidebar::{LONG_LIST, check_rows};
 use super::super::viewport::lenses;
 use super::*;
 use crate::state::V6Preview;
@@ -67,7 +67,7 @@ fn a_hundred_bodies_leave_the_checks_and_every_pin_in_view() {
 fn identical_passes_share_a_row_and_none_goes_missing() {
     let state = ev();
     let checks = &state.proof.checks;
-    let (rows, folded) = check_rows(checks);
+    let (rows, folded) = check_rows(checks, LONG_LIST);
     assert!(rows.len() <= 6, "{} rows", rows.len());
     assert!(rows.iter().any(|row| row.label == "M1–M8 fit"));
     // Eight screws in one row, one check in each of the others.
@@ -77,11 +77,11 @@ fn identical_passes_share_a_row_and_none_goes_missing() {
     let mut failing = checks.clone();
     let last = failing.len() - 1;
     failing[last].severity = Severity::Fail;
-    assert_eq!(check_rows(&failing).0[0].first, last);
+    assert_eq!(check_rows(&failing, LONG_LIST).0[0].first, last);
 
     // A short list stands open.
     let small = AppState::new_with_sample(0, ThemePreset::Graphite);
-    let (rows, folded) = check_rows(&small.proof.checks);
+    let (rows, folded) = check_rows(&small.proof.checks, LONG_LIST);
     assert_eq!((rows.len(), folded), (small.proof.checks.len(), 0));
 }
 
@@ -144,7 +144,7 @@ fn the_longest_overlay_menu_stays_in_the_window() {
 
     // A short list needs no headings.
     let rt = desk(0, (1280.0, 800.0), |st| st.lens_menu_open = true);
-    assert!(lenses(&rt.state).len() <= 8);
+    assert!(lenses(&rt.state).len() <= 10);
     assert!(
         ink(&rt, "lens_menu")
             .iter()

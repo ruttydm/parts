@@ -296,6 +296,13 @@ fn oracle_2_set_surgical_edit_unit_range_force_and_ref_suggestions() {
 
 #[test]
 fn oracle_3_schema_catalog_and_command_zoom() {
+    let skill = run_parts(&["skill", "--tokens", "--json"]);
+    assert!(skill.status.success());
+    let tokens = parse_stdout_json(&skill)["tokens_estimate"]
+        .as_u64()
+        .unwrap();
+    assert!(tokens < 2000, "skill budget exceeded at {tokens} tokens");
+
     let out = run_parts(&["schema", "--json"]);
     assert_eq!(out.status.code(), Some(0));
     let body = parse_stdout_json(&out);
@@ -644,13 +651,13 @@ fn oracle_7_mcp_18_tools_review_and_set_roundtrip() {
         .collect();
     assert_eq!(lines.len(), 5, "expected 5 JSON-RPC responses");
 
-    // 7a. Server version & 34 tools
+    // 7a. Server version & 44 tools
     assert_eq!(
         lines[0]["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 34, "expected exact 34 MCP tools");
+    assert_eq!(tools.len(), 44, "expected exact 44 MCP tools");
     let names: HashSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains("parts_review"));
     assert!(names.contains("parts_set"));
