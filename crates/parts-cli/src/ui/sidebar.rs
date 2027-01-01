@@ -1,15 +1,16 @@
 //! The review sidebar: what the model is made of, what was checked, and what a person noted.
 
+use super::audit::limit_cell;
 use super::controls::{
     Glyph, empty_note, glyph, list_row, quiet_button, rgb_f32_to_color, section_label,
     section_text, severity_color, severity_glyph,
 };
-use super::try_it::limit_cell;
 use super::words::{
     capitalised, check_label, failing_measure, fit_measure, pretty_date, selected_face,
 };
 use super::{
-    BODY, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_SMALL, NOTE, SANS_ADVANCE,
+    BODY, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL, NOTE,
+    SANS_ADVANCE,
 };
 use crate::state::{AppState, Tab};
 use crate::theme::Palette;
@@ -65,6 +66,14 @@ fn parts_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         rows.truncate(PARTS_SHOWN);
     }
     let folded = total - rows.len();
+    let mass_of = |row: &Vec<usize>| -> f32 { row.iter().map(|&i| s.mesh.parts[i].mass_g).sum() };
+    // A kilogram takes more digits than a screw, and every row keeps the same column.
+    let mass_w = rows
+        .iter()
+        .map(|row| format!("{:.1} g", mass_of(row)).len() as f32)
+        .fold(0.0, |most, digits| digits.max(most))
+        * MONO_SMALL.size
+        * MONO_ADVANCE;
     for members in rows {
         let first = &s.mesh.parts[members[0]];
         let hidden = members.iter().all(|&i| s.is_part_hidden(i));
@@ -75,7 +84,7 @@ fn parts_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         };
         let ink = if hidden { p.text_dim } else { p.text };
         let count = members.len();
-        let mass: f32 = members.iter().map(|&i| s.mesh.parts[i].mass_g).sum();
+        let mass = mass_of(&members);
         let verb = if hidden { "Show" } else { "Hide" };
 
         let full = part_row_name(s, &members);
@@ -121,7 +130,7 @@ fn parts_section(s: &AppState, p: &Palette, frame: Frame) -> El {
                         .child(text(kind).font(META).color(p.text_dim))
                         .child(
                             text(format!("{mass:.1} g"))
-                                .w(46.0)
+                                .w(mass_w.max(46.0))
                                 .align(Align::End)
                                 .font(MONO_SMALL)
                                 .color(p.text_muted),

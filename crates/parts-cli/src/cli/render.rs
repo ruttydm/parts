@@ -9,7 +9,7 @@ use super::{
     parse_seam_style, parse_section_axis, parse_support_style, write_output_file,
 };
 use crate::multiphysics;
-use crate::state::{AppState, Tab, V6Preview, lifecycle};
+use crate::state::{AppState, Tab, V6Preview, continuum, lifecycle};
 use crate::theme::ThemePreset;
 use crate::ui;
 use parts_fab::{SeamStyle, SupportStyle};
@@ -192,6 +192,10 @@ fn overlay_mode(args: &[String], i: &mut usize) -> Option<RenderMode> {
         "compliance" => Some(RenderMode::SafetyCompliance),
         "corrosion" => Some(RenderMode::EnvCorrosion),
         "metal-fab" => Some(RenderMode::MetalFabRisk),
+        "buckle" => Some(RenderMode::BuckleWhirl),
+        "tribology" => Some(RenderMode::TribologyContact),
+        "radiation" => Some(RenderMode::OrbitalRadiation),
+        "magneto" => Some(RenderMode::MagneticPlasma),
         _ => None,
     }
 }
@@ -219,7 +223,9 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
     while i < args.len() {
         if args[i] == "--overlay" || args[i].starts_with("--overlay=") {
             let Some(mode) = overlay_mode(args, &mut i) else {
-                errln!("error: --overlay requires compliance|corrosion|metal-fab");
+                errln!(
+                    "error: --overlay requires compliance|corrosion|metal-fab|buckle|tribology|radiation|magneto"
+                );
                 return 2;
             };
             opts.mode = mode;
@@ -543,8 +549,13 @@ pub(super) fn cmd_render(args: &[String]) -> i32 {
     };
 
     match opts.mode {
-        mode if lifecycle::supports(mode) => {
-            match lifecycle::Cache::default().scalars(mode, &doc, &mesh) {
+        mode if lifecycle::supports(mode) || continuum::supports(mode) => {
+            let field = if continuum::supports(mode) {
+                continuum::Cache::default().scalars(mode, &doc, &mesh)
+            } else {
+                lifecycle::Cache::default().scalars(mode, &doc, &mesh)
+            };
+            match field {
                 Ok(values) => opts.set_custom_vertex_scalars(&values),
                 Err(e) => {
                     errln!("error: {e}");
@@ -674,7 +685,9 @@ pub(super) fn cmd_snap(args: &[String]) -> i32 {
     while i < args.len() {
         if args[i] == "--overlay" || args[i].starts_with("--overlay=") {
             let Some(mode) = overlay_mode(args, &mut i) else {
-                errln!("error: --overlay requires compliance|corrosion|metal-fab");
+                errln!(
+                    "error: --overlay requires compliance|corrosion|metal-fab|buckle|tribology|radiation|magneto"
+                );
                 return 2;
             };
             opts.mode = mode;

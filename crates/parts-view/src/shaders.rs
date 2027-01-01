@@ -74,7 +74,7 @@ struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
-    @location(3) meta: vec4<f32>,
+    @location(3) vertex_data: vec4<f32>,
 }
 
 struct VsOut {
@@ -82,7 +82,7 @@ struct VsOut {
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) base_color: vec3<f32>,
-    @location(3) meta: vec4<f32>,
+    @location(3) vertex_data: vec4<f32>,
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -145,10 +145,33 @@ fn field_color(mode: f32, t: f32) -> vec3<f32> {
         let copper = mix(patina, vec3<f32>(0.82, 0.46, 0.18), smoothstep(0.32, 0.56, t));
         return mix(copper, vec3<f32>(0.61, 0.04, 0.27), smoothstep(0.56, 1.0, t));
     }
-    // Metal fabrication: machined steel, molten gold and a white-hot orange core.
-    let gold = mix(vec3<f32>(0.24, 0.40, 0.68), vec3<f32>(1.0, 0.82, 0.12), smoothstep(0.0, 0.5, t));
-    let molten = mix(gold, vec3<f32>(1.0, 0.25, 0.04), smoothstep(0.5, 0.8, t));
-    return mix(molten, vec3<f32>(1.0, 0.91, 0.72), smoothstep(0.8, 1.0, t));
+    if (mode < 20.5) {
+        // Metal fabrication: machined steel, molten gold and a white-hot orange core.
+        let gold = mix(vec3<f32>(0.24, 0.40, 0.68), vec3<f32>(1.0, 0.82, 0.12), smoothstep(0.0, 0.5, t));
+        let molten = mix(gold, vec3<f32>(1.0, 0.25, 0.04), smoothstep(0.5, 0.8, t));
+        return mix(molten, vec3<f32>(1.0, 0.91, 0.72), smoothstep(0.8, 1.0, t));
+    }
+    if (mode < 21.5) {
+        // Buckling and whirl: stiff steel indigo through amber to the critical limit.
+        let margin = mix(vec3<f32>(0.22, 0.30, 0.58), vec3<f32>(1.0, 0.77, 0.06), smoothstep(0.0, 0.5, t));
+        return mix(margin, vec3<f32>(1.0, 0.02, 0.46), smoothstep(0.5, 1.0, t));
+    }
+    if (mode < 22.5) {
+        // Contact: full oil film through mixed lubrication to scarlet scuffing.
+        let film = mix(vec3<f32>(0.01, 0.36, 0.32), vec3<f32>(0.82, 0.50, 0.16), smoothstep(0.0, 0.5, t));
+        return mix(film, vec3<f32>(1.0, 0.12, 0.03), smoothstep(0.5, 1.0, t));
+    }
+    if (mode < 23.5) {
+        // Radiation: the T^4 model supplies temperature, with 295 K at t = 175/300.
+        let orbit = mix(vec3<f32>(0.01, 0.43, 0.95), vec3<f32>(0.02, 0.76, 0.53), smoothstep(0.0, 175.0 / 300.0, t));
+        let solar = mix(orbit, vec3<f32>(1.0, 0.48, 0.06), smoothstep(175.0 / 300.0, 0.87, t));
+        return mix(solar, vec3<f32>(1.0, 0.88, 0.69), smoothstep(0.87, 1.0, t));
+    }
+    // Magnetics and plasma: cobalt violet, cyan and magenta, then a white-gold peak.
+    let field = mix(vec3<f32>(0.18, 0.06, 0.46), vec3<f32>(0.02, 0.95, 1.0), smoothstep(0.0, 0.44, t));
+    let plasma = mix(field, vec3<f32>(1.0, 0.08, 0.87), smoothstep(0.44, 0.60, t));
+    let violet = mix(plasma, vec3<f32>(0.62, 0.18, 1.0), smoothstep(0.60, 0.78, t));
+    return mix(violet, vec3<f32>(1.0, 0.96, 0.76), smoothstep(0.78, 1.0, t));
 }
 
 // Procedural light tent: bright overhead softbox, a tall side strip, dark floor. Gives metal
@@ -170,7 +193,7 @@ fn vs(in: VsIn) -> VsOut {
     out.world_pos = in.pos;
     out.world_normal = in.normal;
     out.base_color = in.color;
-    out.meta = in.meta;
+    out.vertex_data = in.vertex_data;
     return out;
 }
 
@@ -178,7 +201,7 @@ fn vs(in: VsIn) -> VsOut {
 fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     // Screen-space derivatives first, while control flow is still uniform.
     let layer_px = fwidth(in.world_pos.z) / 0.2;
-    let field_px = fwidth(in.meta.y);
+    let field_px = fwidth(in.vertex_data.y);
 
     let section_active = dot(u.section_plane.xyz, u.section_plane.xyz) > 0.5;
     var section_dist = -1000.0;
@@ -201,15 +224,15 @@ fn fs(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4
 
     let mode = u.eye_and_mode.w;
     let is_light = u.accent_and_bg.w > 0.5;
-    let face_id = in.meta.x;
-    let overhang_deg = in.meta.y;
-    let diff_tag = in.meta.z;
-    let is_bought = in.meta.w > 0.5;
+    let face_id = in.vertex_data.x;
+    let overhang_deg = in.vertex_data.y;
+    let diff_tag = in.vertex_data.z;
+    let is_bought = in.vertex_data.w > 0.5;
 
     // Resolve material albedo in sRGB first, then convert to linear light for physically consistent shading.
     var albedo_srgb = clamp(in.base_color, vec3<f32>(0.02), vec3<f32>(0.98));
 
-    let contoured_field = mode >= 11.5 && mode < 20.5;
+    let contoured_field = mode >= 11.5 && mode < 24.5;
     let mold_fill = mode >= 9.5 && mode < 10.5;
     if ((contoured_field || mold_fill) && overhang_deg < -0.5) {
         // Unsimulated assembly context retains a trace of its original material.
@@ -583,14 +606,14 @@ struct Uniforms {
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) color: vec4<f32>,
-    @location(2) meta: vec2<f32>, // x: 0=grid, 1=axis, 2=cad_edge; y: face_id
+    @location(2) vertex_data: vec2<f32>, // x: 0=grid, 1=axis, 2=cad_edge; y: face_id
 }
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) color: vec4<f32>,
-    @location(2) meta: vec2<f32>,
+    @location(2) vertex_data: vec2<f32>,
 }
 
 @vertex
@@ -598,9 +621,9 @@ fn vs(in: VsIn) -> VsOut {
     var clip = u.view_proj * vec4<f32>(in.pos, 1.0);
     // Tight clip-space Z nudge (~0.25 mm at typical CAD distance): prevents coplanar z-fighting
     // without letting hidden back edges bleed through thin ribs, gussets, or fasteners.
-    if (in.meta.x >= 1.5) {
+    if (in.vertex_data.x >= 1.5) {
         clip.z = max(clip.z - 0.000025 * clip.w, 0.0);
-    } else if (in.meta.x >= 0.5) {
+    } else if (in.vertex_data.x >= 0.5) {
         // Slightly lift build-plate X/Y center axes above minor grid lines.
         clip.z = max(clip.z - 0.000008 * clip.w, 0.0);
     }
@@ -608,7 +631,7 @@ fn vs(in: VsIn) -> VsOut {
     out.clip_pos = clip;
     out.world_pos = in.pos;
     out.color = in.color;
-    out.meta = in.meta;
+    out.vertex_data = in.vertex_data;
     return out;
 }
 
@@ -616,7 +639,7 @@ fn vs(in: VsIn) -> VsOut {
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     var col = in.color;
 
-    if (in.meta.x >= 1.5) {
+    if (in.vertex_data.x >= 1.5) {
         // CAD feature edges honor section clipping.
         let section_active = dot(u.section_plane.xyz, u.section_plane.xyz) > 0.5;
         if (section_active) {
@@ -630,7 +653,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
         // Boundary of the selected face: a crisp light outline that reads on any material.
         let sel_id = u.select_and_hover.x;
-        if (sel_id > 0.5 && abs(in.meta.y - sel_id) < 0.5) {
+        if (sel_id > 0.5 && abs(in.vertex_data.y - sel_id) < 0.5) {
             let is_light = u.accent_and_bg.w > 0.5;
             let mark = select(mix(u.accent_and_bg.xyz, vec3<f32>(1.0), 0.45), u.accent_and_bg.xyz, is_light);
             col = vec4<f32>(mark, 0.95);
@@ -640,7 +663,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let fade_r = max(u.select_and_hover.w, 60.0);
         let r = length(in.world_pos.xy);
         let fade = 1.0 - smoothstep(fade_r * 0.22, fade_r * 0.96, r);
-        let quiet = select(1.0, 0.55, in.meta.x >= 0.5);
+        let quiet = select(1.0, 0.55, in.vertex_data.x >= 0.5);
         col.a = col.a * fade * quiet;
         if (col.a < 0.005) {
             discard;

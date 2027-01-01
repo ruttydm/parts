@@ -1,7 +1,7 @@
 # `parts` Master Plan & Engineering Specifications
 
 Date: 2026-12-29
-Status: v7.0.0 — Real-World Craft, Compliance & Product Lifecycle Suite
+Status: v8.0.0 — Deep continuum, aerospace & tribology physics
 License: `Apache-2.0` (clean-room)
 Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d4824) (background research: `GIN-5817`)
 
@@ -23,6 +23,7 @@ Linear project: [parts](https://linear.app/ginger-media/project/parts-c18e480d48
 | 12 | [12-v4-universal-product-compiler.md](12-v4-universal-product-compiler.md) | Phase 10 (`v4.0` / `M10`) universal product compiler: exact curved B-rep, physical metrology & `.parttest` TDD, 5-axis CAM / lathe / injection molds, circuits & Featherstone multibody, GPU aero/RF/optics, factory costing, and spatial PR packs. |
 | 13 | [13-v6-frontier-multiphysics.md](13-v6-frontier-multiphysics.md) | M12 frontier multi-physics. The EV module, eight solver models, CLI and MCP contracts, diagnostic codes, measured oracles and qualification limits. |
 | 14 | [14-v7-compliance-feel-lifecycle.md](14-v7-compliance-feel-lifecycle.md) | M13 engineering reference. Field Synth, ten engines, diagnostic codes, Wave 3B interfaces, oracle measurements and qualification limits. |
+| 15 | [15-v8-deep-continuum-physics.md](15-v8-deep-continuum-physics.md) | M15 engineering reference. Eight physics engines, CLI and MCP contracts, diagnostics, measured oracles, ten Frontiers assemblies and qualification limits. |
 
 ## Visual Mockups & Overview (`docs/mockups/`)
 

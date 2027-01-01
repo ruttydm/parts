@@ -9,17 +9,16 @@ mod try_it;
 mod v4;
 mod v6;
 mod v7;
+mod v8;
 mod view;
 
-use super::build_it::{
-    batch_points, batch_size, bom_spec, chatter_words, export_formats, orientation_advice,
-    turning_point,
-};
+use super::build_it::{bom_spec, chatter_words, export_formats, orientation_advice};
 use super::code::{
     edited_range, must_result, parse_safety_factor, reveal_code_line, reveal_face_row,
     tokenize_parts_line,
 };
 use super::controls::{SOLID_ALPHA, step_decimals};
+use super::factory::{batch_points, batch_size, turning_point};
 use super::overlays::{caliper_figures, change_figures, lab_readout};
 use super::plate::{Detail, chain_loops, plate_shape};
 use super::sidebar::{Process, check_order, part_row_name, part_rows, pattern_stem};

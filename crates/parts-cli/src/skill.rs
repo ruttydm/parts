@@ -7,41 +7,41 @@ use crate::cli::output::{emit_error, emit_json, emit_stdout, emit_stdout_raw, ha
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Compact, zero-fluff `.parts` v7.0 agent-first declarative CAD skill (<2,000 tokens).
+/// Compact, zero-fluff `.parts` v8.0 agent-first declarative CAD skill (<2,000 tokens).
 pub const SKILL_MD: &str = r##"---
 name: parts
 description: Review, edit, verify, simulate and fabricate `.parts` CAD models.
 ---
 
-# `parts` v7.0
+# `parts` v8.0
 
-Compile `parts 1`, `parts 3`, `parts 4`, `parts 6`, `parts 7` or STEP. Verify before fabrication.
+Compile `parts 1`, `parts 3`, `parts 4`, `parts 6`, `parts 7`, `parts 8` or STEP. Verify before fabrication.
 
 ## Review loop
 
 ```bash
-parts review <file> --json # pins, proofs, params, next_actions
-parts set <file> param=val --check --json # checks #REF!/#UNIT!/#RANGE!
+parts review <file> --json
+parts set <file> param=val --check --json # respect #RANGE!
 parts render <file> --changes -o diff.png
 ```
 
-`parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. Use `parts schema [cmd] --json` for flags. `PARTS_JSON=1` auto-JSON & `{"ok":false,"error_code":...}`.
+`parts init <f> [--template bracket|enclosure|mechanism|cnc|mechatronic]`. See `parts schema [cmd] --json`. Set `PARTS_JSON=1` for JSON.
 
 ## Hard Rules
 
 1. **Units (`#UNIT!`):** Need units (`mm`, `cm`, `in`, `deg`, `rad`, `N`, `MPa`, `%`, `W`, `cfm`, `N*m`, `C`, `Hz`). Bare = scalar.
 2. **Named faces (`#REF!`):** Semantic paths (`housing.seat`, `bracket.mounts[left]`), never indices.
 3. **Drawn ≠ Printed (`#FIT!`, `#CAL!`):** Verify FDM bore shrinkage with dated coupons.
-4. **53 codes** in `parts schema --json`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
+4. **70 codes** in `parts schema --json`. Exit `0` pass, `1` fail, `2` syntax/usage. Never weaken `must`.
 
 ## Model syntax
 
-- **Params/Math:** `parts 1`/`parts 3`, `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/hypot/clamp`, `pi`).
-- **SKUs/Imports:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`, `import("rpi5.step")`, `import_2d("m.dxf")`.
+- **Params:** `name="..."`, `material="PETG"|"PA12-CF"|"6061-T6"`, `param wall = 3.2 mm in 2..6 step 0.2 "Wall"`, `let d=hypot(w,h)` (`sin/cos/hypot/clamp`, `pi`).
+- **SKUs:** `skf/608-2rs`, `skf/623-2rs`, `ruthex/rx-m3x5.7`, `ruthex/rx-m2.5x4`, `din912/m4x12`, `din912/m3x10`, `din912/m3x20`, `din6325/d3x16-steel`, `magnet/n52-6x3`. `use "std/nema17" as m, at:(0,0,0)` (`std/mgn12h`, `std/xt30`), `use "./sub.parts" as s`, `use pack "org/core@1.0"`, `import("rpi5.step")`, `import_2d("m.dxf")`.
 - **ECAD/TPMS/CAM:** `board "c.kicad_pcb" as pcb, at:(0,0,14 mm), heat:8 W`, `route wire "pwr" from in.pin to pcb.vin, gauge:16 AWG, min_bend:12 mm`, `lattice gyroid in cover, cell:8 mm, density:0.3..0.6, skin:2 mm`, `sketch "ear" { ... }`, `cam { post:grbl, stock_margin:2 mm, vise_jaw:8 mm }`.
 - **Solids:** `rect`, `rounded_rect`, `circle`, `slot`, `c_jaw`, `arch`, `polygon`, `gear` (`+`/`-`/`&`); `extrude(p,h)`, `draft`, `loft`, `revolve([(r,z),...],360 deg)`, `box(w,d,h)`, `cylinder(d,h)`, `cone`, `sphere`, `torus`, `thread`, `sweep_helix`, `nurbs_canopy`, `sheet_bracket`, `rib`.
-- **Pipe (`|>`):** `translate`, `rotate`, `mirror`, `shell(w,f)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern(linear,...)`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
-- **Meta/Assembly:** `process="cnc"|"sheet"|"print"|"pcb"`, `made by print(walls:4,infill:40%,supports:false)`, `bed on p.bottom`, `seam away from p.outer[0]`, `assembly u { place base at (0 mm,0 mm,0 mm); mate lid.bottom to base.top gap:0.2 mm; joint h = revolute(base,lid,axis:x,origin:(0 mm,0 mm,10 mm),range:0 deg..90 deg) }`.
+- **Pipe:** `translate`, `rotate`, `mirror`, `shell(w,f)`, `chamfer(d)`, `fillet(r)`, `variable_fillet`, `trim_hole`, `pattern(linear,...)`, `pattern_linear`, `pattern_radial`, `bore(d,at:(x,y),depth:through)`, `pocket(p,depth:)`, `boss`, `union`/`subtract`/`intersect`.
+- **Assembly:** `process="cnc"|"sheet"|"print"|"pcb"`, `made by print(walls:4,infill:40%,supports:false)`, `bed on p.bottom`, `seam away from p.outer[0]`, `assembly u { place base at (0 mm,0 mm,0 mm); mate lid.bottom to base.top gap:0.2 mm; joint h = revolute(base,lid,axis:x,origin:(0 mm,0 mm,10 mm),range:0 deg..90 deg) }`.
 - **Proofs:** `heat 15 W on pcb.die` · `fan 4010 on pod.intake,flow:6.5 cfm` · `magnet "N52 6x3" in lid.mag` · `motor "NEMA17" on pod.flange,torque:0.45 N*m` · `must watertight(a)` · `must no_clash(u)` · `must fit(b in housing.seat,gap:0.04..0.24 mm)` · `must wall >= 1.6 mm` · `must hold 35 N radial on housing.seat,safety_factor:2.0` · `must keep pcb.die below 75 C` · `must keep creepage above 3.0 mm` · `must keep bend_radius above 8 mm` · `must pass cam` · `must avoid gouge`.
 
 ## CLI & MCP
@@ -99,12 +99,16 @@ parts metal-fab m.parts --process lpbf
 parts linkage four_bar --emit bar.parts
 parts repair field-synth --target-part battery_door
 parts lca field-synth --grid eu
-parts meta auxetic --stl pad.stl # CLI only
+parts meta auxetic --stl pad.stl
 parts clone demo-broken-gear --emit gear.parts
-parts render field-synth --overlay compliance -o risk.png # or corrosion, metal-fab
-parts hand status --json # Holos, local models
-parts xr status --json # glasses
-parts mcp # 44 MCP tools including parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board, parts_comply, parts_feel, parts_repair, parts_lca, parts_clone
+parts render field-synth --overlay compliance -o risk.png
+parts buckle m.parts --rpm 4200 --json # alias rotor
+parts dem|tribology|vibe|rad|mag|wave-optics|plasma m.parts --json
+parts frontiers-verify --json
+parts snap m.parts --overlay buckle|tribology|radiation|magneto -o view.png
+parts hand status --json
+parts xr status --json
+parts mcp # 53 MCP tools, e.g. parts_review, parts_set, parts_cnc, parts_unfold, parts_measure, parts_drawing, parts_cam, parts_solve, parts_decompile, parts_board
 ```
 
 ## Example (`bracket.parts`)

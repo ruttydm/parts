@@ -1,25 +1,28 @@
 //! The Try It tab: the test bench beside the model, and the proof audit under both.
 
+use super::audit::proof_audit;
 use super::code::parse_safety_factor;
+use super::continuum::continuum_row;
 use super::controls::{
-    Glyph, SliderLook, choice, empty_note, face_path, glyph, hairline, hud, hud_button, list_row,
-    measure, nudge, pane_header, quiet, sans_width, segmented, severity_color, severity_glyph,
-    slider, soft_button, stat, step_decimals,
+    Glyph, SliderLook, choice, face_path, glyph, hairline, hud, hud_button, measure, nudge, quiet,
+    sans_width, segmented, severity_color, severity_glyph, slider, soft_button, stat,
+    step_decimals,
 };
 use super::frontier::{battery_line, life_line, preview_pill};
-use super::lifecycle::{feel_row, feel_row_h};
-use super::overlays::{caliper_pill, field_readout, readout_pill, solve_pareto_card};
+use super::lifecycle::feel_row;
+use super::overlays::{caliper_pill, field_readout, readout_pill};
+use super::solve::solve_pareto_card;
 use super::viewport::{tool_stack, viewport_stage};
-use super::words::{Reading, capitalised, check_label, face_title, typographic};
+use super::words::{face_title, typographic};
 use super::{
-    BENCH_H, BODY, Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL, NOTE,
-    POWER_LINE_H, READOUT, SANS_ADVANCE, STAT, TITLE,
+    Frame, LABEL, META, META_NUM, META_STRONG, MONO, MONO_ADVANCE, MONO_SMALL, NOTE, READOUT, STAT,
+    TITLE,
 };
 use crate::multiphysics;
 use crate::state::{AppState, PhysicsRule};
 use crate::theme::Palette;
 use parts_lang::ModelKind;
-use parts_proof::{CheckItem, Severity};
+use parts_proof::Severity;
 use parts_sim::PrintOrientation;
 use parts_view::RenderMode;
 use rune::{El, ScrollSpec, Shape, canvas_with, col, el, row, text};
@@ -202,6 +205,8 @@ pub(super) fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severit
         ("Previewing", Severity::Warn)
     } else if s.sim.swept_collision {
         ("Collision", Severity::Fail)
+    } else if unsettled(s) {
+        ("Not solved", Severity::Fail)
     } else if !holds {
         ("Overloaded", Severity::Fail)
     } else if s.try_it_suite.as_ref().is_some_and(|suite| !suite.passed) {
@@ -216,6 +221,22 @@ pub(super) fn bench_verdict(s: &AppState, target: f32) -> (&'static str, Severit
         ("Near a limit", Severity::Warn)
     } else {
         ("Within limits", Severity::Pass)
+    }
+}
+
+/// Whether the stress solve stopped before it balanced the load, so its figures mean nothing.
+fn unsettled(s: &AppState) -> bool {
+    s.fea_result
+        .as_ref()
+        .is_some_and(|fea| !fea.residual.is_finite() || fea.residual > 0.01)
+}
+
+/// A figure for a strength tile, or a dash when the solve never settled.
+fn strength(value: String, unit: &str, settled: bool, p: &Palette) -> El {
+    if settled {
+        measure(&value, unit, STAT, p)
+    } else {
+        text("—").font(STAT).color(p.text_dim)
     }
 }
 
@@ -264,7 +285,17 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         ));
     }
 
+    let settled = !unsettled(s);
     let (peak_stress_mpa, deflection_mm, sf_xy, sf_z, critical, source) = match &s.fea_result {
+        // No figure and no face from a solve that never balanced the load.
+        Some(_) if !settled => (
+            0.0,
+            0.0,
+            f32::NAN,
+            f32::NAN,
+            String::new(),
+            "FEA did not converge".to_string(),
+        ),
         Some(fea) => (
             fea.peak_von_mises_mpa,
             fea.max_deflection_mm,
@@ -358,7 +389,9 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         // Sits on the baseline of the two figures beside it.
         .child(
             match face_title(&critical, s) {
-                "" => text("None").font(META).color(p.text_dim),
+                "" => text(if settled { "None" } else { "Unknown" })
+                    .font(META)
+                    .color(p.text_dim),
                 // A long name breaks after its part, never inside a face index.
                 name if name.chars().count() as f32 * MONO_SMALL.size * MONO_ADVANCE
                     > critical_w =>
@@ -383,7 +416,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(
             stat(
                 "Peak stress",
-                measure(&format!("{peak_stress_mpa:.1}"), "MPa", STAT, p),
+                strength(format!("{peak_stress_mpa:.1}"), "MPa", settled, p),
                 p,
             )
             .w(stat_w),
@@ -391,7 +424,7 @@ fn test_bench(s: &AppState, p: &Palette, frame: Frame) -> El {
         .child(
             stat(
                 "Deflection",
-                measure(&format!("{deflection_mm:.3}"), "mm", STAT, p),
+                strength(format!("{deflection_mm:.3}"), "mm", settled, p),
                 p,
             )
             .w(stat_w),
@@ -527,6 +560,7 @@ fn physics_section(s: &AppState, p: &Palette, frame: Frame) -> El {
         .children(life_line(s).map(|line| line.view(p, frame)))
         .children(top_lever(s, p, frame))
         .children(feel_row(s, p, frame))
+        .children(continuum_row(s, p, frame))
 }
 
 /// One solved figure on the bench, with what it depends on under it.
@@ -746,7 +780,7 @@ fn power_line(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
 }
 
 /// The parameter that buys the most margin per gram, and the step that would try it.
-fn top_lever(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
+pub(super) fn top_lever(s: &AppState, p: &Palette, frame: Frame) -> Option<El> {
     let report = s.gradients_report.as_ref()?;
     let best = report.best_pareto_param.as_ref()?;
     let lever = report.gradients.iter().find(|g| g.param_name == *best)?;
@@ -937,7 +971,10 @@ fn safety_gauge(
     scale: f32,
     p: &Palette,
 ) -> El {
-    let fill = if factor < 1.0 {
+    let known = !factor.is_nan();
+    let fill = if !known {
+        p.surface_hover
+    } else if factor < 1.0 {
         p.fail
     } else if factor < target {
         p.warn
@@ -945,7 +982,11 @@ fn safety_gauge(
         p.pass
     };
     let (frac, mark) = (
-        (factor / scale).clamp(0.0, 1.0),
+        if known {
+            (factor / scale).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
         (target / scale).clamp(0.0, 1.0),
     );
     // The engine stops counting at 99.9, so that figure is a floor and not a measurement.
@@ -973,7 +1014,7 @@ fn safety_gauge(
                         .child(text(title).font(LABEL).color(p.text))
                         .child(text(note).font(META).color(p.text_dim)),
                 )
-                .child(measure(&shown, "×", STAT, p)),
+                .child(strength(shown, "×", known, p)),
         )
         .child(
             canvas_with(move |[w, _h], _scale| {
@@ -987,9 +1028,11 @@ fn safety_gauge(
             })
             .w_full()
             .h(16.0)
-            .label(format!(
-                "{title}: safety factor {factor:.1}, target {target:.1}"
-            )),
+            .label(if known {
+                format!("{title}: safety factor {factor:.1}, target {target:.1}")
+            } else {
+                format!("{title}: safety factor unknown, target {target:.1}")
+            }),
         )
 }
 
@@ -1011,227 +1054,4 @@ fn safety_scale(target: f32, scale: f32, p: &Palette) -> El {
                 .font(META_NUM)
                 .color(p.text_dim),
         )
-}
-
-fn proof_audit(s: &AppState, p: &Palette, frame: Frame) -> El {
-    const LIMIT_W: f32 = 156.0;
-    const EVIDENCE_W: f32 = 64.0;
-    const CODE_W: f32 = 74.0;
-    let wide = !frame.compact;
-    // The bench above only grows for a model that has these to report.
-    let extra_lines = usize::from(power_reading(s).is_some())
-        + usize::from(battery_line(s).is_some())
-        + usize::from(life_line(s).is_some());
-    let extra = extra_lines as f32 * POWER_LINE_H + feel_row_h(s, frame);
-    // Without a lever to pull, its row is free for one of them.
-    let extra = if top_lever(s, p, frame).is_none() {
-        (extra - POWER_LINE_H).max(0.0)
-    } else {
-        extra
-    };
-    // Room for a diameter and its gap side by side; in a narrower table the gap wraps under it.
-    let measured_w = match frame.content_w() {
-        w if w >= 1000.0 => 244.0,
-        _ if wide => 200.0,
-        _ => 168.0,
-    };
-    let row_h = if wide { 30.0 } else { 27.0 };
-    // A face path is there to be read and copied, so its column follows the longest one.
-    let longest_face = s
-        .proof
-        .checks
-        .iter()
-        .filter_map(|c| c.face.as_deref())
-        .map(|path| face_title(path, s).chars().count())
-        .max()
-        .unwrap_or(0);
-    let widest_face = if frame.content_w() >= 1000.0 {
-        216.0
-    } else {
-        176.0
-    };
-    let face_w =
-        (longest_face as f32 * MONO_SMALL.size * MONO_ADVANCE + 4.0).clamp(116.0, widest_face);
-    // Full titles where the longest one fits; otherwise every row uses its short name, so the
-    // column never mixes the two or cuts one off.
-    let wide_only = if wide {
-        face_w + EVIDENCE_W + 32.0
-    } else {
-        0.0
-    };
-    let gaps = 13.0 + 12.0 + 48.0 + 40.0;
-    let fixed = wide_only + CODE_W + measured_w + LIMIT_W + gaps;
-    let longest = s.proof.checks.iter().map(|c| c.title.chars().count()).max();
-    let full_titles =
-        frame.content_w() - fixed >= longest.unwrap_or(0) as f32 * BODY.size * SANS_ADVANCE;
-
-    let head = |label: &str| text(label).font(META).color(p.text_dim);
-    let mut header = row()
-        .w_full()
-        .px(20.0)
-        .pb(6.0)
-        .gap(16.0)
-        .child(el().w(13.0))
-        .child(head("Check").grow(1.0));
-    if wide {
-        header = header.child(head("Face").w(face_w));
-    }
-    header = header
-        .child(head("Measured").w(measured_w))
-        .child(head("Limit").w(LIMIT_W));
-    if wide {
-        header = header.child(head("Evidence").w(EVIDENCE_W));
-    }
-
-    let mut rows = col()
-        .key("proof_table_rows")
-        .w_full()
-        .min_h(0.0)
-        .shrink()
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(22.0)
-        .px(12.0)
-        .pb(12.0);
-    if s.proof.checks.is_empty() {
-        rows = rows.child(empty_note("No checks for this file", p));
-    }
-    // Whatever needs a person comes first, so a short window never scrolls it out of sight.
-    let mut ordered: Vec<(usize, &CheckItem)> = s.proof.checks.iter().enumerate().collect();
-    ordered.sort_by_key(|(_, chk)| match chk.severity {
-        Severity::Fail => 0,
-        Severity::Warn => 1,
-        Severity::Pass => 2,
-    });
-    for (idx, chk) in ordered {
-        let face = chk.face.clone();
-        let named = chk.face.as_deref().map(|path| face_title(path, s));
-        // The table names the face; the exact path of a numbered piece stays one hover away.
-        let detail = match &chk.face {
-            Some(path) if named != Some(path) => {
-                format!("{} ({path})", typographic(&chk.detail))
-            }
-            _ => typographic(&chk.detail),
-        };
-        let passed = chk.severity == Severity::Pass;
-        let mut line =
-            list_row(format!("audit_row_{idx}"), false, p)
-                .min_h(row_h)
-                .py(4.0)
-                .gap(16.0)
-                .help(detail)
-                .on_press(move |st: &mut AppState| {
-                    if let Some(face) = &face {
-                        st.select_face_by_path(face);
-                    }
-                })
-                .child(severity_glyph(chk.severity, 13.0, p))
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(12.0)
-                        .items_center()
-                        .child(text(chk.code.as_str()).w(CODE_W).font(MONO_SMALL).color(
-                            if passed {
-                                p.text_dim
-                            } else {
-                                severity_color(chk.severity, p)
-                            },
-                        ))
-                        .child(
-                            text(if full_titles {
-                                typographic(&chk.title)
-                            } else {
-                                check_label(chk, &s.proof.checks)
-                            })
-                            .font(BODY)
-                            .color(p.text)
-                            .truncate()
-                            .shrink(),
-                        ),
-                );
-        if wide {
-            line = line.child(match named {
-                Some(name) => face_path(name, p).w(face_w),
-                None => text("Whole model").font(META).color(p.text_dim).w(face_w),
-            });
-        }
-        line = line
-            .child(measured_cell(chk, p).w(measured_w))
-            .child(limit_cell(&chk.limit, p).wrap().w(LIMIT_W));
-        if wide {
-            line = line.child(
-                text(capitalised(chk.evidence.as_str()))
-                    .w(EVIDENCE_W)
-                    .font(META)
-                    .color(p.text_dim),
-            );
-        }
-        rows = rows.child(line);
-    }
-
-    col()
-        .key("proof_audit_table")
-        .w_full()
-        .max_h(frame.audit_h(BENCH_H + extra))
-        .min_h(0.0)
-        .fill(p.bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
-        .child(pane_header(
-            text("Proof audit").font(TITLE).color(p.text),
-            text(proof_tally(s)).font(META).color(p.text_dim),
-        ))
-        .child(header)
-        .child(rows)
-}
-
-/// What a check found. A fit shows the bore and, beside it, the gap its limit is about.
-fn measured_cell(chk: &CheckItem, p: &Palette) -> El {
-    let reading = Reading::of(&chk.measured);
-    let has_figure = reading.figure.contains(|c: char| c.is_ascii_digit());
-    let figure = if has_figure {
-        // Lines break between facts, never inside a date or between a number and its unit.
-        let kept = reading
-            .figure
-            .replace(' ', "\u{a0}")
-            .replace("·\u{a0}", "· ");
-        text(kept).font(MONO_SMALL).wrap_anywhere()
-    } else {
-        text(capitalised(&reading.figure)).font(META).wrap()
-    }
-    .color(p.text);
-    let Some(gap) = reading.gap else {
-        return figure;
-    };
-    let ink = match chk.severity {
-        Severity::Pass => p.text_muted,
-        severity => severity_color(severity, p),
-    };
-    row()
-        .flex_wrap()
-        .items_baseline()
-        .gap(1.0)
-        .child(figure.pr(9.0))
-        .child(text(format!("gap {gap}")).font(MONO_SMALL).color(ink))
-}
-
-/// Limits that are quantities line up in mono; limits that are sentences read in sans.
-pub(super) fn limit_cell(limit: &str, p: &Palette) -> El {
-    let limit = typographic(limit);
-    let letters = limit.chars().filter(|c| c.is_alphabetic()).count();
-    let is_quantity = limit.starts_with(['≤', '≥', '+', 'Ø', '−']) && letters <= 12;
-    text(limit)
-        .font(if is_quantity { MONO_SMALL } else { META })
-        .color(p.text_muted)
-}
-
-fn proof_tally(s: &AppState) -> String {
-    let mut parts = vec![format!("{} passed", s.proof.pass_count)];
-    if s.proof.warn_count > 0 {
-        parts.push(format!("{} to review", s.proof.warn_count));
-    }
-    if s.proof.fail_count > 0 {
-        parts.push(format!("{} failed", s.proof.fail_count));
-    }
-    parts.join(", ")
 }

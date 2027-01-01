@@ -2,9 +2,10 @@
 
 //! The View tab: the lit stage, its floating controls, and the parameter tray.
 
+use super::continuum;
 use super::controls::{
-    Glyph, SliderLook, divider, glyph, hud, hud_button, list_row, menu, nudge, quiet_button,
-    sans_width, section_text, slider, soft_button, step_decimals,
+    Glyph, SliderLook, divider, glyph, hairline, hud, hud_button, list_row, menu, nudge,
+    quiet_button, sans_width, section_text, slider, soft_button, step_decimals,
 };
 use super::frontier::{preview_pill, relevance};
 use super::hand::{dwell_reticle, hand_ghost};
@@ -62,13 +63,13 @@ pub(super) fn tool_stack() -> El {
 pub(super) const LENS_BUTTON: &str = "btn_overlay";
 
 /// What a lens is about. The menu names the groups once a model has more lenses than fit a glance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Group {
     Making,
     Strength,
     InUse,
     HeatAndFlow,
-    Signals,
+    Fields,
 }
 
 impl Group {
@@ -78,7 +79,7 @@ impl Group {
             Self::Strength => "Strength",
             Self::InUse => "In use",
             Self::HeatAndFlow => "Heat and flow",
-            Self::Signals => "Signals",
+            Self::Fields => "Signals and fields",
         }
     }
 }
@@ -89,9 +90,9 @@ pub(super) struct Lens {
     pub(super) key: &'static str,
     pub(super) label: &'static str,
     /// What it shows, in words that need no manual.
-    about: &'static str,
+    pub(super) about: &'static str,
     pub(super) mode: RenderMode,
-    shortcut: Option<&'static str>,
+    pub(super) shortcut: Option<&'static str>,
 }
 
 /// The overlays that have something to say about this model, group by group. The one on screen is
@@ -309,7 +310,7 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         (
             radiates,
             lens(
-                Group::Signals,
+                Group::Fields,
                 "mode_optics_rf",
                 "Optics & RF",
                 "What blocks a sensor or antenna",
@@ -320,7 +321,7 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         (
             frontier.em,
             lens(
-                Group::Signals,
+                Group::Fields,
                 "mode_em",
                 "EM field",
                 "Where the housing radiates",
@@ -330,10 +331,14 @@ pub(super) fn lenses(s: &AppState) -> Vec<Lens> {
         ),
     ];
     let current = s.render_mode();
-    all.into_iter()
+    let mut offered: Vec<Lens> = all
+        .into_iter()
+        .chain(continuum::lenses(s))
         .filter(|(relevant, lens)| *relevant || lens.mode == current)
         .map(|(_, lens)| lens)
-        .collect()
+        .collect();
+    offered.sort_by_key(|lens| lens.group);
+    offered
 }
 
 /// Two groups: what the model is coloured by, and the tools to look into it.
@@ -464,18 +469,23 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette, frame: Frame) -> El {
     /// Up to this many read as one list.
     const GLANCE: usize = 10;
     const HEADING_H: f32 = 19.0;
+    const GROUP_GAP: f32 = 7.0;
+    const LEAST_ROW_H: f32 = 20.0;
     /// The two bars above the first row, the menu's own padding, and air under it.
     const AROUND: f32 = 114.0;
     let current = s.render_mode();
     let offered = lenses(s);
     // A long list closes up and gets headings, and still fits the smallest window.
     let grouped = offered.len() > GLANCE;
+    let groups = offered.chunk_by(|a, b| a.group == b.group).count();
+    let fit = |heading_h: f32| {
+        let room = frame.height - AROUND - groups as f32 * (heading_h + 1.0);
+        (room / offered.len() as f32 - 1.0).floor()
+    };
+    // The longest lists in the smallest window keep the groups and give up their names.
+    let titled = fit(HEADING_H) >= LEAST_ROW_H;
     let row_h = if grouped {
-        let groups = offered.chunk_by(|a, b| a.group == b.group).count();
-        let room = frame.height - AROUND - groups as f32 * (HEADING_H + 1.0);
-        (room / offered.len() as f32 - 1.0)
-            .floor()
-            .clamp(20.0, 25.0)
+        fit(if titled { HEADING_H } else { GROUP_GAP }).clamp(LEAST_ROW_H, 25.0)
     } else {
         28.0
     };
@@ -483,14 +493,26 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette, frame: Frame) -> El {
     let mut group = None;
     for lens in offered {
         if grouped && group != Some(lens.group) {
+            let first = group.is_none();
             group = Some(lens.group);
-            list = list.child(
-                row()
-                    .h(HEADING_H)
-                    .px(8.0)
-                    .items_end()
-                    .child(section_text(lens.group.title(), p).color(p.text_muted)),
-            );
+            if !titled {
+                // A hairline where the next group starts.
+                list = list.children((!first).then(|| {
+                    col()
+                        .h(GROUP_GAP)
+                        .px(8.0)
+                        .justify_center()
+                        .child(hairline(p))
+                }));
+            } else {
+                list = list.child(
+                    row()
+                        .h(HEADING_H)
+                        .px(8.0)
+                        .items_end()
+                        .child(section_text(lens.group.title(), p).color(p.text_muted)),
+                );
+            }
         }
         let active = lens.mode == current;
         let target = if active {
@@ -509,6 +531,7 @@ pub(super) fn lens_menu(s: &AppState, p: &Palette, frame: Frame) -> El {
                         RenderMode::OpticsRf => st.run_v4_optics_rf_preview(),
                         mode if crate::state::V6Preview::supports(mode) => st.run_v6_overlay(mode),
                         mode if super::lifecycle::supports(mode) => st.run_v7_overlay(mode),
+                        mode if continuum::supports(mode) => st.run_v8_overlay(mode),
                         other => st.set_render_mode(other),
                     }
                 })

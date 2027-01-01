@@ -73,16 +73,16 @@ fn run(args: &[&str]) -> Value {
 fn command_catalog_and_budget() {
     let out = parts().arg("--version").output().unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "parts 7.0.0");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "parts 8.0.0");
     let schema = run(&["schema"]);
-    assert_eq!(schema["version"], "7.0.0");
+    assert_eq!(schema["version"], "8.0.0");
     let diagnostics = schema["diagnostics"].as_array().unwrap();
     let codes: HashSet<_> = diagnostics
         .iter()
         .map(|d| d["code"].as_str().unwrap())
         .collect();
-    assert_eq!(diagnostics.len(), 53);
-    assert_eq!(codes.len(), 53);
+    assert_eq!(diagnostics.len(), 70);
+    assert_eq!(codes.len(), 70);
     for code in [
         "#FINGER_PROBE!",
         "#PINCH!",
@@ -492,8 +492,8 @@ fn stdio_discovery_and_tool_calls() {
     assert_eq!(replies.len(), 6);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
     let names: HashSet<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 44);
-    assert_eq!(tools.len(), 44);
+    assert_eq!(names.len(), 53);
+    assert_eq!(tools.len(), 53);
     for verb in VERBS {
         let tool = format!("parts_{}", verb.replace('-', "_"));
         assert_eq!(names.contains(tool.as_str()), verb != "meta", "{tool}");

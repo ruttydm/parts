@@ -232,6 +232,14 @@ pub enum RenderMode {
     EnvCorrosion,
     /// Casting hotspots, weld warp, LPBF recoater curl and trapped powder risk.
     MetalFabRisk,
+    /// Buckling instability and rotordynamic whirl risk relative to the critical load or speed.
+    BuckleWhirl,
+    /// Hertzian shear, EHL oil-film starvation, scuffing and pitting risk.
+    TribologyContact,
+    /// Vacuum radiative equilibrium temperature, normalized linearly from 120 to 420 K.
+    OrbitalRadiation,
+    /// Magnetic saturation, eddy heating, coil hoop stress and ion sputter flux.
+    MagneticPlasma,
 }
 
 impl RenderMode {
@@ -258,6 +266,10 @@ impl RenderMode {
                 | Self::SafetyCompliance
                 | Self::EnvCorrosion
                 | Self::MetalFabRisk
+                | Self::BuckleWhirl
+                | Self::TribologyContact
+                | Self::OrbitalRadiation
+                | Self::MagneticPlasma
         )
     }
 
@@ -502,7 +514,7 @@ pub struct ViewportState {
 impl ViewportState {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
-    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and the M12 and M13 fields.
+    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and contoured fields.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }
@@ -888,7 +900,7 @@ impl Default for HeadlessRenderOpts {
 impl HeadlessRenderOpts {
     /// Normalized values in original mesh order. Metrology uses 0.5 for zero deviation
     /// and 0/1 for the negative/positive micron limits. Mold fill uses 0/1 for gate/trap.
-    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and the M12 and M13 fields.
+    /// Use `-1.0` on every vertex of an unsimulated part in mold fill and contoured fields.
     pub fn set_custom_vertex_scalars(&mut self, values: &[f32]) {
         self.set_scalar_field((!values.is_empty()).then(|| Arc::new(values.to_vec())));
     }
@@ -1022,11 +1034,15 @@ mod tests {
     }
 
     #[test]
-    fn m13_modes_pack_their_shader_ids() {
+    fn m13_and_m15_modes_pack_their_shader_ids() {
         for (mode, id) in [
             (RenderMode::SafetyCompliance, 18.0),
             (RenderMode::EnvCorrosion, 19.0),
             (RenderMode::MetalFabRisk, 20.0),
+            (RenderMode::BuckleWhirl, 21.0),
+            (RenderMode::TribologyContact, 22.0),
+            (RenderMode::OrbitalRadiation, 23.0),
+            (RenderMode::MagneticPlasma, 24.0),
         ] {
             let uniforms = geometry::pack_uniforms(&geometry::UniformParams {
                 camera: OrbitCamera::default(),

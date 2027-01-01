@@ -107,6 +107,7 @@ jobs:
             --test phase10_v40_gate \
             --test phase12_v60_gate \
             --test phase13_v70_gate \
+            --test phase15_v80_gate \
             --test hand_holos_gate \
             --locked
 

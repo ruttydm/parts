@@ -4,6 +4,7 @@
 
 pub(crate) mod agent;
 mod calibrate;
+pub(crate) mod continuum_v8;
 mod fab;
 pub(crate) mod frontier_v6;
 pub(crate) mod hand_xr;
@@ -126,15 +127,27 @@ Product lifecycle (v7)
   parts clone <scan.ply|scan.xyz|preset>  Reconstruct a gear or bracket from a scan or demo-broken-gear / demo-broken-bracket
   render/snap overlays      --overlay compliance|corrosion|metal-fab
 
+Continuum physics (v8)
+  parts buckle <target>  Member buckling and rotor separation (alias rotor)
+  parts dem <target>  Wheel sinkage, traction or hopper flow
+  parts tribology <target>  Contact film, gear stress, wear and bearing life
+  parts vibe <target>  Random vibration fatigue and shock response
+  parts rad <target>  Orbital radiation and eclipse temperature extremes
+  parts mag <target>  Nonlinear magnetic field and eddy heating
+  parts wave-optics <target>  Pupil diffraction, thin films and thermal lensing
+  parts plasma <target>  Ion grid lifetime, toroidal confinement or rarefied flow
+  parts frontiers-verify [--dir path]  Compile and screen all ten Frontier assemblies
+  render/snap overlays      --overlay buckle|tribology|radiation|magneto
+
 AGENT & STUDIO:
   parts [file] [--theme ..] Launch the calm Omarchy-native 3D Review Studio
-  parts schema [cmd]        Offline self-describing CLI & 53-code physical diagnostic catalog
+  parts schema [cmd]        Offline self-describing CLI & 70-code physical diagnostic catalog
   parts render <file>       Headless wgpu PNG (--views quad --changes --dfm --fea --thermal --cam-sim)
   parts hand status|setup|mode <spatial|desktop|off>  Holos gestures and local ONNX models
   parts xr status|recenter  Inspect glasses or reset relative pose
   parts snap [file]         Headless full-window Rune Studio screenshot (--tab view|code|try|build --hand-demo)
   parts skill --install     Install or inspect the <2,000-token coding-agent SKILL.md (--tokens|--print)
-  parts mcp                 Run the 44-tool stdio JSON-RPC 2.0 MCP server
+  parts mcp                 Run the 53-tool stdio JSON-RPC 2.0 MCP server
   parts --help | --version
 
 BUILT-IN MODELS (usable as <file>):
@@ -207,6 +220,7 @@ pub fn run_cli_with_args(tail: &[String]) -> i32 {
         "skill" => crate::skill::run_skill_command(&tail[1..]),
         "mcp" => crate::mcp::serve_stdio(),
         "hand" | "xr" => hand_xr::run(&tail[0], &tail[1..]),
+        "rotor" => cmd_v4("buckle", &tail[1..]),
         verb if schema::v4_command(verb).is_some() => cmd_v4(verb, &tail[1..]),
         _ => render::cmd_desktop(tail),
     }
@@ -868,7 +882,15 @@ impl V4Args {
                 return Err(format!("duplicate {flag}"));
             }
         }
-        if parsed.file.is_empty() {
+        if spec.name == "frontiers-verify" {
+            if !parsed.file.is_empty() {
+                return Err("use --dir to select the Frontier directory".into());
+            }
+            parsed.file = parsed
+                .get("--dir")
+                .unwrap_or("samples/frontiers")
+                .to_owned();
+        } else if parsed.file.is_empty() {
             return Err("missing file".into());
         }
         if spec.name == "scan-diff" && parsed.scan.is_some() == parsed.get("--synthetic").is_some()
@@ -910,6 +932,9 @@ fn declarations(doc: &PartDoc) -> Result<parts_lang::V4Declarations, String> {
 }
 
 fn run_v4(verb: &str, args: &V4Args) -> V4Result {
+    if schema::is_continuum(verb) {
+        return continuum_v8::run(verb, args);
+    }
     if schema::is_lifecycle(verb) {
         return lifecycle_v7::run(verb, args);
     }

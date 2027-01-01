@@ -213,6 +213,7 @@ impl AppState {
         self.factory_cache.take();
         self.declared_cache.take();
         self.v7_cache = Default::default();
+        self.v8_cache = Default::default();
         self.v6_declared_cache.take();
         self.v6_battery_cache.take();
         self.v6_durability_cache.take();

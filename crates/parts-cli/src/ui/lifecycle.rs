@@ -192,13 +192,18 @@ pub(super) fn lifecycle_keys(s: &AppState, p: &Palette) -> Option<Vec<KeyEntry>>
             ("Hazard", ink(255, 64, 10), Some(ink(255, 232, 184))),
         ],
     };
-    let grey = if p.is_dark {
-        ink(117, 122, 128)
-    } else {
-        ink(179, 184, 189)
-    };
-    keys.push(("Not assessed", grey, None));
+    keys.push(not_assessed(p));
     Some(keys)
+}
+
+/// The grey of parts a screen leaves out.
+pub(super) fn not_assessed(p: &Palette) -> KeyEntry {
+    let grey = if p.is_dark {
+        Color::srgb_u8(117, 122, 128)
+    } else {
+        Color::srgb_u8(179, 184, 189)
+    };
+    ("Not assessed", grey, None)
 }
 
 /// Whether there is something on this model to press, or the file asks for one of these screens.

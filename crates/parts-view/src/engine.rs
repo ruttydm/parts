@@ -413,6 +413,10 @@ impl CadGpuEngine {
                 | RenderMode::SafetyCompliance
                 | RenderMode::EnvCorrosion
                 | RenderMode::MetalFabRisk
+                | RenderMode::BuckleWhirl
+                | RenderMode::TribologyContact
+                | RenderMode::OrbitalRadiation
+                | RenderMode::MagneticPlasma
         ) && params.stress_values.is_none())
             || (params.mode == RenderMode::CamStock && !cam_stock_active)
         {

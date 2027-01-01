@@ -13,16 +13,20 @@
 //! - measurements are never cut off with an ellipsis: they shorten to their leading quantity or
 //!   wrap.
 
+mod audit;
 mod build_it;
 mod chrome;
 mod code;
+mod continuum;
 mod controls;
+mod factory;
 mod frontier;
 mod hand;
 mod lifecycle;
 mod overlays;
 mod plate;
 mod sidebar;
+mod solve;
 #[cfg(test)]
 mod tests;
 mod try_it;

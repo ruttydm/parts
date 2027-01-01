@@ -173,10 +173,12 @@ fn the_overlay_menu_offers_only_what_applies() {
             "FEA",
             "Modal",
             "Topo",
+            "Buckling & whirl",
             "Impact (MPM)",
             "10-yr life",
             "Safety & compliance",
             "Corrosion & UV",
+            "Tribology & wear",
             "Thermal",
             "Flow",
             "Battery thermal",
@@ -184,18 +186,32 @@ fn the_overlay_menu_offers_only_what_applies() {
             "Mach / Shock",
             "Optics & RF",
             "EM field",
+            "Magnetics & plasma",
         ];
         let keep = |label: &&str| printed.contains(label) || extra.contains(label);
         all.into_iter().filter(keep).collect()
     };
-    for sample in [0, 1, 3] {
-        assert_eq!(offered(sample), printed, "sample {sample}");
+    assert_eq!(offered(1), printed);
+    // A bearing and a gear pair have surfaces that wear.
+    for sample in [0, 3] {
+        let worn = with(&["Tribology & wear"]);
+        assert_eq!(offered(sample), worn, "sample {sample}");
     }
     // An enclosure is a housing around electronics. This one is vented, so it seals nothing.
     assert_eq!(offered(2), with(&["EM field"]));
-    assert_eq!(offered(4), with(&["CAM", "Metal fab risk"]));
+    assert_eq!(
+        offered(4),
+        with(&["CAM", "Metal fab risk", "Tribology & wear"])
+    );
     // Hot electronics have to stay cool, and a KiCad board also has something to receive.
-    let pod = ["CAM", "Metal fab risk", "Thermal", "Flow", "EM field"];
+    let pod = [
+        "CAM",
+        "Metal fab risk",
+        "Thermal",
+        "Flow",
+        "EM field",
+        "Magnetics & plasma",
+    ];
     assert_eq!(offered(POD), with(&pod));
     let board = [
         "CAM",
@@ -205,8 +221,10 @@ fn the_overlay_menu_offers_only_what_applies() {
         "Optics & RF",
         "EM field",
     ];
+    // A gear train on shafts wears, and its slender members can buckle or whirl.
+    let driven = [&board[..], &["Buckling & whirl", "Tribology & wear"]].concat();
     for sample in [ROVER, QUAD] {
-        assert_eq!(offered(sample), with(&board), "sample {sample}");
+        assert_eq!(offered(sample), with(&driven), "sample {sample}");
     }
     let module = [&board[..], &["Battery thermal", "Seal / IP67"]].concat();
     assert_eq!(offered(EV), with(&module));

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! 44-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
+//! 53-tool stdio JSON-RPC 2.0 MCP server (`parts mcp`, protocol `2024-11-05`).
 //!
 //! Exposes `parts_check`, `parts_inspect`, `parts_render`, `parts_diff`, `parts_notes`,
 //! `parts_try`, `parts_cnc`, `parts_unfold`, `parts_optimize`, `parts_multiphysics`,
@@ -146,7 +146,7 @@ pub fn handle_jsonrpc_line(line: &str) -> Option<String> {
     Some(response)
 }
 
-/// Returns the JSON Schema definitions for all 44 MCP verbs.
+/// Returns the JSON Schema definitions for all 53 MCP verbs.
 pub fn tool_definitions() -> Value {
     let params_schema = json!({
         "type": "object",
@@ -798,6 +798,12 @@ pub fn tool_definitions() -> Value {
         let spec = crate::cli::schema::v4_command(verb).unwrap();
         let mut properties =
             json!({"file":{"type":"string","description":"Design path or sample alias"}});
+        let required = if verb == "frontiers-verify" {
+            properties = json!({});
+            vec![]
+        } else {
+            vec!["file"]
+        };
         if verb == "clone" {
             properties["file"]["description"] =
                 json!("PLY or XYZ path, demo-broken-gear or demo-broken-bracket");
@@ -817,11 +823,14 @@ pub fn tool_definitions() -> Value {
                 "qty" => {
                     json!({"oneOf":[{"type":"array","items":{"type":"integer","minimum":1}},{"type":"string"}],"description":"Batch sizes"})
                 }
+                _ if crate::cli::schema::is_continuum(verb) && description.contains('|') => {
+                    json!({"type":"string","enum":description.split('|').collect::<Vec<_>>()})
+                }
                 _ => json!({"type":v4_type(&key),"description":description}),
             };
         }
         list.push(json!({"name":name,"description":spec.summary,"inputSchema":{
-            "type":"object","properties":properties,"required":["file"],"additionalProperties":false
+            "type":"object","properties":properties,"required":required,"additionalProperties":false
         }}));
     }
     for (name, description) in [
@@ -841,7 +850,7 @@ pub fn tool_definitions() -> Value {
     tools
 }
 
-const SCHEMA_TOOLS: [(&str, &str); 24] = [
+const SCHEMA_TOOLS: [(&str, &str); 33] = [
     ("parts_mold", "mold"),
     ("parts_scan_diff", "scan-diff"),
     ("parts_circuit", "circuit"),
@@ -866,13 +875,25 @@ const SCHEMA_TOOLS: [(&str, &str); 24] = [
     ("parts_repair", "repair"),
     ("parts_lca", "lca"),
     ("parts_clone", "clone"),
+    ("parts_buckle", "buckle"),
+    ("parts_dem", "dem"),
+    ("parts_tribology", "tribology"),
+    ("parts_vibe", "vibe"),
+    ("parts_rad", "rad"),
+    ("parts_mag", "mag"),
+    ("parts_wave_optics", "wave-optics"),
+    ("parts_plasma", "plasma"),
+    ("parts_frontiers_verify", "frontiers-verify"),
 ];
 fn v4_type(key: &str) -> &'static str {
     match key {
         "temp_c" | "uv_hours" | "drop_mm" | "recycled_pct" | "distance_km" | "min_draft"
         | "tol" | "capacity_mah" | "current_a" | "duration" => "number",
         "reinforce" | "synthetic" | "qi" | "slosh" | "ip67" | "ip68" => "boolean",
-        "cycles" | "samples" => "integer",
+        "cycles" | "samples" | "mli_layers" => "integer",
+        "rpm" | "gravity" | "slip" | "hours" | "q" | "duration_s" | "srs_g" | "beta_deg"
+        | "internal_w" | "ampere_turns" | "air_gap_mm" | "freq_hz" | "wavelength_nm"
+        | "aperture_mm" | "focal_mm" | "laser_w" | "accel_v" | "altitude_km" => "number",
         "freq_ghz" | "seam_mm" | "drop_m" | "depth_m" | "heat_w" | "barrier_mm" | "load_n"
         | "mach" | "area_ratio" | "chamber_bar" | "years" | "rh_pct" => "number",
         _ => "string",
@@ -881,14 +902,18 @@ fn v4_type(key: &str) -> &'static str {
 
 fn call_v4(verb: &str, args: &Map<String, Value>) -> Result<Value, Value> {
     let spec = crate::cli::schema::v4_command(verb).unwrap();
-    let mut tail = vec![require_str(args, "file")?];
+    let mut tail = if verb == "frontiers-verify" {
+        vec![]
+    } else {
+        vec![require_str(args, "file")?]
+    };
     if verb == "scan-diff"
         && let Some(scan) = optional_str(args, "scan")?
     {
         tail.push(scan)
     }
     for (key, value) in args {
-        if key == "file" || (key == "scan" && verb == "scan-diff") {
+        if (key == "file" && verb != "frontiers-verify") || (key == "scan" && verb == "scan-diff") {
             continue;
         }
         let flag = format!("--{}", key.replace('_', "-"));
@@ -1273,6 +1298,10 @@ fn call_parts_render(args: &Map<String, Value>) -> Result<Value, Value> {
         RenderMode::SafetyCompliance => "compliance",
         RenderMode::EnvCorrosion => "corrosion",
         RenderMode::MetalFabRisk => "metal-fab",
+        RenderMode::BuckleWhirl => "buckle",
+        RenderMode::TribologyContact => "tribology",
+        RenderMode::OrbitalRadiation => "radiation",
+        RenderMode::MagneticPlasma => "magneto",
     };
 
     Ok(json!({
@@ -2586,7 +2615,7 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns exact 44 verbs
+        // tools/list returns exact 53 verbs
         let listed = parse_resp(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -2635,6 +2664,15 @@ mod tests {
                 "parts_repair",
                 "parts_lca",
                 "parts_clone",
+                "parts_buckle",
+                "parts_dem",
+                "parts_tribology",
+                "parts_vibe",
+                "parts_rad",
+                "parts_mag",
+                "parts_wave_optics",
+                "parts_plasma",
+                "parts_frontiers_verify",
                 "parts_hand_status",
                 "parts_xr_status",
             ]

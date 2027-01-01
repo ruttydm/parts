@@ -398,6 +398,30 @@ pub(crate) fn build_next_actions_for_checks(
             }
             DiagnosticCode::Binding => push(&mut actions, format!("parts linkage {q} --json")),
             DiagnosticCode::RepairScore => push(&mut actions, format!("parts repair {q} --json")),
+            DiagnosticCode::Buckle | DiagnosticCode::Whirl => {
+                push(&mut actions, format!("parts buckle {q} --json"))
+            }
+            DiagnosticCode::Sinkage | DiagnosticCode::Arching => {
+                push(&mut actions, format!("parts dem {q} --json"))
+            }
+            DiagnosticCode::Scuff | DiagnosticCode::Pitting | DiagnosticCode::WearLife => {
+                push(&mut actions, format!("parts tribology {q} --json"))
+            }
+            DiagnosticCode::VibePsd | DiagnosticCode::SrsExceed => {
+                push(&mut actions, format!("parts vibe {q} --json"))
+            }
+            DiagnosticCode::RadHot | DiagnosticCode::RadCold => {
+                push(&mut actions, format!("parts rad {q} --json"))
+            }
+            DiagnosticCode::Saturation | DiagnosticCode::EddyHeat => {
+                push(&mut actions, format!("parts mag {q} --json"))
+            }
+            DiagnosticCode::Diffraction | DiagnosticCode::ThermalLens => {
+                push(&mut actions, format!("parts wave-optics {q} --json"))
+            }
+            DiagnosticCode::SputterLife | DiagnosticCode::KnudsenHeat => {
+                push(&mut actions, format!("parts plasma {q} --json"))
+            }
             DiagnosticCode::Fit
             | DiagnosticCode::Wall
             | DiagnosticCode::Clash

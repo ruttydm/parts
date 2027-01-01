@@ -766,7 +766,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
             flags: vec![
                 SchemaFlag {
                     flag: "--overlay",
-                    description: "compliance | corrosion | metal-fab",
+                    description: "compliance | corrosion | metal-fab | buckle | tribology | radiation | magneto",
                 },
                 SchemaFlag {
                     flag: "--views <preset>",
@@ -836,7 +836,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
             flags: vec![
                 SchemaFlag {
                     flag: "--overlay",
-                    description: "compliance | corrosion | metal-fab",
+                    description: "compliance | corrosion | metal-fab | buckle | tribology | radiation | magneto",
                 },
                 SchemaFlag {
                     flag: "--hand-demo",
@@ -880,7 +880,7 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
         SchemaCommand {
             name: "mcp",
             group: "Agent & Studio",
-            summary: "Run the 44-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
+            summary: "Run the 53-tool stdio JSON-RPC 2.0 MCP server (`2024-11-05`) for coding agents.",
             synopsis: "parts mcp",
             flags: vec![],
             exit_codes: exit_map_standard(),
@@ -943,6 +943,11 @@ fn all_schema_commands() -> Vec<SchemaCommand> {
                 .iter()
                 .map(|spec| ("Product lifecycle", spec)),
         )
+        .chain(
+            CONTINUUM_COMMANDS
+                .iter()
+                .map(|spec| ("Continuum physics", spec)),
+        )
     {
         let mut flags: Vec<_> = spec
             .flags
@@ -980,12 +985,246 @@ pub(crate) fn v4_command(name: &str) -> Option<&'static V4Command> {
         .iter()
         .chain(FRONTIER_COMMANDS)
         .chain(LIFECYCLE_COMMANDS)
+        .chain(CONTINUUM_COMMANDS)
         .find(|c| c.name == name)
 }
 
 pub(super) fn is_lifecycle(verb: &str) -> bool {
     LIFECYCLE_COMMANDS.iter().any(|c| c.name == verb)
 }
+
+pub(crate) fn is_continuum(verb: &str) -> bool {
+    CONTINUUM_COMMANDS.iter().any(|c| c.name == verb)
+}
+
+const CONTINUUM_COMMANDS: &[V4Command] = &[
+    V4Command {
+        name: "buckle",
+        summary: "Member buckling and rotor separation (alias rotor)",
+        usage: "parts buckle <target> [--bc pinned_pinned|fixed_free|fixed_pinned|fixed_fixed] [--load-n N] [--rpm rpm] [--balance G1.0|G2.5|G6.3] [--json]",
+        flags: &[
+            ("--bc", "pinned_pinned|fixed_free|fixed_pinned|fixed_fixed"),
+            ("--load-n", "N"),
+            ("--rpm", "rpm"),
+            ("--balance", "G1.0|G2.5|G6.3"),
+        ],
+        fields: &[
+            "buckle_sf",
+            "whirl_margin_pct",
+            "members",
+            "rotor",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts buckle samples/frontiers/vtol-fan-pod.parts --rpm 4200 --json",
+    },
+    V4Command {
+        name: "dem",
+        summary: "Wheel sinkage, traction or hopper flow",
+        usage: "parts dem <target> [--soil lunar_regolith|dry_sand|loose_clay|wet_loam] [--gravity m/s²] [--load-n N] [--slip ratio] [--json]",
+        flags: &[
+            ("--soil", "lunar_regolith|dry_sand|loose_clay|wet_loam"),
+            ("--gravity", "m/s²"),
+            ("--load-n", "N"),
+            ("--slip", "ratio"),
+        ],
+        fields: &[
+            "wheel",
+            "hopper",
+            "part_name",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts dem samples/frontiers/lunar-wheel.parts --json",
+    },
+    V4Command {
+        name: "tribology",
+        summary: "Contact film, gear stress, wear and bearing life",
+        usage: "parts tribology <target> [--lubricant iso_vg32|iso_vg68|iso_vg220|pao46|dry] [--load-n N] [--rpm rpm] [--hours h] [--json]",
+        flags: &[
+            ("--lubricant", "iso_vg32|iso_vg68|iso_vg220|pao46|dry"),
+            ("--load-n", "N"),
+            ("--rpm", "rpm"),
+            ("--hours", "h"),
+        ],
+        fields: &[
+            "gear",
+            "bearing",
+            "gear_contact",
+            "bearing_contact",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts tribology bearing-block --rpm 1500 --json",
+    },
+    V4Command {
+        name: "vibe",
+        summary: "Random vibration fatigue and shock response",
+        usage: "parts vibe <target> [--profile nasa_gevs|falcon9|mil810h_truck] [--q factor] [--duration-s s] [--srs-g g] [--json]",
+        flags: &[
+            ("--profile", "nasa_gevs|falcon9|mil810h_truck"),
+            ("--q", "factor"),
+            ("--duration-s", "s"),
+            ("--srs-g", "g"),
+        ],
+        fields: &[
+            "psd",
+            "srs",
+            "sound",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts vibe samples/frontiers/cubesat-3u.parts --json",
+    },
+    V4Command {
+        name: "rad",
+        summary: "Orbital radiation and eclipse temperature extremes",
+        usage: "parts rad <target> [--orbit leo_400|geo|lunar_surface|deep_space] [--beta-deg degrees] [--coating black_anodize|white_paint|gold_mli|bare_aluminum|solar_cell] [--mli-layers count] [--internal-w W] [--json]",
+        flags: &[
+            ("--orbit", "leo_400|geo|lunar_surface|deep_space"),
+            ("--beta-deg", "degrees"),
+            (
+                "--coating",
+                "black_anodize|white_paint|gold_mli|bare_aluminum|solar_cell",
+            ),
+            ("--mli-layers", "count"),
+            ("--internal-w", "W"),
+        ],
+        fields: &[
+            "t_min_c",
+            "t_max_c",
+            "hot",
+            "cold",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts rad samples/frontiers/cubesat-3u.parts --beta-deg 30 --json",
+    },
+    V4Command {
+        name: "mag",
+        summary: "Nonlinear magnetic field and eddy heating",
+        usage: "parts mag <target> [--core m19|steel_1018|permendur|ferrite|air] [--ampere-turns At] [--air-gap-mm mm] [--rpm rpm] [--freq-hz Hz] [--json]",
+        flags: &[
+            ("--core", "m19|steel_1018|permendur|ferrite|air"),
+            ("--ampere-turns", "At"),
+            ("--air-gap-mm", "mm"),
+            ("--rpm", "rpm"),
+            ("--freq-hz", "Hz"),
+        ],
+        fields: &[
+            "peak_b_t",
+            "eddy_power_w",
+            "hoop_stress_pa",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts mag samples/frontiers/tokamak-sector.parts --json",
+    },
+    V4Command {
+        name: "wave-optics",
+        summary: "Pupil diffraction, thin films and thermal lensing",
+        usage: "parts wave-optics <target> [--wavelength-nm nm] [--aperture-mm mm] [--focal-mm mm] [--coating bare|ar_mgf2|bragg_9pair] [--laser-w W] [--substrate fused_silica|bk7|znse|sapphire] [--json]",
+        flags: &[
+            ("--wavelength-nm", "nm"),
+            ("--aperture-mm", "mm"),
+            ("--focal-mm", "mm"),
+            ("--coating", "bare|ar_mgf2|bragg_9pair"),
+            ("--laser-w", "W"),
+            ("--substrate", "fused_silica|bk7|znse|sapphire"),
+        ],
+        fields: &[
+            "diffraction",
+            "coating",
+            "thermal",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts wave-optics samples/frontiers/abyss-pod.parts --wavelength-nm 532 --json",
+    },
+    V4Command {
+        name: "plasma",
+        summary: "Ion grid lifetime, toroidal confinement or rarefied flow",
+        usage: "parts plasma <target> [--mode ion_thruster|tokamak|dsmc] [--propellant xe|kr|ar|n2] [--accel-v V] [--grid molybdenum|carbon] [--altitude-km km] [--json]",
+        flags: &[
+            ("--mode", "ion_thruster|tokamak|dsmc"),
+            ("--propellant", "xe|kr|ar|n2"),
+            ("--accel-v", "Accelerator grid bias magnitude in V"),
+            ("--grid", "molybdenum|carbon"),
+            (
+                "--altitude-km",
+                "DSMC screening altitude in km, at least 90",
+            ),
+        ],
+        fields: &[
+            "thruster",
+            "tokamak",
+            "flow",
+            "spec",
+            "metrics",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts plasma samples/frontiers/ion-thruster.parts --accel-v 200 --json",
+    },
+    V4Command {
+        name: "frontiers-verify",
+        summary: "Compile and screen all ten Frontier assemblies",
+        usage: "parts frontiers-verify [--dir path] [--json]",
+        flags: &[("--dir", "path")],
+        fields: &[
+            "assemblies",
+            "assembly_count",
+            "dir",
+            "engine_runs",
+            "part_count",
+            "watertight_count",
+            "diagnostics",
+            "passed",
+            "ok",
+            "exit_code",
+            "file",
+        ],
+        example: "parts frontiers-verify --dir samples/frontiers --json",
+    },
+];
 
 const LIFECYCLE_COMMANDS: &[V4Command] = &[
     V4Command {
@@ -1539,6 +1778,13 @@ const V4_COMMANDS: &[V4Command] = &[
     },
 ];
 
+pub(super) fn diagnostic_meaning(code: &str) -> Option<&'static str> {
+    all_schema_diagnostics()
+        .into_iter()
+        .find(|d| d.code == code)
+        .map(|d| d.meaning)
+}
+
 fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
     vec![
         SchemaDiagnostic {
@@ -1720,6 +1966,108 @@ fn all_schema_diagnostics() -> Vec<SchemaDiagnostic> {
             category: "repair",
             meaning: "Repair score misses the selected minimum",
             recovery: "Inspect depth, tool changes and destructive operations. Run parts repair <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Buckle.as_str(),
+            category: "buckle",
+            meaning: "Compression reaches member capacity",
+            recovery: "Check unsupported span and restraint. Run parts buckle <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Whirl.as_str(),
+            category: "buckle",
+            meaning: "Rotor critical speed separation is inadequate",
+            recovery: "Check balance and operating RPM. Run parts buckle <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Sinkage.as_str(),
+            category: "dem",
+            meaning: "Wheel penetration exceeds the soil limit",
+            recovery: "Check slip, contact width and wheel load. Run parts dem <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Arching.as_str(),
+            category: "dem",
+            meaning: "Granular flow may bridge at the outlet",
+            recovery: "Check orifice size and particle diameter. Run parts dem <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Scuff.as_str(),
+            category: "tribology",
+            meaning: "Contact temperature exceeds oil limit",
+            recovery: "Review sliding speed and lubricant. Run parts tribology <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Pitting.as_str(),
+            category: "tribology",
+            meaning: "Gear contact stress exceeds capacity",
+            recovery: "Check face width and tangential load. Run parts tribology <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::WearLife.as_str(),
+            category: "tribology",
+            meaning: "Contact wear or bearing life misses duty",
+            recovery: "Review roughness and duty hours. Run parts tribology <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::VibePsd.as_str(),
+            category: "vibe",
+            meaning: "Vibration stress or accumulated damage exceeds limits",
+            recovery: "Check qualification spectrum and damping. Run parts vibe <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::SrsExceed.as_str(),
+            category: "vibe",
+            meaning: "Shock response exceeds its limit curve",
+            recovery: "Review pulse and isolation. Run parts vibe <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::RadHot.as_str(),
+            category: "rad",
+            meaning: "Orbital temperature exceeds upper limit",
+            recovery: "Check dissipation and emissivity. Run parts rad <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::RadCold.as_str(),
+            category: "rad",
+            meaning: "Orbital temperature is below lower limit",
+            recovery: "Check eclipse exposure and insulation. Run parts rad <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Saturation.as_str(),
+            category: "mag",
+            meaning: "Peak field exceeds magnetic limit",
+            recovery: "Review excitation and core area. Run parts mag <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::EddyHeat.as_str(),
+            category: "mag",
+            meaning: "Eddy current heating exceeds thermal margin",
+            recovery: "Review ripple and lamination thickness. Run parts mag <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::Diffraction.as_str(),
+            category: "wave-optics",
+            meaning: "Diffraction quality misses target",
+            recovery: "Inspect pupil and wavefront error. Run parts wave-optics <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::ThermalLens.as_str(),
+            category: "wave-optics",
+            meaning: "Laser heating shifts focus beyond tolerance",
+            recovery: "Check absorption and beam waist. Run parts wave-optics <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::SputterLife.as_str(),
+            category: "plasma",
+            meaning: "Predicted grid life is shorter than mission",
+            recovery: "Check accelerator voltage and grid material. Run parts plasma <target> --json.",
+        },
+        SchemaDiagnostic {
+            code: parts_proof::DiagnosticCode::KnudsenHeat.as_str(),
+            category: "plasma",
+            meaning: "Rarefied gas heat flux exceeds wall limit",
+            recovery: "Review atmospheric density and shielding. Run parts plasma <target> --json.",
         },
         SchemaDiagnostic {
             code: "#SURROGATE_OOD!",
@@ -1929,7 +2277,10 @@ pub(super) fn cmd_schema(args: &[String]) -> i32 {
 
     if let Some(cmd_name) = query {
         let lower = cmd_name.to_ascii_lowercase();
-        let Some(cmd) = commands.iter().find(|c| c.name == lower) else {
+        let Some(cmd) = commands
+            .iter()
+            .find(|c| c.name == if lower == "rotor" { "buckle" } else { &lower })
+        else {
             let candidates: Vec<&str> = commands.iter().map(|c| c.name).collect();
             let suggestions = suggest_closest(&cmd_name, &candidates, 4);
             return emit_cli_error(

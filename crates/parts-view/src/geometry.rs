@@ -870,6 +870,10 @@ pub fn pack_uniforms(p: &UniformParams) -> [f32; 32] {
         crate::RenderMode::SafetyCompliance => 18.0,
         crate::RenderMode::EnvCorrosion => 19.0,
         crate::RenderMode::MetalFabRisk => 20.0,
+        crate::RenderMode::BuckleWhirl => 21.0,
+        crate::RenderMode::TribologyContact => 22.0,
+        crate::RenderMode::OrbitalRadiation => 23.0,
+        crate::RenderMode::MagneticPlasma => 24.0,
     };
     let sp = p.section_plane.unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let sel_f = p.selected_face.map(|id| id as f32).unwrap_or(0.0);

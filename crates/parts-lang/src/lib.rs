@@ -13,6 +13,7 @@ pub mod units;
 pub mod v4_dsl;
 pub mod v6_dsl;
 pub mod v7_dsl;
+pub mod v8_dsl;
 
 pub use ast::{FanDecl, HeatDecl, JointDecl, MagnetDecl, MotorDecl, SheetDecl, SheetFlangeDecl};
 pub use dag::{DagCache, DagStats, FeatureGraph, FeatureNode};
@@ -35,6 +36,7 @@ pub use units::{Quantity, UnitDim, UnitEnv, closest_match, eval_expr, levenshtei
 pub use v4_dsl::*;
 pub use v6_dsl::*;
 pub use v7_dsl::*;
+pub use v8_dsl::*;
 
 use parts_geom::SceneMesh;
 use serde::{Deserialize, Serialize};
@@ -1092,7 +1094,7 @@ fn default_pins_for(model_path: &Path) -> SidecarView {
                 },
             ],
         }
-    } else if lower.contains("actuator") || lower.contains("pod") {
+    } else if lower.starts_with("actuator-pod") || lower.starts_with("actuator_pod") {
         SidecarView {
             camera_yaw: Some(0.68),
             camera_pitch: Some(0.42),

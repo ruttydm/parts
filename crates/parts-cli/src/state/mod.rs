@@ -2,6 +2,7 @@
 
 //! Studio application state, document loading, live file watching, and parameter editing.
 
+pub(crate) mod continuum;
 mod fab;
 mod frontier;
 pub(crate) mod lifecycle;
@@ -159,6 +160,7 @@ pub struct AppState {
     factory_cache: std::sync::OnceLock<parts_lang::AssemblyFactoryReport>,
     declared_cache: std::sync::OnceLock<parts_lang::V4Declarations>,
     v7_cache: lifecycle::Cache,
+    v8_cache: continuum::Cache,
     v6_declared_cache: std::sync::OnceLock<parts_lang::V6Declarations>,
     v6_battery_cache: std::sync::OnceLock<Result<V6Preview, String>>,
     v6_durability_cache: std::sync::OnceLock<Result<V6Preview, String>>,
@@ -325,6 +327,7 @@ impl AppState {
             factory_cache: Default::default(),
             declared_cache: Default::default(),
             v7_cache: Default::default(),
+            v8_cache: Default::default(),
             v6_declared_cache: Default::default(),
             v6_battery_cache: Default::default(),
             v6_durability_cache: Default::default(),
@@ -561,6 +564,7 @@ impl AppState {
             factory_cache: Default::default(),
             declared_cache: Default::default(),
             v7_cache: Default::default(),
+            v8_cache: Default::default(),
             v6_declared_cache: Default::default(),
             v6_battery_cache: Default::default(),
             v6_durability_cache: Default::default(),
@@ -824,6 +828,7 @@ impl AppState {
                 }
                 match mode {
                     mode if lifecycle::supports(mode) => self.refresh_v7(mode),
+                    mode if continuum::supports(mode) => self.refresh_v8(mode),
                     mode if V6Preview::supports(mode) => self.refresh_v6(mode),
                     RenderMode::Thermal => self.refresh_thermal_cfd(true),
                     RenderMode::FlowVelocity => self.refresh_thermal_cfd(false),
@@ -982,6 +987,7 @@ impl AppState {
             if self.overrides.get(name) != Some(&snapped) {
                 self.overrides.insert(name.into(), snapped);
                 self.v7_cache = Default::default();
+                self.v8_cache = Default::default();
                 self.v6_last_drag = Some(Instant::now());
                 self.predict_v6_surrogate();
             }

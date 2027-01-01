@@ -131,7 +131,12 @@ fn the_longest_overlay_menu_stays_in_the_window() {
             assert!(inside(rt, lens.key, "lens_menu"), "{}", lens.key);
             assert!(says(rt, "lens_menu", lens.label), "{context}");
         }
-        for title in ["Making it", "Strength", "Heat and flow", "Signals"] {
+        for title in [
+            "Making it",
+            "Strength",
+            "Heat and flow",
+            "Signals and fields",
+        ] {
             let shown = ink(rt, "lens_menu");
             assert!(
                 shown
@@ -143,7 +148,7 @@ fn the_longest_overlay_menu_stays_in_the_window() {
     });
 
     // A short list needs no headings.
-    let rt = desk(0, (1280.0, 800.0), |st| st.lens_menu_open = true);
+    let rt = desk(1, (1280.0, 800.0), |st| st.lens_menu_open = true);
     assert!(lenses(&rt.state).len() <= 10);
     assert!(
         ink(&rt, "lens_menu")
